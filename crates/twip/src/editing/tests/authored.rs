@@ -827,7 +827,10 @@ fn generating_names_what_it_cannot_write() {
 
     let mut doc = built();
     doc.sections[0].headers[0] = Some(crate::docx::HeaderFooterId::next());
-    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a header or footer"));
+    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a header or footer without its content"));
+    let mut doc = built();
+    doc.stories.insert(crate::docx::HeaderFooterId::next(), Vec::new());
+    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a header or footer no section shows"));
 
     // Art page borders name their pictures by relationship
     let mut doc = built();
@@ -974,4 +977,108 @@ fn a_built_document_with_sections_generates_a_package_that_reads_back_the_same()
         assert!(b.page().authored_eq(&a.page()), "the page reads back: {:?}, {:?}", b.page(), a.page());
         assert_eq!((b.line_grid, b.rtl_gutter), (a.line_grid, a.rtl_gutter));
     }
+}
+
+// Headers and footers
+
+/// The built document in two sections with headers and footers made through the header and footer commands: the
+/// first section's header, footer (with an indented table), first-page header and even-page header, with a different first page
+/// and different odd and even pages; the second section with its own copy of the header and the first's footer
+/// (Link to Previous).
+fn with_headers() -> Editor {
+    use serde_json::json;
+    let fonts = fonts();
+    let mut e = labelled(built(), fonts);
+    e.complete(fonts);
+    let formatted = para(e.document(), 2).clone();
+    at_end(&mut e, &formatted);
+    run_json(&mut e, json!({ "type": "insertSectionBreak", "value": "nextPage" }));
+    let page = |e: &mut Editor, p: usize| {
+        let p = para(e.document(), p).clone();
+        at_end(e, &p);
+    };
+    let story = |e: &mut Editor, open: &str, text: &str| {
+        run_json(e, json!({ "type": open }));
+        run_json(e, json!({ "type": "insertText", "value": text }));
+    };
+    // In the order reading numbers them, by part name: the footer, then the headers
+    page(&mut e, 0);
+    story(&mut e, "editFooter", "The footer");
+    run_json(&mut e, json!({ "type": "insertTable", "rows": 1, "columns": 2 }));
+    run_json(&mut e, json!({ "type": "setTableIndent", "value": 18.0 }));
+    e.execute(C::CloseHeaderFooter, fonts);
+    page(&mut e, 0);
+    story(&mut e, "editHeader", "The header");
+    e.execute(C::CloseHeaderFooter, fonts);
+    page(&mut e, 0);
+    run_json(&mut e, json!({ "type": "setDifferentFirstPage", "value": true }));
+    e.complete(fonts);
+    story(&mut e, "editHeader", "The first page's header");
+    e.execute(C::CloseHeaderFooter, fonts);
+    run_json(&mut e, json!({ "type": "setDifferentOddEvenPages", "value": true }));
+    e.complete(fonts);
+    page(&mut e, 1);
+    story(&mut e, "editHeader", "The even pages' header");
+    e.execute(C::CloseHeaderFooter, fonts);
+    let second = e.document().sections[1].blocks.iter().find_map(|b| if let Block::Para(p) = b { Some(p.clone()) } else { None });
+    at_end(&mut e, &second.expect("a paragraph"));
+    run_json(&mut e, json!({ "type": "setHeaderFooterLinked", "kind": "header", "pages": "default", "linked": false }));
+    e.complete(fonts);
+    e
+}
+
+/// The headers and footers document, generated: the schema check validates it.
+pub(crate) fn generated_headers_package() -> Vec<u8> {
+    crate::docx::write::generate(with_headers().document()).expect("generates")
+}
+
+/// Each section's headers, then footers, by kind, as the story each shows in the order they are first shown.
+fn shown_stories(e: &mut Editor) -> Vec<Option<usize>> {
+    let mut order = Vec::new();
+    let d = e.document();
+    d.sections
+        .iter()
+        .flat_map(|s| s.headers.iter().chain(&s.footers))
+        .map(|r| {
+            r.map(|id| {
+                order.iter().position(|o| *o == id).unwrap_or_else(|| {
+                    order.push(id);
+                    order.len() - 1
+                })
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn built_headers_and_footers_generate_a_package_that_reads_back_the_same() {
+    let mut e = with_headers();
+    let d = e.document();
+    let (a, b) = (&d.sections[0], &d.sections[1]);
+    assert!(a.headers.iter().all(Option::is_some) && a.footers[0].is_some() && a.title_pg && d.settings.even_and_odd, "{:?}", a.page());
+    assert!(b.headers[0].is_some() && b.headers[0] != a.headers[0] && b.footers[0].is_none(), "{:?}", b.page());
+    let footer = &d.stories[&a.footers[0].expect("a footer")];
+    assert!(footer.iter().any(|b| matches!(b, Block::Table(_))), "{footer:?}");
+
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut again = Editor::open(&bytes, fonts()).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut again), "the same document, laid out alike");
+    assert_eq!(shown_stories(&mut e), shown_stories(&mut again), "each section shows the same stories");
+    assert!(again.document().settings.even_and_odd && again.document().sections[0].title_pg);
+    let dumped = dump(&mut again);
+    for t in ["The header", "The footer", "The first page's header", "The even pages' header"] {
+        assert!(dumped.contains(t), "{t} in the dump");
+    }
+
+    // One footer shown by both sections
+    let mut doc = e.document().clone();
+    doc.sections[1].footers[0] = doc.sections[0].footers[0];
+    let mut shared = Editor::with_document(doc, fonts());
+    shared.complete(fonts());
+    let bytes = crate::docx::write::generate(shared.document()).expect("generates");
+    let mut again = Editor::open(&bytes, fonts()).expect("reads back");
+    assert_eq!(dump(&mut shared), dump(&mut again), "the same document, laid out alike");
+    let shows = shown_stories(&mut again);
+    assert_eq!(shown_stories(&mut shared), shows, "a shared footer reads back shared");
+    assert_eq!(shows[3], shows[9], "both sections' default footer");
 }

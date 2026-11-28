@@ -11,7 +11,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use super::super::Session;
-use super::super::model::{Block, Cell, Document, Inline, Origin, Paragraph, Row, Run, RunStyle, Section, Table};
+use super::super::model::{Block, Cell, Document, HeaderFooterId, Inline, Origin, Paragraph, Row, Run, RunStyle, Section, Table};
 use super::super::para_props::ParaDirect;
 use super::super::review::RangeKind;
 use super::super::run_xml;
@@ -42,8 +42,9 @@ impl std::error::Error for GenerateError {}
 /// `doc` as a new package, written from the model alone, whatever it was read from: body paragraphs of text, tabs and
 /// breaks, their character and paragraph formatting and paragraph style, in the lists the document defines, tables of
 /// them (their table style, table, row and cell properties), in sections of their page setup (each written as an edit of
-/// the new document's section's page); the styles, document defaults, latent styles, list definitions and lists, each
-/// written from its definition. Anything else is an error that names it; nothing is left out.
+/// the new document's section's page) with the headers and footers they show, of the same content, each written as a
+/// new part; the styles, document defaults, latent styles, list definitions and lists, each written from its
+/// definition. Anything else is an error that names it; nothing is left out.
 pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     let (blank, blank_session) = super::super::read_editable(&super::super::blank::blank_docx()).map_err(GenerateError::Write)?;
     let (Some(src), Some(new_res)) = (blank_session.source, blank.definitions.as_deref()) else {
@@ -53,6 +54,8 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     covered(doc, &blank, res, new_res)?;
     let cx = Cx::of(&src);
     let sections = doc.sections.iter().map(|s| page(s, &blank.sections[0], blocks(&s.blocks, res, &cx, None)?)).collect::<Result<Vec<_>, _>>()?;
+    let story_cx = Cx::of_xml(&format!("<w:hdr {}/>", super::STORY_NS));
+    let stories = doc.stories.iter().map(|(id, b)| Ok((*id, blocks(b, res, &story_cx, None)?))).collect::<Result<_, GenerateError>>()?;
     let mut res = res.clone();
     // Application defaults: empty written ones.
     if res.typed().styles.defaults.is_none() {
@@ -71,6 +74,7 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     section_sources[sections.len() - 1] = 1;
     let out = Document {
         sections,
+        stories,
         properties: doc.properties.clone(),
         settings: doc.settings.clone(),
         definitions: Some(Rc::new(res)),
@@ -80,11 +84,12 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     let bytes = super::save(&out, &session).map_err(GenerateError::Write)?;
     let (back, _) = super::super::read_editable(&bytes).map_err(GenerateError::Write)?;
     reads_back(&out, &back)?;
+    stories_read_back(&out, &back)?;
     definitions_read_back(out.definitions.as_deref(), back.definitions.as_deref())?;
     Ok(bytes)
 }
 
-/// Body content unanchored: paragraphs (in `region` when they are in a cell) and tables.
+/// Body or header and footer content unanchored: paragraphs (in `region` when they are in a cell) and tables.
 fn blocks(blocks: &[Block], res: &Definitions, cx: &Cx, region: Option<&TableRegion>) -> Result<Vec<Block>, GenerateError> {
     blocks
         .iter()
@@ -149,7 +154,8 @@ fn table(t: &Table, res: &Definitions, cx: &Cx) -> Result<Table, GenerateError> 
     Ok(out)
 }
 
-/// `s`'s page setup and `blocks` on the new document's section `blank`: written as an edit of its page.
+/// `s`'s page setup, headers and footers and `blocks` on the new document's section `blank`: written as an edit of its
+/// page.
 fn page(s: &Section, blank: &Section, blocks: Vec<Block>) -> Result<Section, GenerateError> {
     let fail = |what| Err(GenerateError::Unsupported(what));
     if s.line_grid.is_some_and(|g| super::line_grid_of(super::line_pitch(g)) != g) {
@@ -176,15 +182,7 @@ fn page(s: &Section, blank: &Section, blocks: Vec<Block>) -> Result<Section, Gen
         return fail("page borders drawn with pictures");
     }
     let borders = super::super::page_borders::PageBordersDirect::typed(s.page_borders_direct.get().clone());
-    Ok(Section {
-        blocks,
-        page_borders_direct: borders,
-        headers: blank.headers,
-        footers: blank.footers,
-        change: None,
-        origin: Origin::new(blank.page()),
-        ..s.clone()
-    })
+    Ok(Section { blocks, page_borders_direct: borders, change: None, origin: Origin::new(blank.page()), ..s.clone() })
 }
 
 /// `back`, the package written, reads back with `out`'s sections, each with its page setup and its tables as they are.
@@ -192,9 +190,11 @@ fn reads_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
     if back.sections.len() != out.sections.len() {
         return Err(GenerateError::Write("the package reads back without its sections".into()));
     }
+    // Their headers and footers apart: the parts read back are new stories
+    let page = |s: &Section| super::super::SectionPage { headers: Default::default(), footers: Default::default(), ..s.page() };
     for (s, b) in out.sections.iter().zip(&back.sections) {
         // The page borders by their typed value: what is read back holds the element written too
-        if !b.page().authored_eq(&s.page()) || (b.line_grid, b.rtl_gutter) != (s.line_grid, s.rtl_gutter) {
+        if !page(b).authored_eq(&page(s)) || (b.line_grid, b.rtl_gutter) != (s.line_grid, s.rtl_gutter) {
             return Err(GenerateError::Unsupported("a page setup that reads back otherwise"));
         }
         if !same_tables(&s.blocks, &b.blocks) {
@@ -202,6 +202,38 @@ fn reads_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
         }
     }
     Ok(())
+}
+
+/// `back`, the package written, reads back with `out`'s headers and footers: each section's, by kind, the same story
+/// where `out`'s are (shared, or the section before's), each of the same tables.
+fn stories_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
+    let ((ours, a), (theirs, b)) = (shown(out), shown(back));
+    let same = ours == theirs
+        && out.stories.len() == back.stories.len()
+        && a.iter().zip(&b).all(|(x, y)| out.stories.get(x).zip(back.stories.get(y)).is_some_and(|(x, y)| same_tables(x, y)));
+    if !same {
+        return Err(GenerateError::Unsupported("a header or footer that reads back otherwise"));
+    }
+    Ok(())
+}
+
+/// Each section's headers, then footers, by kind, as the story each shows in the order they are first shown, and the
+/// stories in that order.
+fn shown(doc: &Document) -> (Vec<Option<usize>>, Vec<HeaderFooterId>) {
+    let mut order = Vec::new();
+    let refs = doc.sections.iter().flat_map(|s| s.headers.iter().chain(&s.footers));
+    let shown = refs
+        .map(|r| {
+            r.map(|id| match order.iter().position(|o| *o == id) {
+                Some(k) => k,
+                None => {
+                    order.push(id);
+                    order.len() - 1
+                }
+            })
+        })
+        .collect();
+    (shown, order)
 }
 
 /// The definitions `back` read from the package written are `ours`, those written: every style (whether Word's read
@@ -255,15 +287,22 @@ fn same_tables(a: &[Block], b: &[Block]) -> bool {
         })
 }
 
-/// The document-wide state generating writes, or keeps as a new document has it: sections with no headers or footers,
-/// and nothing outside the body.
+/// The document-wide state generating writes, or keeps as a new document has it: sections, the headers and footers
+/// they show, and nothing else outside the body.
 fn covered(doc: &Document, blank: &Document, res: &Definitions, new_res: &Definitions) -> Result<(), GenerateError> {
     let fail = |what| Err(GenerateError::Unsupported(what));
     if doc.sections.is_empty() {
         return fail("a document without sections");
     }
-    if doc.sections.iter().any(|s| s.headers.iter().chain(&s.footers).any(Option::is_some)) || !doc.stories.is_empty() {
-        return fail("a header or footer");
+    let refs = |footer: bool| doc.sections.iter().flat_map(move |s| if footer { &s.footers } else { &s.headers }).flatten();
+    if refs(false).chain(refs(true)).any(|id| !doc.stories.contains_key(id)) {
+        return fail("a header or footer without its content");
+    }
+    if doc.stories.keys().any(|id| !refs(false).chain(refs(true)).any(|r| r == id)) {
+        return fail("a header or footer no section shows");
+    }
+    if refs(false).any(|id| refs(true).any(|r| r == id)) {
+        return fail("a header shown as a footer");
     }
     if doc.sections.iter().any(|s| s.change.is_some()) {
         return fail("a tracked change");
@@ -296,8 +335,10 @@ fn covered(doc: &Document, blank: &Document, res: &Definitions, new_res: &Defini
     if c.colours != new.colours || c.theme != new.theme {
         return fail("a theme");
     }
-    // Settings by their debug form, which shows every field; the styles' rules that follow from them.
-    if format!("{:?}", doc.settings) != format!("{:?}", blank.settings) || c.rules != new.rules {
+    // Settings by their debug form, which shows every field, but different odd and even headers, which are written; the
+    // styles' rules that follow from them.
+    let settings = super::super::model::Settings { even_and_odd: blank.settings.even_and_odd, ..doc.settings.clone() };
+    if format!("{settings:?}") != format!("{:?}", blank.settings) || c.rules != new.rules {
         return fail("document settings");
     }
     Ok(())

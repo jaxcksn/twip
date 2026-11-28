@@ -1492,6 +1492,9 @@ pub fn story_parts(doc: &Document, session: &Session) -> HashMap<HeaderFooterId,
     out
 }
 
+/// The namespaces of a header or footer part made since reading.
+pub(super) const STORY_NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+
 /// Headers and footers made since reading: each part, its relationship from the main part, its content type, and
 /// the section references to it (inserted first in their sections' `w:sectPr`, where CT_SectPr has them). A section
 /// whose slot shows another part read than it did gets a reference to that part's relationship too.
@@ -1535,13 +1538,12 @@ fn new_stories(doc: &Document, session: &Session, parts: &mut Vec<(String, Vec<u
     let mut types = read(parts, "[Content_Types].xml")?;
     let mut xml = read(parts, &main)?;
     let mut ids: HashMap<HeaderFooterId, String> = HashMap::new();
-    const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
     for &(id, name) in &made {
         let footer = doc.sections.iter().any(|s| s.footers.contains(&Some(id)));
         let (tag, kind) = if footer { ("ftr", "footer") } else { ("hdr", "header") };
         let shell = format!(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:{tag} {NS}></w:{tag}>"#
+<w:{tag} {STORY_NS}></w:{tag}>"#
         );
         let body = new_blocks_xml(&shell, &doc.stories[&id], &doc.controls, &doc.people, &colours_of(doc))?;
         let end = shell.rfind("</").ok_or("story shell")?;
