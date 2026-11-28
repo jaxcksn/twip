@@ -15,7 +15,7 @@ use std::rc::Rc;
 use super::super::Session;
 use super::super::model::{Block, Cell, Document, HeaderFooterId, Inline, NoteKind, Origin, Paragraph, Row, Run, RunStyle, Section, Table};
 use super::super::para_props::ParaDirect;
-use super::super::review::RangeKind;
+use super::super::review::{Comment, Comments, RangeKind};
 use super::super::run_xml;
 use super::super::table_props::{CellDirect, ExceptionsDirect, RowDirect, TableDirect};
 use super::props::Cx;
@@ -46,8 +46,9 @@ impl std::error::Error for GenerateError {}
 /// them (their table style, table, row and cell properties), in sections of their page setup (each written as an edit of
 /// the new document's section's page) with the headers and footers they show, of the same content, each written as a
 /// new part; footnotes and endnotes of the same content (their references, numbers, note properties and separator
-/// stories); the styles, document defaults, latent styles, list definitions and lists, each written from its
-/// definition. Anything else is an error that names it; nothing is left out.
+/// stories); comments (their ranges and references, authors, dates, threads, done state and bodies); the styles,
+/// document defaults, latent styles, list definitions and lists, each written from its definition. Anything else is an
+/// error that names it; nothing is left out.
 pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     let (blank, blank_session) = super::super::read_editable(&super::super::blank::blank_docx()).map_err(GenerateError::Write)?;
     let (Some(src), Some(new_res)) = (blank_session.source, blank.definitions.as_deref()) else {
@@ -61,6 +62,7 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
         (stories(&doc.footnotes, res, &cx)?, stories(&doc.endnotes, res, &cx)?, stories(&doc.separators, res, &cx)?);
     let story_cx = Cx::of_xml(&format!("<w:hdr {}/>", super::STORY_NS));
     let headers_footers = doc.stories.iter().map(|(id, b)| Ok((*id, blocks(b, res, &story_cx, None)?))).collect::<Result<_, GenerateError>>()?;
+    let comments = comments(doc, res, &cx)?;
     let mut res = res.clone();
     // Application defaults: empty written ones.
     if res.typed().styles.defaults.is_none() {
@@ -86,6 +88,8 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
         footnotes,
         endnotes,
         separators,
+        comments,
+        people: doc.people.clone(),
         properties: doc.properties.clone(),
         settings,
         definitions: Some(Rc::new(res)),
@@ -98,6 +102,7 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     stories_read_back(&out, &back)?;
     definitions_read_back(out.definitions.as_deref(), back.definitions.as_deref())?;
     notes_read_back(&out, &back)?;
+    comments_read_back(&out, &back)?;
     Ok(bytes)
 }
 
@@ -115,6 +120,32 @@ fn blocks(blocks: &[Block], res: &Definitions, cx: &Cx, region: Option<&TableReg
 /// Each story of `m` (notes, separators) unanchored, as the body's content.
 fn stories<K: Clone + Eq + Hash>(m: &HashMap<K, Vec<Block>>, res: &Definitions, cx: &Cx) -> Result<HashMap<K, Vec<Block>>, GenerateError> {
     m.iter().map(|(k, b)| Ok((k.clone(), blocks(b, res, cx, None)?))).collect()
+}
+
+/// `doc`'s comments unanchored: each one's body as the body's content, its initials as they are written (its own, else
+/// its author's), its extensible data as the writer writes it from its durable id and UTC date.
+fn comments(doc: &Document, res: &Definitions, cx: &Cx) -> Result<Comments, GenerateError> {
+    let mut out = doc.comments.clone();
+    for c in out.by_id.values_mut() {
+        if c.extensible.0.as_deref().is_some_and(|x| !bare_extensible(x)) {
+            return Err(GenerateError::Unsupported("a comment's extensible data"));
+        }
+        c.body = blocks(&c.body, res, cx, None)?;
+        c.initials = c.initials.clone().or_else(|| doc.people.get(c.author).and_then(|p| p.initials.clone()));
+        c.extensible = Default::default();
+    }
+    Ok(out)
+}
+
+/// Whether a `w16cex:commentExtensible` element as read holds only its durable id and UTC date, which the model holds.
+fn bare_extensible(raw: &str) -> bool {
+    let name = raw.get(1..).unwrap_or("").split(|c: char| c.is_whitespace() || c == '/' || c == '>').next().unwrap_or("");
+    let prefix = name.rsplit_once(':').map_or("", |(p, _)| p);
+    let declared = if prefix.is_empty() { String::new() } else { format!(" xmlns:{prefix}=\"urn:x\"") };
+    let wrapped = format!("<r{declared}>{raw}</r>");
+    let Ok(dom) = roxmltree::Document::parse(&wrapped) else { return false };
+    let mut els = dom.root_element().children().filter(roxmltree::Node::is_element);
+    els.next().is_some_and(|e| !e.has_children() && e.attributes().all(|a| matches!(a.name(), "durableId" | "dateUtc"))) && els.next().is_none()
 }
 
 /// `t` unanchored: its table style reference among its own properties, which the writer writes, as it does a new
@@ -300,6 +331,25 @@ fn notes_read_back(out: &Document, back: &Document) -> Result<(), GenerateError>
     Ok(())
 }
 
+/// `back` holds the comments written in `out`: each by its id, with its author (by name and identity), initials, dates,
+/// paragraph and durable ids, thread and done state, and its body's tables; and their ranges and references where
+/// they were, in the body and the notes.
+fn comments_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
+    let who = |d: &Document, c: &Comment| d.people.get(c.author).map(|p| (p.name.clone(), p.identity.clone()));
+    let fields = |c: &Comment| (c.initials.clone(), c.date.clone(), c.date_utc.clone(), c.para_id, c.durable_id, c.parent, c.done);
+    let same = |c: &Comment, b: &Comment| who(out, c) == who(back, b) && fields(c) == fields(b) && same_tables(&c.body, &b.body);
+    let (a, b) = (&out.comments.by_id, &back.comments.by_id);
+    let comments = a.len() == b.len() && a.iter().all(|(id, c)| b.get(id).is_some_and(|d| same(c, d)));
+    let notes = |x: &HashMap<i64, Vec<Block>>, y: &HashMap<i64, Vec<Block>>| {
+        x.iter().all(|(id, n)| y.get(id).is_some_and(|m| marks(n, false) == marks(m, false)))
+    };
+    let body = |d: &Document| d.sections.iter().map(|s| marks(&s.blocks, false)).collect::<Vec<_>>();
+    if !comments || body(out) != body(back) || !notes(&out.footnotes, &back.footnotes) || !notes(&out.endnotes, &back.endnotes) {
+        return Err(GenerateError::Unsupported("a comment that reads back otherwise"));
+    }
+    Ok(())
+}
+
 /// An inline a note or a comment is known by, without its formatting.
 #[derive(Debug, PartialEq)]
 enum Mark {
@@ -309,6 +359,10 @@ enum Mark {
     Number(NoteKind, i64),
     /// A separator line: a continuation one, drawn across the column.
     Separator(bool, bool),
+    /// A comment's range start or end, by the comment's id.
+    Range(RangeKind, i64),
+    /// A comment's reference, by its id.
+    Comment(i64),
 }
 
 /// The marks of notes (`notes`) or of comments in `blocks`, their tables' cells' too, in order.
@@ -320,6 +374,10 @@ fn marks(blocks: &[Block], notes: bool) -> Vec<Mark> {
                     Inline::NoteRef { kind, id, custom, .. } if notes => Some(Mark::Reference(*kind, *id, *custom)),
                     Inline::NoteMark(kind, id, _) if notes => Some(Mark::Number(*kind, *id)),
                     Inline::Separator { continuation, full, .. } if notes => Some(Mark::Separator(*continuation, *full)),
+                    Inline::Range(r) if !notes && matches!(r.kind, RangeKind::CommentStart | RangeKind::CommentEnd) => {
+                        Some(Mark::Range(r.kind, r.id))
+                    }
+                    Inline::CommentRef { id, .. } if !notes => Some(Mark::Comment(id.0)),
                     _ => None,
                 })),
                 Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| walk(&c.blocks, notes, out)),
@@ -368,7 +426,7 @@ const SEPARATORS: [&str; 6] = [
 ];
 
 /// The document-wide state generating writes, or keeps as a new document has it: sections, the headers and footers
-/// they show, and nothing else outside the body but its notes.
+/// they show, and nothing else outside the body but its notes and comments.
 fn covered(doc: &Document, blank: &Document, res: &Definitions, new_res: &Definitions) -> Result<(), GenerateError> {
     let fail = |what| Err(GenerateError::Unsupported(what));
     if doc.sections.is_empty() {
@@ -392,9 +450,6 @@ fn covered(doc: &Document, blank: &Document, res: &Definitions, new_res: &Defini
     }
     if doc.separators.keys().any(|k| !SEPARATORS.contains(&k.as_str())) {
         return fail("a note separator of another kind");
-    }
-    if !doc.comments.by_id.is_empty() {
-        return fail("a comment");
     }
     if !doc.controls.is_empty() {
         return fail("a content control");
@@ -482,6 +537,8 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
                 Ok(Inline::NoteRef { kind: *kind, id: *id, custom: *custom, run: run(r, res, &base, cx)? })
             }
             Inline::NoteMark(kind, id, r) => Ok(Inline::NoteMark(*kind, *id, run(r, res, &base, cx)?)),
+            Inline::Range(m) if matches!(m.kind, RangeKind::CommentStart | RangeKind::CommentEnd) => Ok(i.clone()),
+            Inline::CommentRef { id, run: r } => Ok(Inline::CommentRef { id: *id, run: run(r, res, &base, cx)? }),
             Inline::Separator { continuation, full, run: r } => {
                 Ok(Inline::Separator { continuation: *continuation, full: *full, run: run(r, res, &base, cx)? })
             }
