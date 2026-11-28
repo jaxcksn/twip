@@ -850,6 +850,15 @@ fn generating_names_what_it_cannot_write() {
     doc.definitions = Some(Rc::new(res));
     assert_eq!(unsupported(&doc), GenerateError::Unsupported("a picture bullet"));
 
+    // A floating picture control made in design mode: its box has no drawing of its own
+    let mut e = labelled(built(), fonts());
+    e.complete(fonts());
+    at_end_of(&mut e, 2);
+    e.execute(C::SetMode(crate::api::state::Mode::Design), fonts());
+    let float = serde_json::json!({ "wrap": "square" });
+    changes(&mut e, serde_json::json!({ "type": "insertControl", "kind": "picture", "options": { "width": 48.0, "height": 36.0 }, "float": float }));
+    assert_eq!(unsupported(e.document()), GenerateError::Unsupported("a floating picture control without its drawing"));
+
     // Formatting with nothing authored behind it: a centred paragraph, a bold run.
     let res = doc.definitions.clone().expect("styles");
     let centred = paragraph(&res, &ParaProps { jc: Some(Jc::Center), ..Default::default() }, &[("centred", RunProps::default())], next_para_id());
@@ -1271,12 +1280,8 @@ fn built_comments_generate_a_package_that_reads_back_the_same() {
 /// Runs `v`, a command that changes `e`'s document.
 fn changes(e: &mut Editor, v: serde_json::Value) {
     let c: Command = serde_json::from_value(v.clone()).expect("a command");
-    assert!(matches!(e.execute(c, fonts()), Outcome::Changed(_)), "{v}");
-}
-
-/// The test image `name` (`tests/fixtures/images`).
-fn image_fixture(name: &str) -> Vec<u8> {
-    std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/images").join(name)).expect("the image")
+    let out = e.execute(c, fonts());
+    assert!(matches!(out, Outcome::Changed(_)), "{v}: {out:?}");
 }
 
 /// The caret at the end of `e`'s body paragraph `k`.
@@ -1286,18 +1291,26 @@ fn at_end_of(e: &mut Editor, k: usize) {
     e.select_range(id, end, end, fonts());
 }
 
-/// The paragraphs of `blocks`, those in tables too.
+/// The test image `name` (`tests/fixtures/images`).
+fn image_fixture(name: &str) -> Vec<u8> {
+    std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/images").join(name)).expect("the image")
+}
+
+/// The paragraphs of `blocks`, those in tables too, each followed by those of its floats' stories.
 fn all_paras(blocks: &[Block]) -> Vec<&Paragraph> {
     blocks
         .iter()
         .flat_map(|b| match b {
-            Block::Para(p) => vec![p],
+            Block::Para(p) => {
+                let boxes = p.inlines.iter().filter_map(|i| if let Inline::Float(f, _) = i { f.text_box.as_ref() } else { None });
+                std::iter::once(p).chain(boxes.flat_map(|tb| all_paras(&tb.blocks))).collect::<Vec<_>>()
+            }
             Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| all_paras(&c.blocks)).collect(),
         })
         .collect()
 }
 
-/// Each picture in `d`'s body, inline or floating, with its image.
+/// Each picture in `d`'s body, inline or floating (in a story of a float's too), with its image.
 fn pictures(d: &Document) -> Vec<(Inline, Vec<u8>)> {
     let shown = |k: Option<crate::docx::ResourceId>| k.and_then(|k| d.images.get(k)).map(<[u8]>::to_vec).unwrap_or_default();
     all_paras(&d.sections[0].blocks)
@@ -1305,7 +1318,7 @@ fn pictures(d: &Document) -> Vec<(Inline, Vec<u8>)> {
         .flat_map(|p| p.inlines.iter())
         .filter_map(|i| match i {
             Inline::Picture(p, _) => Some((i.clone(), shown(p.image))),
-            Inline::Float(f, _) => Some((i.clone(), shown(f.image))),
+            Inline::Float(f, _) if f.text_box.is_none() => Some((i.clone(), shown(f.image))),
             _ => None,
         })
         .collect()
@@ -1470,4 +1483,157 @@ fn built_bookmarks_generate_a_package_that_reads_back_the_same() {
     assert_eq!(range_marks(back.document()), built, "the bookmarks and the editable range read back where they were");
     let (was, now) = (&e.document().settings.protection, &back.document().settings.protection);
     assert!(was.as_ref().zip(now.as_ref()).is_some_and(|(a, b)| a.same(b) && a.enforced), "protected: {was:?}, {now:?}");
+}
+
+// Content controls
+
+/// The element id of `e`'s control tagged `tag`.
+fn control_tagged(e: &Editor, tag: &str) -> String {
+    let (id, _) = e.document().controls.iter().find(|(_, c)| c.props.tag.as_deref() == Some(tag)).expect("the control");
+    crate::editing::elements::id_str(crate::docx::ElementId::Control(*id))
+}
+
+/// The built document with content controls inserted and set through `insertControl` and `setControl`, with no XML
+/// behind them: rich text (titled, locked, with tags appearance, a colour, temporary, its contents in a character
+/// style), multi-line plain text with its
+/// own prompt, a checked checkbox and one with symbols of its own, a date, a drop-down and a combo box with their entries, a floating picture
+/// control, a picture control in a table cell filled with a picture, the table's rows in a repeating section, and a group around two paragraphs.
+fn with_controls() -> Editor {
+    use serde_json::json;
+    let fonts = fonts();
+    let mut e = labelled(built(), fonts);
+    e.complete(fonts);
+    at_end_of(&mut e, 0);
+    changes(&mut e, json!({ "type": "insertControl", "kind": "richText", "tag": "Rich", "title": "Rich text", "lock": "control" }));
+    let rich = control_tagged(&e, "Rich");
+    let set =
+        json!({ "type": "setControl", "id": rich, "appearance": "tags", "color": "#2E74B5", "temporary": true, "style": "DefaultParagraphFont" });
+    changes(&mut e, set);
+    at_end_of(&mut e, 1);
+    changes(
+        &mut e,
+        json!({ "type": "insertControl", "kind": "plainText", "tag": "Plain", "placeholder": "Type here", "options": { "multiline": true } }),
+    );
+    at_end_of(&mut e, 1);
+    changes(&mut e, json!({ "type": "insertControl", "kind": "checkbox", "tag": "Box", "options": { "checked": true } }));
+    at_end_of(&mut e, 1);
+    changes(&mut e, json!({ "type": "insertControl", "kind": "checkbox", "tag": "Tick" }));
+    let symbols = json!({ "checkedSymbol": { "font": "Segoe UI Symbol", "character": "\u{2611}" }, "uncheckedSymbol": { "font": "MS Gothic", "character": "\u{2610}" } });
+    let tick = control_tagged(&e, "Tick");
+    changes(&mut e, json!({ "type": "setControl", "id": tick, "options": symbols }));
+    at_end_of(&mut e, 2);
+    changes(
+        &mut e,
+        json!({ "type": "insertControl", "kind": "date", "tag": "Date", "options": { "format": "d MMMM yyyy", "locale": "en-GB", "storeAs": "text" } }),
+    );
+    at_end_of(&mut e, 3);
+    let items = json!([{ "text": "One", "value": "1" }, { "text": "Two", "value": "2" }]);
+    changes(&mut e, json!({ "type": "insertControl", "kind": "dropDown", "tag": "Pick", "options": { "items": items } }));
+    at_end_of(&mut e, 4);
+    changes(&mut e, json!({ "type": "insertControl", "kind": "comboBox", "tag": "Combo", "options": { "items": items } }));
+    at_end_of(&mut e, 4);
+    changes(&mut e, json!({ "type": "insertTable", "rows": 2, "columns": 2 }));
+    let Block::Para(p) = &first_table(e.document()).rows[1].cells[1].blocks[0] else { panic!("a paragraph") };
+    let cell = ParaId(p.id);
+    e.select_range(cell, Unit(0), Unit(0), fonts);
+    // Its indent its own, as the table commands set it
+    changes(&mut e, json!({ "type": "setTableIndent", "value": 6.0 }));
+    changes(&mut e, json!({ "type": "insertControl", "kind": "picture", "tag": "Photo", "options": { "width": 72.0, "height": 54.0 } }));
+    let photo = control_tagged(&e, "Photo");
+    let png = image_fixture("square-96.png");
+    changes(&mut e, json!({ "type": "fillControl", "id": photo, "image": crate::api::value::base64(&png) }));
+    e.select_range(cell, Unit(0), Unit(0), fonts);
+    changes(&mut e, json!({ "type": "wrapInRepeatingSection", "tag": "Rows", "title": "Row" }));
+    let id = |e: &Editor, k: usize| ParaId(para(e.document(), k).id);
+    let end = Unit(para(e.document(), 4).inlines.iter().map(|i| i.units()).sum::<usize>() as u32);
+    e.select_between((id(&e, 3), Unit(0)), (id(&e, 4), end), fonts);
+    changes(&mut e, json!({ "type": "insertControl", "kind": "group", "tag": "Both", "wrapSelection": true }));
+    e.complete(fonts);
+    e
+}
+
+/// The built document with content controls, generated: the schema check validates it.
+pub(crate) fn generated_controls_package() -> Vec<u8> {
+    crate::docx::write::generate(with_controls().document()).expect("generates")
+}
+
+/// Each content control of `d`'s body in document order by its first place, with its typed properties (but what it
+/// keeps as read and its number; a checkbox's states in its face's font where it names none, checked as its face
+/// shows, as it is written) and the text it holds.
+fn controls_of(d: &Document) -> Vec<(crate::docx::ControlProps, String)> {
+    let mut placed: Vec<crate::docx::ControlId> = Vec::new();
+    let mut text: std::collections::HashMap<crate::docx::ControlId, String> = Default::default();
+    let mut faces: std::collections::HashMap<crate::docx::ControlId, (char, String)> = Default::default();
+    let mut open: Vec<crate::docx::ControlId> = Vec::new();
+    let mut visit = |blocks: &[Block], placed: &mut Vec<_>| {
+        for p in all_paras(blocks) {
+            placed.extend(&p.controls);
+            for i in &p.inlines {
+                match i {
+                    Inline::ControlStart(c) => {
+                        placed.push(*c);
+                        open.push(*c);
+                    }
+                    Inline::ControlEnd(c) => open.retain(|x| x != c),
+                    Inline::Sym { control: Some(c), ch, font, .. } => {
+                        placed.push(*c);
+                        faces.insert(*c, (*ch, font.clone()));
+                        text.entry(*c).or_default().push(*ch);
+                    }
+                    Inline::Text(t, _) => open.iter().for_each(|c| text.entry(*c).or_default().push_str(t)),
+                    _ => {}
+                }
+            }
+        }
+    };
+    visit(&d.sections[0].blocks, &mut placed);
+    for b in &d.sections[0].blocks {
+        if let Block::Table(t) = b {
+            placed.extend(&t.controls);
+            t.rows.iter().for_each(|r| placed.extend(&r.controls));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    placed.retain(|c| seen.insert(*c));
+    placed
+        .iter()
+        .map(|c| {
+            let p = &d.controls[c].props;
+            let run = p.run.as_ref().map(|r| crate::docx::ControlRun { props: r.props.clone(), xml: "".into() });
+            let mut kind = p.kind.clone();
+            if let (crate::docx::ControlKind::Checkbox { checked, checked_font, unchecked_font, value, .. }, Some((face, font))) =
+                (&mut kind, faces.get(c))
+            {
+                for f in [checked_font, unchecked_font] {
+                    f.get_or_insert_with(|| font.clone());
+                }
+                value.get_or_insert(face == checked);
+            }
+            let props = crate::docx::ControlProps { kind, kind_xml: None, rest: Vec::new(), id: None, run, ..p.clone() };
+            (props, text.get(c).cloned().unwrap_or_default())
+        })
+        .collect()
+}
+
+/// The generated package of a document with built content controls reads back with the same controls, of the same
+/// kinds and properties, in the same places around the same content, the picture controls' pictures with their images
+/// (the filled one's image no longer a placeholder filled since reading), and lays out alike.
+#[test]
+fn built_content_controls_generate_a_package_that_reads_back_the_same() {
+    let mut e = with_controls();
+    let built = controls_of(e.document());
+    let tags: Vec<&str> = built.iter().filter_map(|(p, _)| p.tag.as_deref()).collect();
+    assert_eq!(tags.len(), 10, "{tags:?}");
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut back = Editor::open(&bytes, fonts()).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    assert_eq!(controls_of(back.document()), built, "the controls read back");
+    for (d, filled) in [(e.document(), true), (back.document(), false)] {
+        let (image, c) = d.picture_controls().pop().expect("a picture control");
+        assert_eq!(d.controls[&c].props.tag.as_deref(), Some("Photo"));
+        assert_eq!(d.filled.contains(&image), filled);
+        assert!(d.controlled.get(&image).is_some_and(|cs| cs == &[c]), "its picture is in it");
+    }
+    let picture = |d: &Document| pictures(d).into_iter().map(|(i, data)| (bare_object(&i), data)).collect::<Vec<_>>();
+    assert_eq!(picture(back.document()), picture(e.document()), "its picture and image");
 }
