@@ -41,9 +41,9 @@ impl std::error::Error for GenerateError {}
 
 /// `doc` as a new package, written from the model alone, whatever it was read from: body paragraphs of text, tabs and
 /// breaks, their character and paragraph formatting and paragraph style, in the lists the document defines, tables of
-/// them (their table style, table, row and cell properties), on one section's page setup; the styles, document
-/// defaults, latent styles, list definitions and lists, each written from its definition. Anything else is an error
-/// that names it; nothing is left out.
+/// them (their table style, table, row and cell properties), in sections of their page setup (each written as an edit of
+/// the new document's section's page); the styles, document defaults, latent styles, list definitions and lists, each
+/// written from its definition. Anything else is an error that names it; nothing is left out.
 pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     let (blank, blank_session) = super::super::read_editable(&super::super::blank::blank_docx()).map_err(GenerateError::Write)?;
     let (Some(src), Some(new_res)) = (blank_session.source, blank.definitions.as_deref()) else {
@@ -52,7 +52,7 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     let res = doc.definitions.as_deref().ok_or(GenerateError::Unsupported("a document without styles"))?;
     covered(doc, &blank, res, new_res)?;
     let cx = Cx::of(&src);
-    let section = page(&doc.sections[0], &blank.sections[0], blocks(&doc.sections[0].blocks, res, &cx, None)?)?;
+    let sections = doc.sections.iter().map(|s| page(s, &blank.sections[0], blocks(&s.blocks, res, &cx, None)?)).collect::<Result<Vec<_>, _>>()?;
     let mut res = res.clone();
     // Application defaults: empty written ones.
     if res.typed().styles.defaults.is_none() {
@@ -61,19 +61,25 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     }
     let new = new_res.typed();
     let res = res.unanchored(new.styles.root().into(), new.numbering.root().to_string());
-    let edited = section.read_page().is_some_and(|was| !super::super::page_borders::same_page(was, &section.page()))
-        || (section.line_grid, section.rtl_gutter) != (blank.sections[0].line_grid, blank.sections[0].rtl_gutter);
+    let edited = |s: &Section| {
+        s.read_page().is_some_and(|was| !super::super::page_borders::same_page(was, &s.page()))
+            || (s.line_grid, s.rtl_gutter) != (blank.sections[0].line_grid, blank.sections[0].rtl_gutter)
+    };
+    let edited_sections = sections.iter().enumerate().filter(|(_, s)| edited(s)).map(|(k, _)| k).collect();
+    // Every section but the last made before the new document's one
+    let mut section_sources = vec![0; sections.len()];
+    section_sources[sections.len() - 1] = 1;
     let out = Document {
-        sections: vec![section],
+        sections,
         properties: doc.properties.clone(),
         settings: doc.settings.clone(),
         definitions: Some(Rc::new(res)),
         ..Default::default()
     };
-    let session = Session { source: Some(src), edited_sections: if edited { [0].into() } else { Default::default() }, ..Default::default() };
+    let session = Session { source: Some(src), edited_sections, section_sources, ..Default::default() };
     let bytes = super::save(&out, &session).map_err(GenerateError::Write)?;
     let (back, _) = super::super::read_editable(&bytes).map_err(GenerateError::Write)?;
-    reads_back(&out.sections[0], &back)?;
+    reads_back(&out, &back)?;
     definitions_read_back(out.definitions.as_deref(), back.definitions.as_deref())?;
     Ok(bytes)
 }
@@ -181,15 +187,19 @@ fn page(s: &Section, blank: &Section, blocks: Vec<Block>) -> Result<Section, Gen
     })
 }
 
-/// `back`, the package written, reads back with `s`'s page setup and its tables as they are.
-fn reads_back(s: &Section, back: &Document) -> Result<(), GenerateError> {
-    let [b] = back.sections.as_slice() else { return Err(GenerateError::Write("the package reads back without its section".into())) };
-    // The page borders by their typed value: what is read back holds the element written too
-    if !b.page().authored_eq(&s.page()) || (b.line_grid, b.rtl_gutter) != (s.line_grid, s.rtl_gutter) {
-        return Err(GenerateError::Unsupported("a page setup that reads back otherwise"));
+/// `back`, the package written, reads back with `out`'s sections, each with its page setup and its tables as they are.
+fn reads_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
+    if back.sections.len() != out.sections.len() {
+        return Err(GenerateError::Write("the package reads back without its sections".into()));
     }
-    if !same_tables(&s.blocks, &b.blocks) {
-        return Err(GenerateError::Unsupported("table formatting that is not its own"));
+    for (s, b) in out.sections.iter().zip(&back.sections) {
+        // The page borders by their typed value: what is read back holds the element written too
+        if !b.page().authored_eq(&s.page()) || (b.line_grid, b.rtl_gutter) != (s.line_grid, s.rtl_gutter) {
+            return Err(GenerateError::Unsupported("a page setup that reads back otherwise"));
+        }
+        if !same_tables(&s.blocks, &b.blocks) {
+            return Err(GenerateError::Unsupported("table formatting that is not its own"));
+        }
     }
     Ok(())
 }
@@ -245,15 +255,17 @@ fn same_tables(a: &[Block], b: &[Block]) -> bool {
         })
 }
 
-/// The document-wide state generating writes, or keeps as a new document has it: one section, with no headers or
-/// footers, and nothing outside the body.
+/// The document-wide state generating writes, or keeps as a new document has it: sections with no headers or footers,
+/// and nothing outside the body.
 fn covered(doc: &Document, blank: &Document, res: &Definitions, new_res: &Definitions) -> Result<(), GenerateError> {
     let fail = |what| Err(GenerateError::Unsupported(what));
-    let [s] = doc.sections.as_slice() else { return fail("more than one section") };
-    if s.headers.iter().chain(&s.footers).any(Option::is_some) || !doc.stories.is_empty() {
+    if doc.sections.is_empty() {
+        return fail("a document without sections");
+    }
+    if doc.sections.iter().any(|s| s.headers.iter().chain(&s.footers).any(Option::is_some)) || !doc.stories.is_empty() {
         return fail("a header or footer");
     }
-    if s.change.is_some() {
+    if doc.sections.iter().any(|s| s.change.is_some()) {
         return fail("a tracked change");
     }
     if !doc.footnotes.is_empty() || !doc.endnotes.is_empty() || !doc.separators.is_empty() {
