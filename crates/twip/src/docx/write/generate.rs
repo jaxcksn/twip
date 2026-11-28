@@ -7,11 +7,13 @@ use crate::docx::list_xml::NumberingXml;
 use crate::docx::origin::SectionOrigin;
 use crate::docx::style_xml::StylesPart;
 use crate::docx::table_props::TableXml;
+use std::collections::HashMap;
 use std::fmt;
+use std::hash::Hash;
 use std::rc::Rc;
 
 use super::super::Session;
-use super::super::model::{Block, Cell, Document, HeaderFooterId, Inline, Origin, Paragraph, Row, Run, RunStyle, Section, Table};
+use super::super::model::{Block, Cell, Document, HeaderFooterId, Inline, NoteKind, Origin, Paragraph, Row, Run, RunStyle, Section, Table};
 use super::super::para_props::ParaDirect;
 use super::super::review::RangeKind;
 use super::super::run_xml;
@@ -43,7 +45,8 @@ impl std::error::Error for GenerateError {}
 /// breaks, their character and paragraph formatting and paragraph style, in the lists the document defines, tables of
 /// them (their table style, table, row and cell properties), in sections of their page setup (each written as an edit of
 /// the new document's section's page) with the headers and footers they show, of the same content, each written as a
-/// new part; the styles, document defaults, latent styles, list definitions and lists, each written from its
+/// new part; footnotes and endnotes of the same content (their references, numbers, note properties and separator
+/// stories); the styles, document defaults, latent styles, list definitions and lists, each written from its
 /// definition. Anything else is an error that names it; nothing is left out.
 pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     let (blank, blank_session) = super::super::read_editable(&super::super::blank::blank_docx()).map_err(GenerateError::Write)?;
@@ -54,8 +57,10 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     covered(doc, &blank, res, new_res)?;
     let cx = Cx::of(&src);
     let sections = doc.sections.iter().map(|s| page(s, &blank.sections[0], blocks(&s.blocks, res, &cx, None)?)).collect::<Result<Vec<_>, _>>()?;
+    let (footnotes, endnotes, separators) =
+        (stories(&doc.footnotes, res, &cx)?, stories(&doc.endnotes, res, &cx)?, stories(&doc.separators, res, &cx)?);
     let story_cx = Cx::of_xml(&format!("<w:hdr {}/>", super::STORY_NS));
-    let stories = doc.stories.iter().map(|(id, b)| Ok((*id, blocks(b, res, &story_cx, None)?))).collect::<Result<_, GenerateError>>()?;
+    let headers_footers = doc.stories.iter().map(|(id, b)| Ok((*id, blocks(b, res, &story_cx, None)?))).collect::<Result<_, GenerateError>>()?;
     let mut res = res.clone();
     // Application defaults: empty written ones.
     if res.typed().styles.defaults.is_none() {
@@ -72,11 +77,17 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     // Every section but the last made before the new document's one
     let mut section_sources = vec![0; sections.len()];
     section_sources[sections.len() - 1] = 1;
+    // The separator stories are listed as the writer lists those it writes.
+    let mut settings = doc.settings.clone();
+    settings.listed_notes = Vec::new();
     let out = Document {
         sections,
-        stories,
+        stories: headers_footers,
+        footnotes,
+        endnotes,
+        separators,
         properties: doc.properties.clone(),
-        settings: doc.settings.clone(),
+        settings,
         definitions: Some(Rc::new(res)),
         ..Default::default()
     };
@@ -86,6 +97,7 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     reads_back(&out, &back)?;
     stories_read_back(&out, &back)?;
     definitions_read_back(out.definitions.as_deref(), back.definitions.as_deref())?;
+    notes_read_back(&out, &back)?;
     Ok(bytes)
 }
 
@@ -98,6 +110,11 @@ fn blocks(blocks: &[Block], res: &Definitions, cx: &Cx, region: Option<&TableReg
             Block::Table(t) => table(t, res, cx).map(Block::Table),
         })
         .collect()
+}
+
+/// Each story of `m` (notes, separators) unanchored, as the body's content.
+fn stories<K: Clone + Eq + Hash>(m: &HashMap<K, Vec<Block>>, res: &Definitions, cx: &Cx) -> Result<HashMap<K, Vec<Block>>, GenerateError> {
+    m.iter().map(|(k, b)| Ok((k.clone(), blocks(b, res, cx, None)?))).collect()
 }
 
 /// `t` unanchored: its table style reference among its own properties, which the writer writes, as it does a new
@@ -262,6 +279,58 @@ fn definitions_read_back(ours: Option<&Definitions>, back: Option<&Definitions>)
     Ok(())
 }
 
+/// `back` holds the notes written in `out`: each note by its number, with its content's tables and its references,
+/// note marks and separators where they were, in the body too; the separator stories written (those not written read
+/// back as the writer's own); where endnotes go.
+fn notes_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
+    let same = |a: &[Block], b: &[Block]| same_tables(a, b) && marks(a, true) == marks(b, true);
+    let notes = |a: &HashMap<i64, Vec<Block>>, b: &HashMap<i64, Vec<Block>>| {
+        a.len() == b.len() && a.iter().all(|(id, x)| b.get(id).is_some_and(|y| same(x, y)))
+    };
+    let separators = out.separators.iter().all(|(k, x)| back.separators.get(k).is_some_and(|y| same(x, y)));
+    let body = |d: &Document| d.sections.iter().map(|s| marks(&s.blocks, true)).collect::<Vec<_>>();
+    if body(out) != body(back)
+        || !notes(&out.footnotes, &back.footnotes)
+        || !notes(&out.endnotes, &back.endnotes)
+        || !separators
+        || out.settings.endnotes_sect_end != back.settings.endnotes_sect_end
+    {
+        return Err(GenerateError::Unsupported("a note that reads back otherwise"));
+    }
+    Ok(())
+}
+
+/// An inline a note or a comment is known by, without its formatting.
+#[derive(Debug, PartialEq)]
+enum Mark {
+    /// A note's reference: its kind, number and whether a custom mark follows.
+    Reference(NoteKind, i64, bool),
+    /// A note's own number.
+    Number(NoteKind, i64),
+    /// A separator line: a continuation one, drawn across the column.
+    Separator(bool, bool),
+}
+
+/// The marks of notes (`notes`) or of comments in `blocks`, their tables' cells' too, in order.
+fn marks(blocks: &[Block], notes: bool) -> Vec<Mark> {
+    fn walk(blocks: &[Block], notes: bool, out: &mut Vec<Mark>) {
+        for b in blocks {
+            match b {
+                Block::Para(p) => out.extend(p.inlines.iter().filter_map(|i| match i {
+                    Inline::NoteRef { kind, id, custom, .. } if notes => Some(Mark::Reference(*kind, *id, *custom)),
+                    Inline::NoteMark(kind, id, _) if notes => Some(Mark::Number(*kind, *id)),
+                    Inline::Separator { continuation, full, .. } if notes => Some(Mark::Separator(*continuation, *full)),
+                    _ => None,
+                })),
+                Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| walk(&c.blocks, notes, out)),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(blocks, notes, &mut out);
+    out
+}
+
 /// Whether the tables among `a` and `b` (as many blocks) lay out alike, their cells' tables too: every resolved field
 /// but the identity of what they were read from, and of their paragraphs, whose formatting is checked as they are
 /// written.
@@ -287,8 +356,19 @@ fn same_tables(a: &[Block], b: &[Block]) -> bool {
         })
 }
 
+/// The separator stories' keys in [`Document::separators`]: each notes kind's separator, continuation separator and
+/// continuation notice.
+const SEPARATORS: [&str; 6] = [
+    "footnote:separator",
+    "footnote:continuationSeparator",
+    "footnote:continuationNotice",
+    "endnote:separator",
+    "endnote:continuationSeparator",
+    "endnote:continuationNotice",
+];
+
 /// The document-wide state generating writes, or keeps as a new document has it: sections, the headers and footers
-/// they show, and nothing else outside the body.
+/// they show, and nothing else outside the body but its notes.
 fn covered(doc: &Document, blank: &Document, res: &Definitions, new_res: &Definitions) -> Result<(), GenerateError> {
     let fail = |what| Err(GenerateError::Unsupported(what));
     if doc.sections.is_empty() {
@@ -307,8 +387,11 @@ fn covered(doc: &Document, blank: &Document, res: &Definitions, new_res: &Defini
     if doc.sections.iter().any(|s| s.change.is_some()) {
         return fail("a tracked change");
     }
-    if !doc.footnotes.is_empty() || !doc.endnotes.is_empty() || !doc.separators.is_empty() {
-        return fail("a note");
+    if doc.footnotes.keys().chain(doc.endnotes.keys()).any(|id| *id < 1) {
+        return fail("a note numbered as a separator");
+    }
+    if doc.separators.keys().any(|k| !SEPARATORS.contains(&k.as_str())) {
+        return fail("a note separator of another kind");
     }
     if !doc.comments.by_id.is_empty() {
         return fail("a comment");
@@ -335,9 +418,14 @@ fn covered(doc: &Document, blank: &Document, res: &Definitions, new_res: &Defini
     if c.colours != new.colours || c.theme != new.theme {
         return fail("a theme");
     }
-    // Settings by their debug form, which shows every field, but different odd and even headers, which are written; the
-    // styles' rules that follow from them.
-    let settings = super::super::model::Settings { even_and_odd: blank.settings.even_and_odd, ..doc.settings.clone() };
+    // Settings by their debug form, which shows every field, but different odd and even headers, where endnotes go and
+    // the separator stories' listing, which are written; the styles' rules that follow from them.
+    let settings = super::super::model::Settings {
+        even_and_odd: blank.settings.even_and_odd,
+        endnotes_sect_end: blank.settings.endnotes_sect_end,
+        listed_notes: blank.settings.listed_notes.clone(),
+        ..doc.settings.clone()
+    };
     if format!("{settings:?}") != format!("{:?}", blank.settings) || c.rules != new.rules {
         return fail("document settings");
     }
@@ -390,6 +478,13 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
             Inline::Text(t, r) => Ok(Inline::Text(t.clone(), run(r, res, &base, cx)?)),
             Inline::Tab(r) => Ok(Inline::Tab(run(r, res, &base, cx)?)),
             Inline::Break(k, r) => Ok(Inline::Break(*k, run(r, res, &base, cx)?)),
+            Inline::NoteRef { kind, id, custom, run: r } => {
+                Ok(Inline::NoteRef { kind: *kind, id: *id, custom: *custom, run: run(r, res, &base, cx)? })
+            }
+            Inline::NoteMark(kind, id, r) => Ok(Inline::NoteMark(*kind, *id, run(r, res, &base, cx)?)),
+            Inline::Separator { continuation, full, run: r } => {
+                Ok(Inline::Separator { continuation: *continuation, full: *full, run: run(r, res, &base, cx)? })
+            }
             other => Err(GenerateError::Unsupported(unsupported(other))),
         })
         .collect::<Result<_, _>>()?;
