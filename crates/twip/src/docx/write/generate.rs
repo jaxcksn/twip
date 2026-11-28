@@ -14,7 +14,8 @@ use std::rc::Rc;
 
 use super::super::Session;
 use super::super::model::{
-    Block, Cell, Document, Float, HeaderFooterId, Inline, NoteKind, Origin, Paragraph, Picture, ResourceId, Row, Run, RunStyle, Section, Table,
+    Block, Cell, Control, ControlId, ControlKind, ControlProps, ControlRun, Document, Float, HeaderFooterId, Inline, KeptKind, NoteKind, Origin,
+    Paragraph, Picture, ResourceId, Row, Run, RunStyle, Section, Table,
 };
 use super::super::para_props::ParaDirect;
 use super::super::review::{Comment, Comments, Permission, RangeKind, RangeMark};
@@ -49,9 +50,10 @@ impl std::error::Error for GenerateError {}
 /// them (their table style, table, row and cell properties), in sections of their page setup (each written as an edit of
 /// the new document's section's page) with the headers and footers they show, of the same content, each written as a
 /// new part; footnotes and endnotes of the same content (their references, numbers, note properties and separator
-/// stories); comments (their ranges and references, authors, dates, threads, done state and bodies); the styles,
-/// document defaults, latent styles, list definitions and lists, each written from its definition. Anything else is an
-/// error that names it; nothing is left out.
+/// stories); comments (their ranges and references, authors, dates, threads, done state and bodies); pictures, inline
+/// and floating, with their images; bookmarks, editable ranges and the document's protection; content controls; the
+/// styles, document defaults, latent styles, list definitions and lists, each written from its definition. Anything
+/// else is an error that names it; nothing is left out.
 pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     let (blank, blank_session) = super::super::read_editable(&super::super::blank::blank_docx()).map_err(GenerateError::Write)?;
     let (Some(src), Some(new_res)) = (blank_session.source, blank.definitions.as_deref()) else {
@@ -60,6 +62,10 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     let res = doc.definitions.as_deref().ok_or(GenerateError::Unsupported("a document without styles"))?;
     covered(doc, &blank, res, new_res)?;
     let cx = Cx::of(&src);
+    let controls = controls(doc, &cx)?;
+    for s in every_story(doc) {
+        picture_boxes(s, &controls)?;
+    }
     let sections = doc.sections.iter().map(|s| page(s, &blank.sections[0], blocks(&s.blocks, res, &cx, None)?)).collect::<Result<Vec<_>, _>>()?;
     let (footnotes, endnotes, separators) =
         (stories(&doc.footnotes, res, &cx)?, stories(&doc.endnotes, res, &cx)?, stories(&doc.separators, res, &cx)?);
@@ -97,6 +103,7 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
         settings,
         definitions: Some(Rc::new(res)),
         images: doc.images.clone(),
+        controls,
         ..Default::default()
     };
     let session = Session { source: Some(src), edited_sections, section_sources, ..Default::default() };
@@ -108,6 +115,7 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     notes_read_back(&out, &back)?;
     comments_read_back(&out, &back)?;
     objects_read_back(&out, &back)?;
+    controls_read_back(&out, &back)?;
     Ok(bytes)
 }
 
@@ -161,9 +169,6 @@ fn table(t: &Table, res: &Definitions, cx: &Cx) -> Result<Table, GenerateError> 
     if t.change.is_some() || t.grid_change.is_some() {
         return fail("a tracked change");
     }
-    if !t.controls.is_empty() {
-        return fail("a content control");
-    }
     let mut own = (**t.direct.get()).clone();
     if own.style.is_none() {
         own.style = t.style_id.as_deref().map(Into::into);
@@ -172,9 +177,6 @@ fn table(t: &Table, res: &Definitions, cx: &Cx) -> Result<Table, GenerateError> 
     for (ri, row) in out.rows.iter_mut().enumerate() {
         if row.rev.ins.is_some() || row.rev.del.is_some() || row.rev.change.is_some() || row.rev.ex_change.is_some() {
             return fail("a tracked change");
-        }
-        if !row.controls.is_empty() {
-            return fail("a content control");
         }
         if row.div.is_some() {
             return fail("an HTML division");
@@ -188,9 +190,6 @@ fn table(t: &Table, res: &Definitions, cx: &Cx) -> Result<Table, GenerateError> 
         for (ci, cell) in row.cells.iter_mut().enumerate() {
             if cell.rev.structural.is_some() || cell.rev.change.is_some() {
                 return fail("a tracked change");
-            }
-            if !cell.controls.is_empty() {
-                return fail("a content control");
             }
             let region = res.cascade().region_of(t, ri, ci);
             let content = blocks(&cell.blocks, res, cx, Some(&region))?;
@@ -436,9 +435,6 @@ fn covered(doc: &Document, blank: &Document, res: &Definitions, new_res: &Defini
     if doc.separators.keys().any(|k| !SEPARATORS.contains(&k.as_str())) {
         return fail("a note separator of another kind");
     }
-    if !doc.controls.is_empty() {
-        return fail("a content control");
-    }
     if doc.glossary.is_some() {
         return fail("a glossary");
     }
@@ -488,9 +484,6 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
     if p.div.is_some() {
         return fail("an HTML division");
     }
-    if !p.controls.is_empty() {
-        return fail("a content control");
-    }
     if p.style.change.is_some() {
         return fail("a tracked change");
     }
@@ -528,8 +521,12 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
                 Ok(Inline::Separator { continuation: *continuation, full: *full, run: run(r, res, &base, cx)? })
             }
             Inline::Picture(pic, r) => Ok(Inline::Picture(picture(pic)?, run(r, res, &base, cx)?)),
-            Inline::Float(f, r) => Ok(Inline::Float(Box::new(float(f)?), run(r, res, &base, cx)?)),
+            Inline::Float(f, r) => Ok(Inline::Float(Box::new(float(f, res, cx)?), run(r, res, &base, cx)?)),
             Inline::Range(r) if r.bookmark().is_some() || r.permission().is_some() => Ok(Inline::Range(range(r))),
+            Inline::ControlStart(_) | Inline::ControlEnd(_) => Ok(i.clone()),
+            Inline::Sym { ch, font, run: r, control: Some(c) } => {
+                Ok(Inline::Sym { ch: *ch, font: font.clone(), run: run(r, res, &base, cx)?, control: Some(*c) })
+            }
             other => Err(GenerateError::Unsupported(unsupported(other))),
         })
         .collect::<Result<_, _>>()?;
@@ -540,7 +537,7 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
         inlines,
         origin: Origin::NONE,
         id: p.id,
-        controls: Vec::new(),
+        controls: p.controls.clone(),
         div: None,
     })
 }
@@ -590,17 +587,62 @@ fn picture(p: &Picture) -> Result<Picture, GenerateError> {
     Ok(Picture { shape: Some(Box::new(drawn(p.shape.as_deref(), p.image, p.w, p.h, &p.alt)?)), origin: Origin::NONE, ..p.clone() })
 }
 
-/// `f` unanchored, a floating picture: its image, size, place, wrap and drawing, written as a new float's.
-fn float(f: &Float) -> Result<Float, GenerateError> {
-    if f.text_box.is_some() || !f.parts.is_empty() || f.image.is_none() || super::super::watermark::of(f).is_some() {
-        return Err(GenerateError::Unsupported("a floating object"));
+/// `f` unanchored, a floating picture: its image, size, place, wrap and drawing, written as a new float's; or a
+/// floating picture control's box, its story unanchored as the body is ([`picture_boxes`] checks it is one).
+fn float(f: &Float, res: &Definitions, cx: &Cx) -> Result<Float, GenerateError> {
+    let fail = |what| Err(GenerateError::Unsupported(what));
+    if !f.parts.is_empty() || super::super::watermark::of(f).is_some() {
+        return fail("a floating object");
     }
     if f.vml {
-        return Err(GenerateError::Unsupported("a VML picture"));
+        return fail("a VML picture");
     }
     // Its drawing's frame is its box as written: a quarter-turned one's turned back.
     let (w, h) = if f.rot_swap { (f.h, f.w) } else { (f.w, f.h) };
+    if let Some(tb) = &f.text_box {
+        let shape = match f.shape.as_deref() {
+            Some(s) if s.sp().is_none() => return fail("a floating object"),
+            Some(s) => {
+                let mut s = Shape { spans: Origin::NONE, ..s.clone() };
+                s.xfrm.ext = [w, h].map(crate::drawing::units::Emu::from_pt);
+                Some(Box::new(s))
+            }
+            None => return fail("a floating picture control without its drawing"),
+        };
+        let text_box = Some(super::super::model::TextBox { blocks: blocks(&tb.blocks, res, cx, None)?, ..tb.clone() });
+        return Ok(Float { text_box, shape, origin: Origin::NONE, ..f.clone() });
+    }
+    if f.image.is_none() {
+        return fail("a floating object");
+    }
     Ok(Float { shape: Some(Box::new(drawn(f.shape.as_deref(), f.image, w, h, &f.alt)?)), origin: Origin::NONE, ..f.clone() })
+}
+
+/// Whether every float with a story among `blocks` is a picture control's box, as [`float`] covers them.
+fn picture_boxes(blocks: &[Block], controls: &HashMap<ControlId, Control>) -> Result<(), GenerateError> {
+    let mut paras = Vec::new();
+    super::all_paras(blocks, &mut paras);
+    let boxed = paras
+        .iter()
+        .flat_map(|p| &p.inlines)
+        .any(|i| matches!(i, Inline::Float(f, _) if f.text_box.is_some() && f.picture_control(controls).is_none()));
+    if boxed { Err(GenerateError::Unsupported("a floating object")) } else { Ok(()) }
+}
+
+/// The paragraphs of `blocks`, those in tables too, each followed by those of its floats' stories.
+fn paras_and_boxes<'b>(blocks: &'b [Block], out: &mut Vec<&'b Paragraph>) {
+    let mut paras = Vec::new();
+    super::all_paras(blocks, &mut paras);
+    for p in paras {
+        out.push(p);
+        for i in &p.inlines {
+            if let Inline::Float(f, _) = i
+                && let Some(tb) = &f.text_box
+            {
+                paras_and_boxes(&tb.blocks, out);
+            }
+        }
+    }
 }
 
 /// A picture's drawing `s` showing `image` unanchored: its picture shape (crop, adjustments, outline, effects, frame)
@@ -638,8 +680,8 @@ fn objects_read_back(out: &Document, back: &Document) -> Result<(), GenerateErro
     }
     let fail = Err(GenerateError::Unsupported("objects that read back otherwise"));
     let (mut a, mut b) = (Vec::new(), Vec::new());
-    every_story(out).into_iter().for_each(|s| super::all_paras(s, &mut a));
-    every_story(back).into_iter().for_each(|s| super::all_paras(s, &mut b));
+    every_story(out).into_iter().for_each(|s| paras_and_boxes(s, &mut a));
+    every_story(back).into_iter().for_each(|s| paras_and_boxes(s, &mut b));
     if a.len() != b.len() {
         return fail;
     }
@@ -654,6 +696,7 @@ fn objects_read_back(out: &Document, back: &Document) -> Result<(), GenerateErro
         let same = x.len() == y.len()
             && x.iter().zip(&y).all(|pair| match pair {
                 (Inline::Picture(s, _), Inline::Picture(t, _)) => image(out, s.image) == image(back, t.image) && bare_picture(s) == bare_picture(t),
+                // A box reads back with its story's picture as its image.
                 (Inline::Float(s, _), Inline::Float(t, _)) => {
                     (s.text_box.is_some() || image(out, s.image) == image(back, t.image)) && bare_float(s) == bare_float(t)
                 }
@@ -692,7 +735,7 @@ fn bare_picture(p: &Picture) -> Picture {
 }
 
 /// A float but its identity, its image's id and the drawing id it is given, its place in document order (which
-/// reading gives it) and an offset its alignment places it without.
+/// reading gives it), an offset its alignment places it without, and its story's content (compared as the body's).
 fn bare_float(f: &Float) -> Float {
     let off = |align: bool, v: f64| if align { 0.0 } else { v };
     Float {
@@ -702,6 +745,7 @@ fn bare_float(f: &Float) -> Float {
         h_offset: off(f.h_align.is_some(), f.h_offset),
         v_offset: off(f.v_align.is_some(), f.v_offset),
         shape: f.shape.as_deref().map(|s| Box::new(bare_shape(s))),
+        text_box: f.text_box.as_ref().map(|tb| super::super::model::TextBox { blocks: Vec::new(), ..tb.clone() }),
         ..f.clone()
     }
 }
@@ -714,4 +758,126 @@ fn bare_shape(s: &Shape) -> Shape {
         p.blip.image = None;
     }
     s
+}
+
+/// `doc`'s content controls unanchored, each written from its typed properties: its kind and the kind's settings, tag,
+/// title, lock, placeholder, data binding, appearance, colour, contents' formatting and number. A picture control
+/// whose picture was filled since reading no longer shows its placeholder; a checkbox's states are in its face's font
+/// where it names none, and it is checked as its face shows, as it is written.
+fn controls(doc: &Document, cx: &Cx) -> Result<HashMap<ControlId, Control>, GenerateError> {
+    let fail = |what| Err(GenerateError::Unsupported(what));
+    let filled: Vec<ControlId> = doc.picture_controls().into_iter().filter(|(k, _)| doc.filled.contains(k)).map(|(_, c)| c).collect();
+    let mut paras = Vec::new();
+    every_story(doc).into_iter().for_each(|s| super::all_paras(s, &mut paras));
+    let faces: HashMap<ControlId, (char, &str)> = paras
+        .iter()
+        .flat_map(|p| &p.inlines)
+        .filter_map(|i| match i {
+            Inline::Sym { ch, font, control: Some(c), .. } => Some((*c, (*ch, font.as_str()))),
+            _ => None,
+        })
+        .collect();
+    let colours = super::colours_of(doc);
+    let mut out = HashMap::with_capacity(doc.controls.len());
+    for (&id, c) in &doc.controls {
+        let mut p = c.props.clone();
+        match (&p.kind, &p.kept) {
+            (ControlKind::Other, None) => return fail("a custom XML element"),
+            (ControlKind::Other, Some(KeptKind::Citation | KeptKind::Bibliography | KeptKind::Equation)) => {
+                return fail("a content control kept as read");
+            }
+            _ => {}
+        }
+        // The settings the writer keeps as read: those it writes from their typed value aside, none.
+        const TYPED: [&str; 7] = ["rPr", "id", "placeholder", "temporary", "dataBinding", "appearance", "color"];
+        if p.rest.iter().any(|(n, _)| !TYPED.contains(&n.as_str())) {
+            return fail("a content control property kept as read");
+        }
+        p.rest.clear();
+        // The kind's element as read, while it is the one its typed settings write.
+        if let Some(k) = p.kind_xml.take() {
+            let typed = super::control_open("w:", id, &Control::new(ControlProps { kind_xml: None, ..p.clone() }));
+            if k.kind != p.kind || !typed.contains(&k.xml) {
+                return fail("a content control's kind kept as read");
+            }
+        }
+        if let Some(r) = &p.run {
+            if r.props.foreign.is_some() {
+                return fail("a content control's formatting kept as read");
+            }
+            let xml = crate::docx::char_props::serialize(&r.props, &Default::default(), &colours, cx);
+            p.run = Some(ControlRun { props: r.props.clone(), xml: xml.into() });
+        }
+        if filled.contains(&id) {
+            p.showing_placeholder = false;
+        }
+        if let (ControlKind::Checkbox { checked, checked_font, unchecked_font, value, .. }, Some((face, font))) = (&mut p.kind, faces.get(&id)) {
+            for f in [checked_font, unchecked_font] {
+                f.get_or_insert_with(|| font.to_string());
+            }
+            value.get_or_insert(face == checked);
+        }
+        out.insert(id, Control::new(p));
+    }
+    Ok(out)
+}
+
+/// The content controls of `blocks` in document order, at each place one starts, ends or holds: a table's, its rows'
+/// and cells', a paragraph's, those its inlines start, end or are the face of, and those in its floats' stories.
+fn control_places(blocks: &[Block], out: &mut Vec<ControlId>) {
+    for b in blocks {
+        match b {
+            Block::Para(p) => {
+                out.extend(&p.controls);
+                for i in &p.inlines {
+                    match i {
+                        Inline::ControlStart(c) | Inline::ControlEnd(c) | Inline::Sym { control: Some(c), .. } => out.push(*c),
+                        Inline::Float(f, _) => f.text_box.iter().for_each(|tb| control_places(&tb.blocks, out)),
+                        _ => {}
+                    }
+                }
+            }
+            Block::Table(t) => {
+                out.extend(&t.controls);
+                for r in &t.rows {
+                    out.extend(&r.controls);
+                    for c in &r.cells {
+                        out.extend(&c.controls);
+                        control_places(&c.blocks, out);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The content controls in `back`, the package written, are `out`'s, at the same places in every story: one for one, with the same
+/// typed properties (the number one is given when it had none aside).
+fn controls_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    every_story(out).into_iter().for_each(|s| control_places(s, &mut a));
+    every_story(back).into_iter().for_each(|s| control_places(s, &mut b));
+    let mut to: HashMap<ControlId, ControlId> = HashMap::new();
+    let mut from: HashMap<ControlId, ControlId> = HashMap::new();
+    let same = a.len() == b.len()
+        && a.iter().zip(&b).all(|(x, y)| *to.entry(*x).or_insert(*y) == *y && *from.entry(*y).or_insert(*x) == *x)
+        && to.iter().all(|(x, y)| match (out.controls.get(x), back.controls.get(y)) {
+            (Some(c), Some(d)) => bare_control(&c.props, c.props.id.is_none()) == bare_control(&d.props, c.props.id.is_none()),
+            _ => false,
+        });
+    if !same {
+        return Err(GenerateError::Unsupported("content controls that read back otherwise"));
+    }
+    Ok(())
+}
+
+/// A control's typed properties: what it keeps as read, and its number when `numbered` (the writer gives one), aside.
+fn bare_control(p: &ControlProps, numbered: bool) -> ControlProps {
+    ControlProps {
+        kind_xml: None,
+        rest: Vec::new(),
+        id: if numbered { None } else { p.id },
+        run: p.run.as_ref().map(|r| ControlRun { props: r.props.clone(), xml: "".into() }),
+        ..p.clone()
+    }
 }
