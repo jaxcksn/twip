@@ -17,7 +17,7 @@ use super::super::model::{
     Block, Cell, Document, Float, HeaderFooterId, Inline, NoteKind, Origin, Paragraph, Picture, ResourceId, Row, Run, RunStyle, Section, Table,
 };
 use super::super::para_props::ParaDirect;
-use super::super::review::{Comment, Comments, RangeKind};
+use super::super::review::{Comment, Comments, Permission, RangeKind, RangeMark};
 use super::super::run_xml;
 use super::super::table_props::{CellDirect, ExceptionsDirect, RowDirect, TableDirect};
 use super::props::Cx;
@@ -479,15 +479,20 @@ fn covered(doc: &Document, blank: &Document, res: &Definitions, new_res: &Defini
         return fail("a theme");
     }
     // Settings by their debug form, which shows every field, but different odd and even headers, where endnotes go and
-    // the separator stories' listing, which are written; the styles' rules that follow from them.
+    // the separator stories' listing, which are written; the styles' rules that follow from them. Document protection
+    // is written from its settings.
     let settings = super::super::model::Settings {
         even_and_odd: blank.settings.even_and_odd,
         endnotes_sect_end: blank.settings.endnotes_sect_end,
         listed_notes: blank.settings.listed_notes.clone(),
+        protection: blank.settings.protection.clone(),
         ..doc.settings.clone()
     };
     if format!("{settings:?}") != format!("{:?}", blank.settings) || c.rules != new.rules {
         return fail("document settings");
+    }
+    if doc.settings.protection.as_ref().is_some_and(|p| p.raw.0.as_deref().is_some_and(|x| x != super::super::review::protection_xml(p, "w:"))) {
+        return fail("document protection kept as read");
     }
     Ok(())
 }
@@ -549,6 +554,7 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
             }
             Inline::Picture(pic, r) => Ok(Inline::Picture(picture(pic)?, run(r, res, &base, cx)?)),
             Inline::Float(f, r) => Ok(Inline::Float(Box::new(float(f)?), run(r, res, &base, cx)?)),
+            Inline::Range(r) if r.bookmark().is_some() || r.permission().is_some() => Ok(Inline::Range(range(r))),
             other => Err(GenerateError::Unsupported(unsupported(other))),
         })
         .collect::<Result<_, _>>()?;
@@ -640,9 +646,21 @@ fn drawn(s: Option<&Shape>, image: Option<ResourceId>, w: f64, h: f64, alt: &Rc<
     Ok(s)
 }
 
+/// `r` unanchored, a bookmark's or an editing permission's marker: a permission's settings written from their typed
+/// value.
+fn range(r: &RangeMark) -> RangeMark {
+    let permission =
+        r.permission.as_ref().map(|p| if p.origin.is_some() { Rc::new(Permission { origin: Origin::NONE, ..(**p).clone() }) } else { p.clone() });
+    RangeMark { permission, ..r.clone() }
+}
+
 /// The objects in `back`, the package written, are `out`'s, paragraph by paragraph in every story: its pictures (their
-/// images too).
+/// images too), bookmarks and editing permissions; and its document protection.
 fn objects_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
+    let (x, y) = (&out.settings.protection, &back.settings.protection);
+    if !(x.is_none() && y.is_none() || x.as_ref().zip(y.as_ref()).is_some_and(|(x, y)| x.same(y))) {
+        return Err(GenerateError::Unsupported("document protection that reads back otherwise"));
+    }
     let fail = Err(GenerateError::Unsupported("objects that read back otherwise"));
     let (mut a, mut b) = (Vec::new(), Vec::new());
     every_story(out).into_iter().for_each(|s| super::all_paras(s, &mut a));
@@ -650,8 +668,12 @@ fn objects_read_back(out: &Document, back: &Document) -> Result<(), GenerateErro
     if a.len() != b.len() {
         return fail;
     }
-    let objects =
-        |p: &Paragraph| -> Vec<Inline> { p.inlines.iter().filter(|i| matches!(i, Inline::Picture(..) | Inline::Float(..))).cloned().collect() };
+    let ours = |i: &&Inline| match i {
+        Inline::Picture(..) | Inline::Float(..) => true,
+        Inline::Range(r) => r.bookmark().is_some() || r.permission().is_some(),
+        _ => false,
+    };
+    let objects = |p: &Paragraph| -> Vec<Inline> { p.inlines.iter().filter(ours).cloned().collect() };
     for (p, q) in a.iter().zip(&b) {
         let (x, y) = (objects(p), objects(q));
         let same = x.len() == y.len()
@@ -660,6 +682,7 @@ fn objects_read_back(out: &Document, back: &Document) -> Result<(), GenerateErro
                 (Inline::Float(s, _), Inline::Float(t, _)) => {
                     (s.text_box.is_some() || image(out, s.image) == image(back, t.image)) && bare_float(s) == bare_float(t)
                 }
+                (Inline::Range(s), Inline::Range(t)) => s == t,
                 _ => false,
             });
         if !same {
