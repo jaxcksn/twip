@@ -1265,3 +1265,134 @@ fn built_comments_generate_a_package_that_reads_back_the_same() {
         assert!(z.index_for_name(part).is_some(), "{part}");
     }
 }
+
+// Pictures
+
+/// Runs `v`, a command that changes `e`'s document.
+fn changes(e: &mut Editor, v: serde_json::Value) {
+    let c: Command = serde_json::from_value(v.clone()).expect("a command");
+    assert!(matches!(e.execute(c, fonts()), Outcome::Changed(_)), "{v}");
+}
+
+/// The test image `name` (`tests/fixtures/images`).
+fn image_fixture(name: &str) -> Vec<u8> {
+    std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/images").join(name)).expect("the image")
+}
+
+/// The caret at the end of `e`'s body paragraph `k`.
+fn at_end_of(e: &mut Editor, k: usize) {
+    let p = para(e.document(), k);
+    let (id, end) = (ParaId(p.id), Unit(p.inlines.iter().map(|i| i.units()).sum::<usize>() as u32));
+    e.select_range(id, end, end, fonts());
+}
+
+/// The paragraphs of `blocks`, those in tables too.
+fn all_paras(blocks: &[Block]) -> Vec<&Paragraph> {
+    blocks
+        .iter()
+        .flat_map(|b| match b {
+            Block::Para(p) => vec![p],
+            Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| all_paras(&c.blocks)).collect(),
+        })
+        .collect()
+}
+
+/// Each picture in `d`'s body, inline or floating, with its image.
+fn pictures(d: &Document) -> Vec<(Inline, Vec<u8>)> {
+    let shown = |k: Option<crate::docx::ResourceId>| k.and_then(|k| d.images.get(k)).map(<[u8]>::to_vec).unwrap_or_default();
+    all_paras(&d.sections[0].blocks)
+        .into_iter()
+        .flat_map(|p| p.inlines.iter())
+        .filter_map(|i| match i {
+            Inline::Picture(p, _) => Some((i.clone(), shown(p.image))),
+            Inline::Float(f, _) => Some((i.clone(), shown(f.image))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A picture as laid out: every field but its identity, its image's id, its drawing id and its place in document
+/// order (which reading gives them); its drawing's frame and description are the picture's size and alternative text,
+/// as its drawing is written.
+fn bare_object(i: &Inline) -> Inline {
+    let shape = |s: &Option<Box<crate::drawing::Shape>>, size: (f64, f64), alt: &Rc<str>| {
+        s.as_deref().map(|s| {
+            let mut s = s.clone();
+            s.nv.id = 0;
+            s.nv.descr = alt.clone();
+            s.xfrm.ext = [size.0, size.1].map(crate::drawing::units::Emu::from_pt);
+            if let crate::drawing::ShapeKind::Pic(p) = &mut s.kind {
+                p.blip.image = None;
+            }
+            Box::new(s)
+        })
+    };
+    match i {
+        Inline::Picture(p, r) => {
+            Inline::Picture(crate::docx::Picture { image: None, shape: shape(&p.shape, (p.w, p.h), &p.alt), ..p.clone() }, r.clone())
+        }
+        Inline::Float(f, r) => {
+            let float = crate::docx::Float { id: 0, image: None, order: 0, shape: shape(&f.shape, (f.w, f.h), &f.alt), ..(**f).clone() };
+            Inline::Float(Box::new(float), r.clone())
+        }
+        other => other.clone(),
+    }
+}
+
+/// The built document with pictures inserted and set through the picture commands, with no XML behind them: an
+/// inline one sized, cropped, adjusted, recoloured and described, and a floating one wrapped, placed and in greys.
+fn with_pictures() -> Editor {
+    use serde_json::json;
+    let fonts = fonts();
+    let mut e = labelled(built(), fonts);
+    e.complete(fonts);
+    let picture = |e: &mut Editor, name: &str| {
+        let data = crate::api::value::Bytes(image_fixture(name));
+        assert!(matches!(e.execute(C::InsertPicture(crate::api::command::Picture { data, alt_text: None }), fonts), Outcome::Changed(_)));
+    };
+    at_end_of(&mut e, 0);
+    picture(&mut e, "square-96.png");
+    changes(&mut e, json!({ "type": "setObjectSize", "width": 96.0, "height": 48.0 }));
+    changes(&mut e, json!({ "type": "setPictureCrop", "left": 0.1, "right": 0.05 }));
+    changes(&mut e, json!({ "type": "setPictureAdjust", "brightness": 0.2, "contrast": -0.1, "transparency": 0.25 }));
+    changes(
+        &mut e,
+        json!({ "type": "setPictureRecolor", "value": { "kind": "duotone", "dark": { "rgb": "#000080" }, "light": { "rgb": "#FFFFFF" } } }),
+    );
+    changes(&mut e, json!({ "type": "setAltText", "text": "A square" }));
+    at_end_of(&mut e, 2);
+    picture(&mut e, "pixel.png");
+    changes(&mut e, json!({ "type": "setObjectSize", "width": 36.0, "height": 36.0 }));
+    changes(&mut e, json!({ "type": "setObjectWrap", "value": "square" }));
+    changes(
+        &mut e,
+        json!({ "type": "setObjectPosition", "horizontal": { "relativeTo": "margin", "offset": 300.0 }, "vertical": { "relativeTo": "paragraph", "offset": 12.0 } }),
+    );
+    changes(&mut e, json!({ "type": "setPictureRecolor", "value": { "kind": "grayscale" } }));
+    e.complete(fonts);
+    e
+}
+
+/// The built document with pictures, generated: the schema check validates it.
+pub(crate) fn generated_images_package() -> Vec<u8> {
+    crate::docx::write::generate(with_pictures().document()).expect("generates")
+}
+
+/// The generated package of a document with built pictures reads back with the same pictures, their images and
+/// drawings, and lays out alike.
+#[test]
+fn built_pictures_generate_a_package_that_reads_back_the_same() {
+    let mut e = with_pictures();
+    let built = pictures(e.document());
+    assert!(matches!(built.as_slice(), [(Inline::Picture(..), _), (Inline::Float(..), _)]), "an inline and a floating picture");
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut back = Editor::open(&bytes, fonts()).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    let read = pictures(back.document());
+    assert_eq!(read.len(), built.len(), "as many pictures");
+    for ((a, x), (b, y)) in built.iter().zip(&read) {
+        assert_eq!(bare_object(a), bare_object(b), "the picture reads back");
+        assert!(x == y && !x.is_empty(), "its image reads back");
+    }
+    assert_eq!(back.document().images.len(), 2, "its images, one each");
+}

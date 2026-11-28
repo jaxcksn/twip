@@ -13,12 +13,15 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use super::super::Session;
-use super::super::model::{Block, Cell, Document, HeaderFooterId, Inline, NoteKind, Origin, Paragraph, Row, Run, RunStyle, Section, Table};
+use super::super::model::{
+    Block, Cell, Document, Float, HeaderFooterId, Inline, NoteKind, Origin, Paragraph, Picture, ResourceId, Row, Run, RunStyle, Section, Table,
+};
 use super::super::para_props::ParaDirect;
 use super::super::review::{Comment, Comments, RangeKind};
 use super::super::run_xml;
 use super::super::table_props::{CellDirect, ExceptionsDirect, RowDirect, TableDirect};
 use super::props::Cx;
+use crate::drawing::Shape;
 use crate::format::cascade::TableRegion;
 
 /// What [`generate`] cannot write.
@@ -93,6 +96,7 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
         properties: doc.properties.clone(),
         settings,
         definitions: Some(Rc::new(res)),
+        images: doc.images.clone(),
         ..Default::default()
     };
     let session = Session { source: Some(src), edited_sections, section_sources, ..Default::default() };
@@ -103,6 +107,7 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     definitions_read_back(out.definitions.as_deref(), back.definitions.as_deref())?;
     notes_read_back(&out, &back)?;
     comments_read_back(&out, &back)?;
+    objects_read_back(&out, &back)?;
     Ok(bytes)
 }
 
@@ -517,6 +522,8 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
             Inline::Separator { continuation, full, run: r } => {
                 Ok(Inline::Separator { continuation: *continuation, full: *full, run: run(r, res, &base, cx)? })
             }
+            Inline::Picture(pic, r) => Ok(Inline::Picture(picture(pic)?, run(r, res, &base, cx)?)),
+            Inline::Float(f, r) => Ok(Inline::Float(Box::new(float(f)?), run(r, res, &base, cx)?)),
             other => Err(GenerateError::Unsupported(unsupported(other))),
         })
         .collect::<Result<_, _>>()?;
@@ -567,4 +574,121 @@ fn unsupported(i: &Inline) -> &'static str {
         Inline::DateBlock(..) => "a date",
         Inline::FieldEdge { .. } | Inline::Foreign(_) => "content kept as read",
     }
+}
+
+/// `p` unanchored, a picture: its image, size, alternative text and drawing, written as a new picture's.
+fn picture(p: &Picture) -> Result<Picture, GenerateError> {
+    if p.text.is_some() {
+        return Err(GenerateError::Unsupported("a shape"));
+    }
+    Ok(Picture { shape: Some(Box::new(drawn(p.shape.as_deref(), p.image, p.w, p.h, &p.alt)?)), origin: Origin::NONE, ..p.clone() })
+}
+
+/// `f` unanchored, a floating picture: its image, size, place, wrap and drawing, written as a new float's.
+fn float(f: &Float) -> Result<Float, GenerateError> {
+    if f.text_box.is_some() || !f.parts.is_empty() || f.image.is_none() || super::super::watermark::of(f).is_some() {
+        return Err(GenerateError::Unsupported("a floating object"));
+    }
+    if f.vml {
+        return Err(GenerateError::Unsupported("a VML picture"));
+    }
+    // Its drawing's frame is its box as written: a quarter-turned one's turned back.
+    let (w, h) = if f.rot_swap { (f.h, f.w) } else { (f.w, f.h) };
+    Ok(Float { shape: Some(Box::new(drawn(f.shape.as_deref(), f.image, w, h, &f.alt)?)), origin: Origin::NONE, ..f.clone() })
+}
+
+/// A picture's drawing `s` showing `image` unanchored: its picture shape (crop, adjustments, outline, effects, frame)
+/// with nothing kept as read, `w` by `h` points and described by `alt`, as the drawing around it is written.
+fn drawn(s: Option<&Shape>, image: Option<ResourceId>, w: f64, h: f64, alt: &Rc<str>) -> Result<Shape, GenerateError> {
+    let fail = |what| Err(GenerateError::Unsupported(what));
+    let Some(s) = s else { return fail(if image.is_some() { "a VML picture" } else { "a shape" }) };
+    let Some(pic) = s.pic().filter(|q| q.blip.image.is_some() && q.blip.image == image) else { return fail("a shape") };
+    if pic.kept_3d {
+        return fail("a picture's 3-D effects");
+    }
+    if s.nv.decorative {
+        return fail("a decorative picture");
+    }
+    let mut s = Shape { spans: Origin::NONE, ..s.clone() };
+    s.xfrm.ext = [w, h].map(crate::drawing::units::Emu::from_pt);
+    s.nv.descr = alt.clone();
+    Ok(s)
+}
+
+/// The objects in `back`, the package written, are `out`'s, paragraph by paragraph in every story: its pictures (their
+/// images too).
+fn objects_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
+    let fail = Err(GenerateError::Unsupported("objects that read back otherwise"));
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    every_story(out).into_iter().for_each(|s| super::all_paras(s, &mut a));
+    every_story(back).into_iter().for_each(|s| super::all_paras(s, &mut b));
+    if a.len() != b.len() {
+        return fail;
+    }
+    let objects =
+        |p: &Paragraph| -> Vec<Inline> { p.inlines.iter().filter(|i| matches!(i, Inline::Picture(..) | Inline::Float(..))).cloned().collect() };
+    for (p, q) in a.iter().zip(&b) {
+        let (x, y) = (objects(p), objects(q));
+        let same = x.len() == y.len()
+            && x.iter().zip(&y).all(|pair| match pair {
+                (Inline::Picture(s, _), Inline::Picture(t, _)) => image(out, s.image) == image(back, t.image) && bare_picture(s) == bare_picture(t),
+                (Inline::Float(s, _), Inline::Float(t, _)) => {
+                    (s.text_box.is_some() || image(out, s.image) == image(back, t.image)) && bare_float(s) == bare_float(t)
+                }
+                _ => false,
+            });
+        if !same {
+            return fail;
+        }
+    }
+    Ok(())
+}
+
+/// Every story's blocks in `d`: its sections', its headers and footers in the order they are first shown, its notes
+/// and comments by id.
+fn every_story(d: &Document) -> Vec<&[Block]> {
+    let mut out: Vec<&[Block]> = d.sections.iter().map(|s| s.blocks.as_slice()).collect();
+    out.extend(shown(d).1.iter().filter_map(|id| d.stories.get(id)).map(Vec::as_slice));
+    for notes in [&d.footnotes, &d.endnotes] {
+        let mut ids: Vec<_> = notes.keys().collect();
+        ids.sort();
+        out.extend(ids.into_iter().map(|k| notes[k].as_slice()));
+    }
+    out.extend(d.comments.by_id.values().map(|c| c.body.as_slice()));
+    out
+}
+
+/// The image `k` names in `d`.
+fn image(d: &Document, k: Option<ResourceId>) -> Option<Option<&[u8]>> {
+    k.map(|k| d.images.get(k))
+}
+
+/// A picture but its image's id and the drawing id it is given.
+fn bare_picture(p: &Picture) -> Picture {
+    Picture { image: None, shape: p.shape.as_deref().map(|s| Box::new(bare_shape(s))), ..p.clone() }
+}
+
+/// A float but its identity, its image's id and the drawing id it is given, its place in document order (which
+/// reading gives it) and an offset its alignment places it without.
+fn bare_float(f: &Float) -> Float {
+    let off = |align: bool, v: f64| if align { 0.0 } else { v };
+    Float {
+        id: 0,
+        image: None,
+        order: 0,
+        h_offset: off(f.h_align.is_some(), f.h_offset),
+        v_offset: off(f.v_align.is_some(), f.v_offset),
+        shape: f.shape.as_deref().map(|s| Box::new(bare_shape(s))),
+        ..f.clone()
+    }
+}
+
+/// A picture's drawing but its image's id and the drawing id it is given.
+fn bare_shape(s: &Shape) -> Shape {
+    let mut s = s.clone();
+    s.nv.id = 0;
+    if let crate::drawing::ShapeKind::Pic(p) = &mut s.kind {
+        p.blip.image = None;
+    }
+    s
 }
