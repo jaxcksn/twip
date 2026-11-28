@@ -1015,7 +1015,6 @@ fn with_headers() -> Editor {
     page(&mut e, 0);
     story(&mut e, "editFooter", "The footer");
     run_json(&mut e, json!({ "type": "insertTable", "rows": 1, "columns": 2 }));
-    run_json(&mut e, json!({ "type": "setTableIndent", "value": 18.0 }));
     e.execute(C::CloseHeaderFooter, fonts);
     page(&mut e, 0);
     story(&mut e, "editHeader", "The header");

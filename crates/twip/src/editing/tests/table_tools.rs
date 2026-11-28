@@ -1071,3 +1071,28 @@ fn insert_cells_is_refused_under_protection() {
         assert_eq!(texts(&e), before, "{shift:?}: nothing moved");
     }
 }
+
+/// `v` as a command on `e`, which changes the document.
+fn run(e: &mut Editor, v: serde_json::Value) {
+    let c: Command = serde_json::from_value(v.clone()).expect("a command");
+    assert!(matches!(e.execute(c, fonts()), Outcome::Changed(_)), "{v}");
+}
+
+/// A table at an indent set to zero saves it, so it reads back placed where it was drawn: one inserted, and one read
+/// with no indent given one of zero.
+#[test]
+fn a_zero_table_indent_that_is_set_saves() {
+    use serde_json::json;
+    let mut e = open("<w:p/>");
+    run(&mut e, json!({ "type": "insertTable", "rows": 2, "columns": 2 }));
+    assert!(table(&e).ind_set, "an inserted table's indent is set");
+    let back = reopened(&e);
+    assert!(table(&back).ind_set && table(&back).ind == 0.0, "{:?}", table(&back).ind);
+
+    let mut e = open(&grid2(["", "", "", ""], "", ["", ""]));
+    assert!(!table(&e).ind_set, "no indent read");
+    cells(&mut e, (0, 0), (0, 0));
+    run(&mut e, json!({ "type": "setTableIndent", "value": 0.0 }));
+    assert!(table(&e).ind_set);
+    assert!(table(&reopened(&e)).ind_set, "the indent set reads back");
+}
