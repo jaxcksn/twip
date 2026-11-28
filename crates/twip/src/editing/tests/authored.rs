@@ -832,6 +832,10 @@ fn generating_names_what_it_cannot_write() {
     doc.stories.insert(crate::docx::HeaderFooterId::next(), Vec::new());
     assert_eq!(unsupported(&doc), GenerateError::Unsupported("a header or footer no section shows"));
 
+    let mut doc = built();
+    doc.footnotes.insert(0, Vec::new());
+    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a note numbered as a separator"));
+
     // A picture bullet's image isn't written
     let mut doc = built();
     let mut res = (**doc.definitions.as_ref().expect("styles")).clone();
@@ -1039,4 +1043,119 @@ fn built_headers_and_footers_generate_a_package_that_reads_back_the_same() {
     let shows = shown_stories(&mut again);
     assert_eq!(shown_stories(&mut shared), shows, "a shared footer reads back shared");
     assert_eq!(shows[3], shows[9], "both sections' default footer");
+}
+
+// Notes
+
+/// A separator story: one paragraph holding its line, with no spacing, as Word sets its own.
+fn separator_story(res: &crate::docx::definitions::Definitions, continuation: bool, full: bool) -> Vec<Block> {
+    use crate::document::format::LineRule;
+    let props = crate::format::ParaProps {
+        space_before: Some(0.0),
+        space_after: Some(0.0),
+        line: Some(240.0),
+        line_rule: Some(LineRule::Auto),
+        ..Default::default()
+    };
+    let mut p = typed_para(res, props, Vec::new());
+    p.inlines.push(Inline::Separator { continuation, full, run: p.mark.clone() });
+    vec![Block::Para(p)]
+}
+
+/// The built document with separator stories (as a document read with notes has them), footnotes and an endnote
+/// inserted through the editor (the second footnote's reference before the first's), their properties set through
+/// the note commands and the footnotes' continuation notice through the separator command.
+fn noted(fonts: &crate::font::Fonts) -> Editor {
+    use crate::docx::{NoteKind, NoteSeparator};
+    use serde_json::json;
+    let mut doc = built();
+    let res = doc.definitions.clone().expect("styles");
+    for (kind, full) in [(NoteKind::Foot, false), (NoteKind::End, true)] {
+        doc.separators.insert(NoteSeparator::Separator.key(kind), separator_story(&res, false, false));
+        doc.separators.insert(NoteSeparator::Continuation.key(kind), separator_story(&res, true, full));
+    }
+    let mut e = labelled(doc, fonts);
+    e.complete(fonts);
+    let run = |e: &mut Editor, v: serde_json::Value| {
+        let c: Command = serde_json::from_value(v.clone()).expect("a command");
+        assert!(matches!(e.execute(c, fonts), Outcome::Changed(_)), "{v}");
+    };
+    for (n, kind, text) in
+        [(3, "insertFootnote", "The footnote numbered second"), (0, "insertFootnote", "The first footnote"), (2, "insertEndnote", "An endnote")]
+    {
+        let p = para(e.document(), n);
+        let (id, end) = (ParaId(p.id), Unit(p.inlines.iter().map(|i| i.units()).sum::<usize>() as u32));
+        e.select_range(id, end, end, fonts);
+        run(&mut e, json!({ "type": kind }));
+        run(&mut e, json!({ "type": "insertText", "value": text }));
+    }
+    run(
+        &mut e,
+        json!({ "type": "setNoteProperties", "kind": "footnote", "format": "lowerRoman", "start": 3, "restart": "eachPage", "position": "beneathText" }),
+    );
+    run(&mut e, json!({ "type": "setNoteProperties", "kind": "endnote", "format": "upperLetter", "position": "sectionEnd" }));
+    run(&mut e, json!({ "type": "setNoteSeparator", "kind": "footnote", "part": "continuationNotice", "text": "Continued" }));
+    e.complete(fonts);
+    e
+}
+
+/// The noted document, generated: the schema check validates it.
+pub(crate) fn generated_notes_package() -> Vec<u8> {
+    crate::docx::write::generate(noted(fonts()).document()).expect("generates")
+}
+
+/// A story's text, each note number as `[kind id]` and each separator line as `[separator]`.
+fn story_text(blocks: &[Block]) -> String {
+    let mut out = String::new();
+    for b in blocks {
+        let Block::Para(p) = b else { panic!("a paragraph") };
+        for i in &p.inlines {
+            match i {
+                Inline::Text(t, _) => out.push_str(t),
+                Inline::NoteMark(k, id, _) => out.push_str(&format!("[{k:?} {id}]")),
+                Inline::Separator { continuation, full, .. } => out.push_str(&format!("[separator {continuation} {full}]")),
+                _ => {}
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Each note in the order the body refers to it: its kind, number, custom mark and text.
+fn notes_by_reference(d: &Document) -> Vec<(crate::docx::NoteKind, i64, bool, String)> {
+    let refs = d.sections[0].blocks.iter().filter_map(|b| if let Block::Para(p) = b { Some(p) } else { None }).flat_map(|p| &p.inlines);
+    refs.filter_map(|i| match i {
+        Inline::NoteRef { kind, id, custom, .. } => {
+            let notes = if *kind == crate::docx::NoteKind::Foot { &d.footnotes } else { &d.endnotes };
+            Some((*kind, *id, *custom, story_text(&notes[id])))
+        }
+        _ => None,
+    })
+    .collect()
+}
+
+#[test]
+fn built_notes_generate_a_package_that_reads_back_the_same() {
+    let fonts = fonts();
+    let mut e = noted(fonts);
+    let notes = notes_by_reference(e.document());
+    assert_eq!(notes.iter().map(|n| n.1).collect::<Vec<_>>(), [2, 1, 1], "the second footnote's reference first");
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut back = Editor::open(&bytes, fonts).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    let (was, now) = (e.document(), back.document());
+    assert_eq!(notes_by_reference(now), notes, "the same notes, by reference order");
+    assert_eq!((now.footnotes.len(), now.endnotes.len()), (2, 1), "no other notes");
+    let separators = |d: &Document| {
+        let mut s: Vec<(String, String)> = d.separators.iter().map(|(k, b)| (k.clone(), story_text(b))).collect();
+        s.sort();
+        s
+    };
+    assert_eq!(separators(now), separators(was), "the same separators");
+    assert!(separators(was).iter().any(|(k, t)| k == "footnote:continuationNotice" && t == "Continued\n"));
+    let (a, b) = (was.sections[0].page(), now.sections[0].page());
+    assert_eq!(b.notes, a.notes, "the same note properties");
+    assert!(a.notes[0].beneath && a.notes[0].fmt.as_deref() == Some("lowerRoman") && a.notes[1].fmt.as_deref() == Some("upperLetter"));
+    assert!(was.settings.endnotes_sect_end && now.settings.endnotes_sect_end, "endnotes at the section's end");
 }
