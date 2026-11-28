@@ -11,8 +11,10 @@
 Saved packages are compared byte for byte; a package that differs is compared again part by part with the two
 things no build controls masked: wall-clock times (revision, comment and property dates), content controls'
 process-local ids (tests on several threads allocate them in any order), protection's random salt and the hash
-made with it, and the order of the parts (the writer writes some in hash-map order). The report says how many
-matched only that way.
+made with it, and the order of the parts (the writer writes some in hash-map order). One that still differs is
+compared as XML: each XML part in canonical form (C14N 2.0: attribute order, namespace declarations and empty
+element forms aside; prefixes and text as written), other parts byte for byte. The report says how many matched
+only each way.
 
 Both builds read the head's fixtures. The base is built in its own worktree (target/ab/base) with its own target
 folder, so the two builds never share one. A comparison the base cannot produce (its tests have no such hook) is
@@ -25,6 +27,7 @@ Exits 1 when any output differs.
 
 import filecmp
 import io
+import xml.etree.ElementTree as ET
 import os
 import re
 import subprocess
@@ -91,6 +94,7 @@ CLOCK = re.compile(rb"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 SALTED = re.compile(rb'((?:\w+:)?(?:hashValue|saltValue)=")[^"]*')
 CONTROL_ID = re.compile(rb"(<(?:\w+:)?sdtPr>(?:(?!</(?:\w+:)?sdtPr>).)*?<(?:\w+:)?id (?:\w+:)?val=\")-?\d+", re.S)
 MASKED = [0]
+EQUIVALENT = [0]
 
 
 def same_package(x, y):
@@ -101,8 +105,39 @@ def same_package(x, y):
         return False
     if sorted(a.namelist()) != sorted(b.namelist()):
         return False
-    mask = lambda d: SALTED.sub(rb"\g<1>", CONTROL_ID.sub(rb"\g<1>0", CLOCK.sub(b"T", d)))
     return all(mask(a.read(n)) == mask(b.read(n)) for n in a.namelist())
+
+
+def mask(d):
+    return SALTED.sub(rb"\g<1>", CONTROL_ID.sub(rb"\g<1>0", CLOCK.sub(b"T", d)))
+
+
+def canonical(d):
+    """An XML part in canonical form, or None when it doesn't parse."""
+    try:
+        return ET.canonicalize(mask(d).decode("utf-8"))
+    except (ET.ParseError, UnicodeDecodeError):
+        return None
+
+
+def equivalent_package(x, y):
+    """Whether two packages hold the same parts, the XML ones equal in canonical form once masked."""
+    try:
+        a, b = zipfile.ZipFile(io.BytesIO(x.read_bytes())), zipfile.ZipFile(io.BytesIO(y.read_bytes()))
+    except zipfile.BadZipFile:
+        return False
+    if sorted(a.namelist()) != sorted(b.namelist()):
+        return False
+    for n in a.namelist():
+        p, q = a.read(n), b.read(n)
+        if p == q:
+            continue
+        if not n.endswith((".xml", ".rels")):
+            return False
+        c = canonical(p)
+        if c is None or c != canonical(q):
+            return False
+    return True
 
 
 def same(x, y):
@@ -110,6 +145,9 @@ def same(x, y):
         return True
     if x.suffix == ".docx" and same_package(x, y):
         MASKED[0] += 1
+        return True
+    if x.suffix == ".docx" and equivalent_package(x, y):
+        EQUIVALENT[0] += 1
         return True
     return False
 
@@ -145,11 +183,13 @@ def report(what):
             for side in (a, b):
                 print("".join(f"  {line}" for line in side.read_text(encoding="utf-8").splitlines(keepends=True)[-12:]))
             continue
-        MASKED[0] = 0
+        MASKED[0] = EQUIVALENT[0] = 0
         diff = differences(a, b)
         if w == "saves" and not differences(WORK / "base" / "roundtrip.txt", WORK / "head" / "roundtrip.txt") == []:
             diff.append("roundtrip.txt")
         masked = f" ({MASKED[0]} only with the uncontrolled values masked)" if MASKED[0] else ""
+        if EQUIVALENT[0]:
+            masked += f" ({EQUIVALENT[0]} only as equivalent XML)"
         print(f"{w}: {'identical' if not diff else f'{len(diff)} differ'}{masked}")
         for n in diff[:40]:
             print(f"  {n}")
