@@ -2729,7 +2729,7 @@ impl<'a, 'i> Saver<'a, 'i> {
                                 ("tblDescription", tag("tblDescription", description), before("tblDescription")),
                             ]);
                         }
-                        if (a.ind, a.ind_pct) != (t.ind, t.ind_pct) {
+                        if (a.ind, a.ind_pct, a.ind_set) != (t.ind, t.ind_pct, t.ind_set) {
                             fix.push(("tblInd", format!("<{w}tblInd {w}w=\"{}\" {w}type=\"dxa\"/>", twips(t.ind)), before("tblInd")));
                         }
                         if a.look != t.look
@@ -6930,7 +6930,7 @@ fn tbl_pr(
     }
     if let Some(p) = t.ind_pct {
         s.push_str(&width(w, "tblInd", &Width::Pct(p)));
-    } else if t.ind != 0.0 {
+    } else if t.ind != 0.0 || t.ind_set {
         s.push_str(&width(w, "tblInd", &Width::Dxa(t.ind)));
     }
     if t.borders.iter().any(Option::is_some) {
