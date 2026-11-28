@@ -1396,3 +1396,78 @@ fn built_pictures_generate_a_package_that_reads_back_the_same() {
     }
     assert_eq!(back.document().images.len(), 2, "its images, one each");
 }
+
+// Bookmarks
+
+/// The built document with bookmarks inserted through `insertBookmark`, with no XML behind them: over a word, across
+/// paragraphs, empty at a caret and in a table cell; an editable range over the list items, for everyone; and the
+/// document protected as read only.
+fn with_bookmarks() -> Editor {
+    use serde_json::json;
+    let fonts = fonts();
+    let mut e = labelled(built(), fonts);
+    e.complete(fonts);
+    let id = |e: &Editor, k: usize| ParaId(para(e.document(), k).id);
+    e.select_range(id(&e, 1), Unit(0), Unit(4), fonts);
+    changes(&mut e, json!({ "type": "insertBookmark", "value": "Bold" }));
+    e.select_between((id(&e, 2), Unit(0)), (id(&e, 3), Unit(5)), fonts);
+    changes(&mut e, json!({ "type": "insertBookmark", "value": "Across" }));
+    at_end_of(&mut e, 0);
+    changes(&mut e, json!({ "type": "insertBookmark", "value": "Here" }));
+    at_end_of(&mut e, 4);
+    changes(&mut e, json!({ "type": "insertTable", "rows": 2, "columns": 2 }));
+    let Block::Para(p) = &first_table(e.document()).rows[1].cells[1].blocks[0] else { panic!("a paragraph") };
+    let cell = ParaId(p.id);
+    e.select_range(cell, Unit(0), Unit(0), fonts);
+    // Its indent its own, as the table commands set it
+    changes(&mut e, json!({ "type": "setTableIndent", "value": 6.0 }));
+    changes(&mut e, json!({ "type": "insertText", "value": "In a cell" }));
+    e.select_range(cell, Unit(3), Unit(4), fonts);
+    changes(&mut e, json!({ "type": "insertBookmark", "value": "_Cell" }));
+    let end = Unit(para(e.document(), 4).inlines.iter().map(|i| i.units()).sum::<usize>() as u32);
+    e.select_between((id(&e, 3), Unit(0)), (id(&e, 4), end), fonts);
+    changes(&mut e, json!({ "type": "addEditableRange" }));
+    changes(&mut e, json!({ "type": "setDocumentProtection", "kind": "readOnly", "enforce": true }));
+    e.complete(fonts);
+    e
+}
+
+/// The built document with bookmarks, generated: the schema check validates it.
+pub(crate) fn generated_bookmarks_package() -> Vec<u8> {
+    crate::docx::write::generate(with_bookmarks().document()).expect("generates")
+}
+
+/// Each bookmark and editing permission marker in `d`'s body: its paragraph (in document order, those in cells too),
+/// the unit it is before, and the marker.
+fn range_marks(d: &Document) -> Vec<(usize, usize, crate::docx::review::RangeMark)> {
+    let mut out = Vec::new();
+    for (k, p) in all_paras(&d.sections[0].blocks).into_iter().enumerate() {
+        let mut at = 0;
+        for i in &p.inlines {
+            if let Inline::Range(r) = i
+                && (r.bookmark().is_some() || r.permission().is_some())
+            {
+                out.push((k, at, r.clone()));
+            }
+            at += i.units();
+        }
+    }
+    out
+}
+
+/// The generated package of a document with built bookmarks and an editable range reads back with them where they
+/// were, by name and editor, and the document's protection, and lays out alike.
+#[test]
+fn built_bookmarks_generate_a_package_that_reads_back_the_same() {
+    let mut e = with_bookmarks();
+    let built = range_marks(e.document());
+    let names: Vec<&str> = built.iter().filter_map(|(_, _, r)| r.bookmark().filter(|(_, start)| *start).map(|(n, _)| n)).collect();
+    assert_eq!(names, ["Here", "Bold", "Across", "_Cell"], "{built:?}");
+    assert_eq!(built.iter().filter(|(_, _, r)| r.permission().is_some()).count(), 2, "an editable range");
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut back = Editor::open(&bytes, fonts()).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    assert_eq!(range_marks(back.document()), built, "the bookmarks and the editable range read back where they were");
+    let (was, now) = (&e.document().settings.protection, &back.document().settings.protection);
+    assert!(was.as_ref().zip(now.as_ref()).is_some_and(|(a, b)| a.same(b) && a.enforced), "protected: {was:?}, {now:?}");
+}
