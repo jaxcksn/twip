@@ -836,6 +836,12 @@ fn generating_names_what_it_cannot_write() {
     doc.footnotes.insert(0, Vec::new());
     assert_eq!(unsupported(&doc), GenerateError::Unsupported("a note numbered as a separator"));
 
+    // Extensible data beyond the durable id and date
+    let mut doc = commented(fonts()).document().clone();
+    let raw = r#"<w16cex:commentExtensible w16cex:durableId="1" w16cex:intelligentPlaceholder="1"/>"#;
+    doc.comments.by_id.values_mut().for_each(|c| c.extensible = crate::docx::model::Raw(Some(Rc::from(raw))));
+    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a comment's extensible data"));
+
     // A picture bullet's image isn't written
     let mut doc = built();
     let mut res = (**doc.definitions.as_ref().expect("styles")).clone();
@@ -1158,4 +1164,105 @@ fn built_notes_generate_a_package_that_reads_back_the_same() {
     assert_eq!(b.notes, a.notes, "the same note properties");
     assert!(a.notes[0].beneath && a.notes[0].fmt.as_deref() == Some("lowerRoman") && a.notes[1].fmt.as_deref() == Some("upperLetter"));
     assert!(was.settings.endnotes_sect_end && now.settings.endnotes_sect_end, "endnotes at the section's end");
+}
+
+// Comments
+
+/// The built document with comments added through the editor: a thread on a range (its first comment edited, then
+/// replied to by another author, then resolved) and an open comment on the word at a caret, in rich text.
+fn commented(fonts: &crate::font::Fonts) -> Editor {
+    use crate::api::command::{CommentEdit, CommentReply, CommentResolve};
+    use crate::api::review::{Body, RichParagraph, RichRun, RichText};
+    let mut e = labelled(built(), fonts);
+    e.complete(fonts);
+    let ok = |e: &mut Editor, c: C| assert!(matches!(e.execute(c, fonts), Outcome::Changed(_)), "a comment command");
+    let last = |e: &Editor| crate::api::record::comment_id(*e.document().comments.by_id.keys().last().expect("a comment"));
+    e.set_author("Ada Lovelace", None);
+    let p = ParaId(para(e.document(), 1).id);
+    e.select_range(p, Unit(0), Unit(4), fonts);
+    ok(&mut e, C::AddComment(Body::Text("A first thought".into())));
+    let first = last(&e);
+    ok(&mut e, C::EditComment(CommentEdit { id: first.clone(), body: Body::Text("A first thought, edited\nOver two lines".into()) }));
+    e.set_author("Charles Babbage", None);
+    ok(&mut e, C::ReplyToComment(CommentReply { to: first.clone(), body: Body::Text("A reply".into()) }));
+    ok(&mut e, C::ResolveComment(CommentResolve { id: first, done: true }));
+    let p = ParaId(para(e.document(), 3).id);
+    e.select_range(p, Unit(2), Unit(2), fonts);
+    let run = |text: &str, bold| RichRun { text: text.into(), bold: Some(bold), ..Default::default() };
+    let rich = RichText { paragraphs: vec![RichParagraph { runs: vec![run("Bold", true), run(" and plain", false)] }] };
+    ok(&mut e, C::AddComment(Body::Rich(rich)));
+    e.complete(fonts);
+    e
+}
+
+/// The commented document, generated: the schema check validates it.
+pub(crate) fn generated_comments_package() -> Vec<u8> {
+    crate::docx::write::generate(commented(fonts()).document()).expect("generates")
+}
+
+/// Each body paragraph's text with its comments' ranges and references as `[start id]`, `[end id]` and `[ref id]`.
+fn anchored(d: &Document) -> Vec<String> {
+    use crate::docx::review::RangeKind;
+    let paras = d.sections[0].blocks.iter().filter_map(|b| if let Block::Para(p) = b { Some(p) } else { None });
+    paras
+        .map(|p| {
+            p.inlines
+                .iter()
+                .map(|i| match i {
+                    Inline::Text(t, _) => t.clone(),
+                    Inline::Range(r) if r.kind == RangeKind::CommentStart => format!("[start {}]", r.id),
+                    Inline::Range(r) if r.kind == RangeKind::CommentEnd => format!("[end {}]", r.id),
+                    Inline::CommentRef { id, .. } => format!("[ref {}]", id.0),
+                    _ => String::new(),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn built_comments_generate_a_package_that_reads_back_the_same() {
+    use crate::docx::review::Comment;
+    let fonts = fonts();
+    let mut e = commented(fonts);
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut back = Editor::open(&bytes, fonts).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    // Which thread is active is the view's
+    let threads = |e: &mut Editor| e.comment_threads().into_iter().map(|t| (t.root, t.replies, t.scope)).collect::<Vec<_>>();
+    assert_eq!(threads(&mut back), threads(&mut e), "the same threads, on the same text");
+    let (was, now) = (e.document(), back.document());
+    assert_eq!(anchored(now), anchored(was), "the same anchors");
+    let comment = |d: &Document, c: &Comment| {
+        let who = d.people.get(c.author).map(|p| (p.name.clone(), p.identity.clone()));
+        (who, c.initials.clone(), c.date.clone(), c.date_utc.clone(), c.para_id, c.durable_id, c.parent, c.done, story_text(&c.body))
+    };
+    let comments = |d: &Document| d.comments.by_id.iter().map(|(id, c)| (*id, comment(d, c))).collect::<Vec<_>>();
+    assert_eq!(comments(now), comments(was), "the same comments");
+    let all = comments(was);
+    assert_eq!(all.len(), 3);
+    assert!(all[0].1.7 && all[1].1.7 && all[1].1.6 == Some(all[0].0) && !all[2].1.7, "a resolved thread and an open comment");
+    assert_eq!(all[1].1.0.as_ref().map(|w| &*w.0), Some("Charles Babbage"), "the reply's author");
+    assert_eq!(all[0].1.8, "A first thought, edited\nOver two lines\n", "the edited body");
+    // The rich body's formatting
+    let bold = |d: &Document| {
+        let c = d.comments.by_id.values().last().expect("a comment");
+        let Block::Para(p) = &c.body[0] else { panic!("a paragraph") };
+        p.inlines
+            .iter()
+            .filter_map(|i| match i {
+                Inline::Text(t, r) if !t.is_empty() => Some((t.clone(), r.bold)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(bold(now), bold(was));
+    assert!(bold(was).iter().any(|(_, b)| *b), "bold text");
+    // Read back, with the extensible data as read: generated again
+    assert!(now.comments.by_id.values().all(|c| c.extensible.0.is_some()));
+    crate::docx::write::generate(now).expect("generates again");
+    let z = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).expect("a package");
+    for part in ["word/comments.xml", "word/commentsExtended.xml", "word/commentsIds.xml", "word/commentsExtensible.xml", "word/people.xml"] {
+        assert!(z.index_for_name(part).is_some(), "{part}");
+    }
 }
