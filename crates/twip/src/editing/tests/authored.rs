@@ -860,3 +860,76 @@ fn a_document_with_no_styles_generates_the_application_defaults() {
     e.complete(fonts);
     reads_back_as_built(&mut e);
 }
+
+// Sections
+
+/// `v` as a command on `e`, which changes the document.
+fn run_json(e: &mut Editor, v: serde_json::Value) {
+    let c: Command = serde_json::from_value(v.clone()).expect("a command");
+    assert!(matches!(e.execute(c, fonts()), Outcome::Changed(_)), "{v}");
+}
+
+/// A caret at the end of paragraph `p`.
+fn at_end(e: &mut Editor, p: &Paragraph) {
+    let end = Unit(p.inlines.iter().map(|i| i.units()).sum::<usize>() as u32);
+    e.select_range(ParaId(p.id), end, end, fonts());
+}
+
+/// The built document in three sections, through section breaks and the section and page commands: the second
+/// landscape, with its own margins, header and footer distances, two columns, a page border, line numbers and
+/// vertical text; the third starting on an odd page, portrait again, centred on the page, without line numbers.
+fn sectioned() -> Editor {
+    use serde_json::json;
+    let fonts = fonts();
+    let mut doc = built();
+    // The line numbers' run, as reading derives it
+    doc.line_number_run = doc.definitions.as_deref().map(crate::docx::line_number_run);
+    let mut e = labelled(doc, fonts);
+    e.complete(fonts);
+    let first = para(e.document(), 0).clone();
+    at_end(&mut e, &first);
+    run_json(&mut e, json!({ "type": "insertSectionBreak", "value": "nextPage" }));
+    run_json(&mut e, json!({ "type": "setOrientation", "value": "landscape" }));
+    run_json(&mut e, json!({ "type": "setMargins", "top": 54.0, "bottom": 54.0, "left": 63.0, "right": 63.0 }));
+    run_json(&mut e, json!({ "type": "setHeaderFooterDistance", "header": 24.0, "footer": 30.0 }));
+    run_json(&mut e, json!({ "type": "setColumns", "count": 2, "spacing": 24.0 }));
+    run_json(&mut e, json!({ "type": "setPageBorders", "top": { "color": { "rgb": "#7030A0" }, "space": 24.0, "style": "single", "width": 0.75 } }));
+    run_json(&mut e, json!({ "type": "setLineNumbering", "value": { "countBy": 5, "start": 1 } }));
+    run_json(&mut e, json!({ "type": "setSectionTextDirection", "value": "tbRl" }));
+    let formatted = e.document().sections[1].blocks.iter().filter_map(|b| if let Block::Para(p) = b { Some(p.clone()) } else { None }).nth(2);
+    at_end(&mut e, &formatted.expect("the formatted paragraph"));
+    run_json(&mut e, json!({ "type": "insertSectionBreak", "value": "continuous" }));
+    run_json(&mut e, json!({ "type": "setSectionBreakType", "value": "oddPage" }));
+    run_json(&mut e, json!({ "type": "setOrientation", "value": "portrait" }));
+    run_json(&mut e, json!({ "type": "setSectionTextDirection", "value": "lrTb" }));
+    run_json(&mut e, json!({ "type": "setLineNumbering", "value": null }));
+    run_json(&mut e, json!({ "type": "setPageVerticalAlignment", "value": "center" }));
+    e.complete(fonts);
+    e
+}
+
+/// The sectioned document, generated: the schema check validates it.
+pub(crate) fn generated_sections_package() -> Vec<u8> {
+    crate::docx::write::generate(sectioned().document()).expect("generates")
+}
+
+#[test]
+fn a_built_document_with_sections_generates_a_package_that_reads_back_the_same() {
+    let mut e = sectioned();
+    let s = &e.document().sections;
+    assert_eq!(s.len(), 3, "three sections");
+    assert!(s[1].page_w > s[1].page_h && s[1].columns.num == 2 && s[1].page_borders.is_some() && s[1].line_numbers.is_some(), "{:?}", s[1].page());
+    assert!(s[1].text_flow != 0 && s[1].header != s[0].header && s[1].footer != s[0].footer, "{:?}", s[1].page());
+    assert!(s[2].break_kind == SectionBreak::OddPage && s[2].page_w < s[2].page_h && s[2].line_numbers.is_none(), "{:?}", s[2].page());
+
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut again = Editor::open(&bytes, fonts()).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut again), "the same document, laid out alike");
+    let (was, now) = (&e.document().sections, &again.document().sections);
+    assert_eq!(was.len(), now.len(), "as many sections");
+    for (a, b) in was.iter().zip(now) {
+        // The page borders by their typed value: what is read back holds the element written too
+        assert!(b.page().authored_eq(&a.page()), "the page reads back: {:?}, {:?}", b.page(), a.page());
+        assert_eq!((b.line_grid, b.rtl_gutter), (a.line_grid, a.rtl_gutter));
+    }
+}
