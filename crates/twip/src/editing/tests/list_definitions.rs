@@ -133,6 +133,25 @@ fn patched(part_name: &str, edit: impl Fn(String) -> String) -> Editor {
 }
 
 #[test]
+fn a_new_list_in_a_default_namespace_numbering_part_writes_qualified_attributes() {
+    let numbering = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:numbering xmlns=\"{W}\" xmlns:w=\"{W}\">{}{}</w:numbering>",
+        abstract_of(0, &levels("decimal", |i| format!("%{}.", i + 1))),
+        num(1, 0)
+    );
+    let mut e = editor(&pkg("<w:p><w:r><w:t>one</w:t></w:r></w:p>", Some(&numbering), ""));
+    caret_in(&mut e, 0);
+    e.execute(Command::SetList(Some(ListKind::Bullet)), fonts());
+    let xml = part(&saved(&e), "word/numbering.xml");
+    let doc = roxmltree::Document::parse(&xml).expect("well formed");
+    let unqualified: Vec<&str> = doc.descendants().flat_map(|n| n.attributes()).filter(|a| a.namespace().is_none()).map(|a| a.name()).collect();
+    assert!(unqualified.is_empty(), "{unqualified:?} in {xml}");
+    assert_eq!(doc.descendants().filter(|n| n.has_tag_name((W, "num"))).count(), 2, "{xml}");
+    let again = editor(&saved(&e));
+    assert!(para(&again, 0).list.is_some(), "bulleted as saved");
+}
+
+#[test]
 fn adjusting_a_levels_indents_keeps_the_picture_bullets_before_it() {
     // Level 1 of the picture-bullet list gets a picture too.
     let mut e = patched("word/numbering.xml", |s| {
