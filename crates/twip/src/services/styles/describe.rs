@@ -66,7 +66,8 @@ fn theme_colour(style: &Style) -> Option<String> {
     if let Some(crate::format::Color::Theme(t)) = c.color {
         return crate::docx::props::theme_name(t.slot).map(str::to_string);
     }
-    let on_colour = |a: &&crate::format::ForeignAttr| a.on.as_ref().is_some_and(|q| &*q.local == "color") && &*a.name.local == "themeColor";
+    let w = |q: &crate::format::QName, local: &str| &*q.ns == crate::docx::xml::W && &*q.local == local;
+    let on_colour = |a: &&crate::format::ForeignAttr| a.on.as_ref().is_some_and(|q| w(q, "color")) && w(&a.name, "themeColor");
     c.color.and(c.foreign.as_deref()).and_then(|f| f.attributes.iter().find(on_colour)).map(|a| a.value.to_string())
 }
 
@@ -397,6 +398,18 @@ mod tests {
         assert!(
             describe(&draft, &c).starts_with("Font color: Custom Color(RGB(127,127,127))"),
             "the colour's own theme alone: {}",
+            describe(&draft, &c)
+        );
+        let raw = r#"<w:style w:type="paragraph" w:styleId="Draft"><w:name w:val="Draft"/><w:basedOn w:val="Normal"/><w:rPr><w:color w:val="7F7F7F" xmlns:x="urn:x" x:themeColor="accent7"/></w:rPr></w:style>"#;
+        draft.style = crate::docx::style_xml::StyleDef::from_xml(
+            raw,
+            &crate::docx::write::props::Cx::of_xml(&format!("<w:styles xmlns:w=\"{}\">", crate::docx::write::props::W_NS)),
+        )
+        .get()
+        .clone();
+        assert!(
+            describe(&draft, &c).starts_with("Font color: Custom Color(RGB(127,127,127))"),
+            "an extension's attribute no theme colour: {}",
             describe(&draft, &c)
         );
         assert_eq!(
