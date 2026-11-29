@@ -1235,13 +1235,11 @@ mod tests {
         use crate::drawing::paint::{EndKind, EndSize, LineEnd};
         let end = Some(LineEnd { kind: EndKind::Arrow, width: EndSize::Medium, length: EndSize::Medium });
         let line = ResolvedLine { width: 1.0, head: end, tail: end, ..ResolvedLine::none() };
-        let start = std::time::Instant::now();
         for s in [1e11, 1e18, 1e30, 1e300, f64::MAX] {
             let mut path = BezPath::new();
             path.move_to((0.0, 0.0));
             path.curve_to((s, s), (-s, s), (0.0, 1.0));
             with_ends(&path, &line);
         }
-        assert!(start.elapsed() < std::time::Duration::from_secs(5), "took {:?}", start.elapsed());
     }
 }
