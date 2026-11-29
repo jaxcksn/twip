@@ -298,19 +298,50 @@ fn raw(n: Node) -> Rc<str> {
     if n.namespaces().len() <= root.namespaces().len() {
         return text.into();
     }
-    let own = |p: &str| text.split('>').next().is_some_and(|tag| tag.contains(&format!("xmlns:{p}=")));
+    let own = declared_prefixes(text);
     let extra: String = n
         .namespaces()
         .filter(|ns| !root.namespaces().any(|r| r.name() == ns.name() && r.uri() == ns.uri()))
-        .filter_map(|ns| match ns.name() {
-            Some(p) if !own(p) => Some(format!(" xmlns:{p}=\"{}\"", esc_attr(ns.uri()))),
-            // The default namespace, which the element itself or an ancestor below the root declares.
-            None if !text.split('>').next().is_some_and(|tag| tag.contains("xmlns=")) => Some(format!(" xmlns=\"{}\"", esc_attr(ns.uri()))),
-            _ => None,
+        .filter(|ns| !own.contains(&ns.name()))
+        .map(|ns| match ns.name() {
+            Some(p) => format!(" xmlns:{p}=\"{}\"", esc_attr(ns.uri())),
+            // The default namespace, which an ancestor below the root declares.
+            None => format!(" xmlns=\"{}\"", esc_attr(ns.uri())),
         })
         .collect();
     let at = text.find(|c: char| c.is_whitespace() || c == '>' || c == '/').unwrap_or(text.len());
     format!("{}{extra}{}", &text[..at], &text[at..]).into()
+}
+
+/// The namespace prefixes an element's start tag declares (`None` for the default namespace), read past quoted values
+/// and the whitespace XML allows around `=`.
+fn declared_prefixes(text: &str) -> Vec<Option<&str>> {
+    let mut out = Vec::new();
+    let mut rest = text.trim_start_matches('<');
+    rest = rest.trim_start_matches(|c: char| !(c.is_whitespace() || c == '>' || c == '/'));
+    loop {
+        rest = rest.trim_start();
+        let name_end = rest.find(|c: char| c.is_whitespace() || c == '=').unwrap_or(rest.len());
+        let (name, after) = rest.split_at(name_end);
+        if name.is_empty() || name.starts_with(['>', '/']) {
+            return out;
+        }
+        let Some(value) = after.trim_start().strip_prefix('=').map(str::trim_start) else {
+            return out;
+        };
+        let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+            return out;
+        };
+        let Some(close) = value[1..].find(quote) else {
+            return out;
+        };
+        if name == "xmlns" {
+            out.push(None);
+        } else if let Some(p) = name.strip_prefix("xmlns:") {
+            out.push(Some(p));
+        }
+        rest = &value[close + 2..];
+    }
 }
 
 fn esc_attr(v: &str) -> String {
@@ -4350,6 +4381,21 @@ fn cell_ids(tc: Node, tc_pr: Option<Node>) -> Option<Rc<crate::docx::CellIds>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stored_xml_declares_each_namespace_once() {
+        let xml = r#"<w:document xmlns:w="urn:w"><w:body xmlns:x="urn:x"><w:pPr xmlns = "urn:d" w:note="a>b" xmlns:y = 'urn:y'><x:jc/></w:pPr><w:p xmlns="urn:d"><w:r/></w:p></w:body></w:document>"#;
+        let doc = roxmltree::Document::parse(xml).expect("parses");
+        let named = |name: &str| doc.descendants().find(|n| n.tag_name().name() == name).expect("present");
+        let ppr = super::raw(named("pPr"));
+        assert_eq!(ppr.matches("xmlns =").count() + ppr.matches("xmlns=").count(), 1, "{ppr}");
+        assert_eq!(ppr.matches("xmlns:y").count(), 1, "{ppr}");
+        assert!(ppr.contains(r#"xmlns:x="urn:x""#), "{ppr}");
+        roxmltree::Document::parse(&format!(r#"<w:root xmlns:w="urn:w">{ppr}</w:root>"#)).expect("parses under the root's namespaces");
+        let r = super::raw(named("r"));
+        assert!(r.contains(r#"xmlns="urn:d""#) && r.contains(r#"xmlns:x="urn:x""#), "{r}");
+        roxmltree::Document::parse(&format!(r#"<w:root xmlns:w="urn:w">{r}</w:root>"#)).expect("parses under the root's namespaces");
+    }
+
     #[test]
     fn a_part_refused_as_too_large_still_spends_what_it_decompressed() {
         use std::io::Write;
