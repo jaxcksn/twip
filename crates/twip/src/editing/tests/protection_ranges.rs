@@ -229,6 +229,38 @@ fn deleting_an_editable_ranges_end_shrinks_it() {
     assert!(e.in_editable_range("someone"), "what is left of the range is editable");
 }
 
+#[test]
+fn an_editable_range_ending_after_a_final_table_keeps_its_end() {
+    let cell = r#"<w:tc><w:tcPr><w:tcW w:w="1440" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>in</w:t></w:r></w:p></w:tc>"#;
+    let table = format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="1440"/></w:tblGrid><w:tr>{cell}</w:tr></w:tbl>"#
+    );
+    let body = format!(r#"<w:p><w:r><w:t>out</w:t></w:r></w:p><w:permStart w:id="1" w:edGrp="everyone"/>{table}<w:permEnd w:id="1"/>"#);
+    let marks = |e: &Editor| {
+        let mut out = Vec::new();
+        for b in &e.document().sections[0].blocks {
+            match b {
+                Block::Para(p) => out.extend(p.inlines.iter().filter_map(Inline::permission)),
+                Block::Table(t) => {
+                    for c in t.rows.iter().flat_map(|r| &r.cells) {
+                        let paras = c.blocks.iter().filter_map(|b| if let Block::Para(p) = b { Some(p) } else { None });
+                        out.extend(paras.flat_map(|p| p.inlines.iter().filter_map(Inline::permission)));
+                    }
+                }
+            }
+        }
+        out
+    };
+    let mut e = Editor::open(&blank_body(&body), fonts()).expect("opens");
+    assert_eq!(marks(&e), [(true, 1), (false, 1)]);
+    e.selection = Selection::Caret(at(&e, 0, 1));
+    e.execute(Command::InsertText("x".into()), fonts());
+    let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
+    let xml = main_part(&bytes);
+    assert_eq!((xml.matches("<w:permStart").count(), xml.matches("<w:permEnd").count()), (1, 1), "{xml}");
+    assert_eq!(marks(&Editor::open(&bytes, fonts()).expect("reopens")), [(true, 1), (false, 1)], "{xml}");
+}
+
 fn perm(id: u32, text: &str) -> String {
     format!(r#"<w:p><w:permStart w:id="{id}" w:edGrp="everyone"/><w:r><w:t>{text}</w:t></w:r><w:permEnd w:id="{id}"/></w:p>"#)
 }
