@@ -32,15 +32,62 @@ fn crate_paths(module: &str) -> Vec<(String, String)> {
             if text[..i].ends_with('"') {
                 continue;
             }
-            let path: String = text[i + 7..].chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':').collect();
-            out.push((f.strip_prefix(&root).unwrap_or(&f).display().to_string(), path));
+            let file = f.strip_prefix(&root).unwrap_or(&f).display().to_string();
+            let mut paths = Vec::new();
+            named(&text[i + 7..], "", &mut paths);
+            out.extend(paths.into_iter().map(|p| (file.clone(), p)));
         }
     }
     out
 }
 
+/// The paths the path at the start of `s` names under `prefix`: itself, or each path of its group (`a::{b as c,
+/// d::{self, e}}`), aliases dropped.
+fn named(s: &str, prefix: &str, out: &mut Vec<String>) {
+    let s = s.trim_start();
+    let n = s.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':')).unwrap_or(s.len());
+    let path = format!("{prefix}{}", &s[..n]);
+    let Some(group) = s[n..].strip_prefix('{').filter(|_| path.is_empty() || path.ends_with("::")) else {
+        if n > 0 {
+            out.push(path.strip_suffix("::self").unwrap_or(&path).to_string());
+        }
+        return;
+    };
+    let (mut depth, mut start) = (0, 0);
+    for (i, c) in group.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' if depth > 0 => depth -= 1,
+            '}' | ',' if depth == 0 => {
+                named(&group[start..i], &path, out);
+                if c == '}' {
+                    return;
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_grouped_import_names_each_of_its_paths() {
+    let mut paths = Vec::new();
+    named("{docx::{binding as binder, self}, layout::Page,};", "", &mut paths);
+    assert_eq!(paths, ["docx::binding", "docx", "layout::Page"]);
+    let mut grouped = Vec::new();
+    named("{docx::{binding as binder}};", "", &mut grouped);
+    let v = forbidden_of(grouped.into_iter().map(|p| ("format/x.rs".to_string(), p)), &["docx::binding"], &[]);
+    assert_eq!(v, ["format/x.rs: crate::docx::binding"]);
+}
+
 fn violations(module: &str, forbidden: &[&str], allowed: &[&str]) -> Vec<String> {
-    crate_paths(module)
+    forbidden_of(crate_paths(module), forbidden, allowed)
+}
+
+/// Those of `paths` (as `(file, path)`) under a `forbidden` module and none `allowed`.
+fn forbidden_of(paths: impl IntoIterator<Item = (String, String)>, forbidden: &[&str], allowed: &[&str]) -> Vec<String> {
+    paths
         .into_iter()
         .filter(|(_, p)| forbidden.iter().any(|f| p == f || p.starts_with(&format!("{f}::"))))
         .filter(|(_, p)| !allowed.iter().any(|a| p == a || p.starts_with(&format!("{a}::"))))
