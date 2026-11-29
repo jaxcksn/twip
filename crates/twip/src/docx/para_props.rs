@@ -238,7 +238,14 @@ impl ParaXml for ParaDirect {
     }
 
     fn edited(&self, mut props: ParaProps, set: &[ParaSet]) -> ParaDirect {
-        self.edited_with(set, |was, all| {
+        // Each once: written over the XML, a repeat writes as the first did
+        let mut fresh: Vec<ParaSet> = Vec::with_capacity(set.len());
+        for s in set {
+            if !self.set().contains(s) && !fresh.contains(s) {
+                fresh.push(*s);
+            }
+        }
+        self.edited_with(&fresh, |was, all| {
             if props.foreign.is_some() {
                 drop_replaced(was, &mut props, all);
             }
@@ -1270,6 +1277,26 @@ mod tests {
         let mut props = super::super::write::props::Props::parse(Some(x), "pPr", &cx);
         props.attrs("ind", &[("left", Some("1440".into())), ("start", None)], &cx);
         assert_eq!(Some(xml), props.xml(), "as the XML patch writes it");
+    }
+
+    #[test]
+    fn a_property_set_again_is_noted_once() {
+        let cx = cx();
+        let x = r#"<w:pPr><w:ind w:left="720" x:b="2"/></w:pPr>"#;
+        let mut d = ParaDirect::from_xml(Some(x), &cx);
+        let once = edited(x, |e| {
+            e.props.indent_left = Some(18.0);
+            e.part(ParaProp::IndentLeft);
+        });
+        for v in [36.0, 54.0, 18.0] {
+            let mut e = ParaEdit::new((**d.get()).clone());
+            e.props.indent_left = Some(v);
+            e.part(ParaProp::IndentLeft);
+            e.part(ParaProp::IndentLeft);
+            d = d.edit(e);
+        }
+        assert_eq!(d.set(), [ParaSet { prop: ParaProp::IndentLeft, whole: false }]);
+        assert_eq!(d.xml(&ThemeColours::default(), &cx).as_deref(), Some(once.as_str()));
     }
 
     /// `x` with `edit` made, written over it.
