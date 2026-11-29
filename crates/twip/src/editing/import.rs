@@ -732,6 +732,7 @@ impl Copied<'_> {
         let (mut free_abstract, mut free_num) = self.free;
         let ncx = next.typed().numbering.cx();
         let (theirs, their) = (self.theirs, &self.theirs.cascade.lists);
+        let (mut defs, mut nums) = (Vec::new(), Vec::new());
         for &n in self.lists {
             let Some(list) = their.lists.get(&ListId(n)) else { continue };
             let a = list.def.map_or(-1, |d| d.0);
@@ -745,7 +746,8 @@ impl Copied<'_> {
                             set.push(ListDefProp::Level(il as u8, LevelProp::PicBullet));
                         }
                     }
-                    let id = next.set_list_def(held.edited(v, &set)).0;
+                    let id = v.id.0;
+                    defs.push(held.edited(v, &set));
                     brought.abstracts.insert(a, id);
                     free_abstract += 1;
                     id
@@ -756,8 +758,22 @@ impl Copied<'_> {
                 continue;
             };
             let Some(held) = copied_list(theirs, n, free_num, new_a, &ncx) else { continue };
-            brought.nums.insert(n, next.set_list(held).0);
+            brought.nums.insert(n, held.get().id.0);
+            nums.push(held);
             free_num += 1;
+        }
+        // The definitions and lists, set at once
+        if !defs.is_empty() || !nums.is_empty() {
+            next.edit(|_, numbering, lists| {
+                for d in defs {
+                    lists.defs.insert(d.get().id, d.get().clone());
+                    numbering.defs.insert(d.get().id, d);
+                }
+                for l in nums {
+                    lists.lists.insert(l.get().id, l.get().clone());
+                    numbering.lists.insert(l.get().id, l);
+                }
+            });
         }
         let scx = next.cx();
         let rebind = Rebind::between(&theirs.styles.cx(), &scx);
