@@ -1239,8 +1239,20 @@ fn typed_cascade(d: &Document, dx: &Session) -> (Cascade, StyleHolders, ListHold
         let glists = ListHolders::parse(read(related(pkg, &g, "numbering")).as_deref()).lists();
         crate::docx::glossary::merge_definitions(&mut sheet, &mut lists, &gstyles.sheet, &glists);
     }
-    for (id, p) in lists.pictures.iter_mut() {
-        Rc::make_mut(p).image = res.numbering.pic_bullets.get(id).and_then(|b| b.image);
+    // Picture bullets' images: their relationships' targets in the package, by their bytes
+    let numbering_part = related(pkg, &src.main, "numbering");
+    let rels = numbering_part.as_deref().and_then(|n| read(Some(crate::docx::package::rels_name(n))));
+    let rels = rels.as_deref().and_then(|r| roxmltree::Document::parse(r).ok());
+    let bytes = |rel: &str| -> Option<Vec<u8>> {
+        let r = rels.as_ref()?.root_element().children().find(|r| r.attribute("Id") == Some(rel))?;
+        let name = crate::docx::package::resolve(numbering_part.as_deref()?, r.attribute("Target")?);
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut zip::ZipArchive::new(std::io::Cursor::new(pkg)).ok()?.by_name(&name).ok()?, &mut out).ok()?;
+        Some(out)
+    };
+    for p in lists.pictures.values_mut() {
+        let image = p.rel.as_deref().and_then(bytes).and_then(|b| d.images.find(&b));
+        Rc::make_mut(p).image = image;
     }
     let rules = Rules {
         compat: res.styles.compat,
@@ -1380,7 +1392,11 @@ fn document_matches(
                     assert_eq!(c.label_shows(r.list, r.level, from_style, style_id.as_deref()), shows, "{what}: {:?}: label shows", p.id);
                     if shows {
                         let frozen = counters.0.next(&res.numbering, &res.styles, r.list.0, r.level);
-                        assert_eq!(counters.1.next(c, r.list, r.level), frozen, "{what}: {:?}: label", p.id);
+                        let typed = counters.1.next(c, r.list, r.level);
+                        assert_eq!(typed, frozen, "{what}: {:?}: label", p.id);
+                        if let Some(l) = &p.list {
+                            assert_eq!(typed.as_deref(), Some(l.text.as_str()), "{what}: {:?}: the label read", p.id);
+                        }
                         let vals = counters.0.values(&res.numbering, &res.styles, r.list.0);
                         assert_eq!(counters.1.values(c, r.list), vals, "{what}: {:?}: counters", p.id);
                         assert_eq!(counters.1.value(c, r.list, r.level), counters.0.value(&res.numbering, &res.styles, r.list.0, r.level));
@@ -1581,10 +1597,16 @@ fn carried_cascade_matches_after_edits() {
             vec![C::ReplaceFont(ReplaceFont { from: "Calibri".into(), to: "Arial".into(), scope: Default::default(), bold: None, italic: None })],
         ),
     ];
+    // The definitions as saved
+    let parts = |e: &Editor| {
+        let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
+        ["word/styles.xml", "word/numbering.xml"].map(|n| crate::docx::package::read(&bytes, &[], n).expect("reads"))
+    };
     for (what, fixture, at, commands) in edits {
         let mut e = Editor::open(&model(fixture), fonts()).expect("opens");
         e.complete(fonts());
         carried_matches(e.document(), e.docx(), &format!("{what}: as read"));
+        let read = parts(&e);
         select(&mut e, at);
         let (mut steps, commands_len) = (0, commands.len());
         for c in commands {
@@ -1594,13 +1616,16 @@ fn carried_cascade_matches_after_edits() {
             carried_matches(e.document(), e.docx(), &format!("{what}: {c:?}"));
         }
         assert!(steps == commands_len, "{what}: only {steps} of {commands_len} changed");
+        let edited = parts(&e);
         for _ in 0..steps {
-            e.execute(Command::Undo(Default::default()), fonts());
+            assert!(matches!(e.execute(Command::Undo(Default::default()), fonts()), Outcome::Changed(_)), "{what}: undo");
             carried_matches(e.document(), e.docx(), &format!("{what}: undone"));
         }
+        assert!(parts(&e) == read, "{what}: undo restores the definitions as read");
         for _ in 0..steps {
-            e.execute(Command::Redo(Default::default()), fonts());
+            assert!(matches!(e.execute(Command::Redo(Default::default()), fonts()), Outcome::Changed(_)), "{what}: redo");
             carried_matches(e.document(), e.docx(), &format!("{what}: redone"));
         }
+        assert!(parts(&e) == edited, "{what}: redo restores the edited definitions");
     }
 }
