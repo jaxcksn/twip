@@ -2604,7 +2604,7 @@ impl Reader {
             return;
         }
         let whole = raw(r);
-        let open = &whole[..whole.find('>').map_or(0, |k| k + 1)];
+        let open = &whole[..super::binding::tag_end(&whole).map_or(0, |k| k + 1)];
         let name = &open[1..open.find(|ch: char| ch.is_whitespace() || ch == '>' || ch == '/').unwrap_or(1)];
         let rpr = child(r, "rPr").map_or_else(String::new, |p| raw(p).to_string());
         let xml = format!("{open}{rpr}{}</{name}>", raw(c));
@@ -4490,6 +4490,34 @@ mod tests {
         assert!(header_row(doc.stories.values().next().expect("the header")), "x:tblHeader is a header row in the header");
         assert_ne!(jc(1), crate::document::format::Jc::Right, "x:jc is foreign in the first paragraph");
         assert_eq!(jc(2), crate::document::format::Jc::Right, "the second paragraph binds x to the main namespace");
+    }
+
+    #[test]
+    fn a_kept_run_keeps_its_whole_start_tag() {
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let files = [
+            (
+                "[Content_Types].xml".to_string(),
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_string(),
+            ),
+            (
+                "_rels/.rels".to_string(),
+                format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="word/document.xml"/></Relationships>"#),
+            ),
+            (
+                "word/document.xml".to_string(),
+                format!(r#"<w:document xmlns:w="{w}" xmlns:x="urn:x"><w:body><w:p><w:r x:note="a>b" x:more="1"><w:movie/></w:r></w:p><w:sectPr/></w:body></w:document>"#),
+            ),
+        ];
+        let files: Vec<(&str, &str)> = files.iter().map(|(n, x)| (n.as_str(), x.as_str())).collect();
+        let bytes = crate::layout::tests::package_bytes(&files).expect("a package");
+        let (doc, _) = crate::docx::read_editable(&bytes).expect("reads for editing");
+        let Some(crate::docx::Block::Para(p)) = doc.sections[0].blocks.first() else { panic!("a paragraph") };
+        let kept = p.inlines.iter().find_map(|i| if let crate::docx::Inline::Foreign(f) = i { Some(f.payload.clone()) } else { None });
+        let kept = kept.expect("the run is kept");
+        assert!(kept.starts_with(r#"<w:r x:note="a>b" x:more="1">"#), "{kept}");
+        roxmltree::Document::parse(&format!(r#"<w:root xmlns:w="{w}" xmlns:x="urn:x">{kept}</w:root>"#)).expect("the kept run parses");
     }
 
     #[test]
