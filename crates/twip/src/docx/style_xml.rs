@@ -900,7 +900,8 @@ fn drop_replaced(was: &Style, s: &mut Style, set: &[StyleSet]) {
         }
     }
     let keys: Vec<&str> = set.iter().filter_map(|x| if let StyleSet::Style(p) = x { key_of(*p) } else { None }).collect();
-    if keys.is_empty() {
+    let regions: Vec<RegionKind> = set.iter().filter_map(|x| if let StyleSet::Region(k) = x { Some(*k) } else { None }).collect();
+    if keys.is_empty() && regions.is_empty() {
         return;
     }
     let Some(f) = s.foreign.as_mut() else { return };
@@ -909,6 +910,13 @@ fn drop_replaced(was: &Style, s: &mut Style, set: &[StyleSet]) {
     let had = was.foreign.as_deref();
     f.attributes.retain(|a| !a.on.as_ref().is_some_and(of) || !had.is_some_and(|h| h.attributes.contains(a)));
     f.kept.retain(|c| !of(&c.name) || !had.is_some_and(|h| h.kept.contains(c)));
+    // Duplicates of the children and regions set, as read
+    let region_of = |c: &ForeignChild| {
+        let region = &*c.name.ns == W && &*c.name.local == "tblStylePr" && !regions.is_empty();
+        region.then(|| reread(c, |x| region_kind(x.first_element_child().and_then(|r| attr(r, "type"))))).flatten().flatten()
+    };
+    let replaced = |c: &ForeignChild| of(&c.name) || region_of(c).is_some_and(|k| regions.contains(&k));
+    f.children.retain(|c| !replaced(c) || !had.is_some_and(|h| h.children.contains(c)));
     if *f == ForeignProps::default() {
         s.foreign = None;
     }
