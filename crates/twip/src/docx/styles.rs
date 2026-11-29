@@ -180,7 +180,7 @@ impl Expansions {
     fn table_style(&mut self, n: Node, id: &str) -> bool {
         let (mut rpr, mut ppr, mut tbl, mut builtin) = (false, false, false, false);
         let set = |c: Node| c.children().any(|e| e.is_element());
-        for c in n.children().filter(|c| c.is_element()) {
+        for c in n.children().filter(|c| c.tag_name().namespace() == Some(W)) {
             match c.tag_name().name() {
                 "rPr" => rpr |= set(c),
                 "pPr" => ppr |= set(c),
