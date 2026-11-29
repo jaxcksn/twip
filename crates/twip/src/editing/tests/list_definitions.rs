@@ -1068,3 +1068,47 @@ fn adjusting_indents_keeps_a_number_style_it_cant_write() {
     let xml = part(&saved(&e), "word/numbering.xml");
     assert!(xml.contains(r#"<w:numFmt w:val="a-b"/>"#) && xml.contains(r#"w:left="540""#), "{xml}");
 }
+
+/// A document with lists at the highest ids: `max` (upper Roman) and 2 (upper letter, definition 1), then `plain`.
+fn at_the_highest_ids() -> Editor {
+    let max = i64::MAX;
+    let defs = abstract_of(max, &levels("upperRoman", |_| "%1.".into())) + &abstract_of(1, &levels("upperLetter", |_| "%1.".into()));
+    let n = numbering(&(defs + &num(max, max) + &num(2, 1)));
+    editor(&pkg(&format!("{}{}{}", np("max", max, 0), np("two", 2, 0), p("plain", "")), Some(&n), ""))
+}
+
+/// Each body paragraph's text, list and label.
+fn listed(e: &Editor) -> Vec<(String, i64, String)> {
+    super::texts(e).into_iter().enumerate().map(|(n, t)| (t, para(e, n).style.num.map_or(0, |r| r.list.0), label(e, n))).collect()
+}
+
+#[test]
+fn a_new_list_past_the_highest_ids_takes_the_lowest_free() {
+    let mut e = at_the_highest_ids();
+    caret_in(&mut e, 2);
+    e.execute(Command::SetList(Some(ListKind::Bullet)), fonts());
+    let want = [("max".into(), i64::MAX, "I.".into()), ("two".into(), 2, "A.".into()), ("plain".into(), 1, "\u{F0B7}".into())];
+    assert_eq!(listed(&e), want);
+    assert_eq!(listed(&editor(&saved(&e))), want, "as saved");
+}
+
+#[test]
+fn lists_brought_past_the_highest_ids_take_the_lowest_free() {
+    let theirs = numbering(
+        &(abstract_of(0, &levels("decimal", |_| "%1.".into())) + &abstract_of(1, &levels("lowerLetter", |_| "%1)".into())) + &num(1, 0) + &num(2, 1)),
+    );
+    let from = pkg(&format!("{}{}{}", np("one", 1, 0), np("other", 2, 0), p("end", "")), Some(&theirs), "");
+    let ours = [("max".to_string(), i64::MAX, "I.".to_string()), ("two".into(), 2, "A.".into())];
+    let mut e = at_the_highest_ids();
+    caret_in(&mut e, 2);
+    assert!(matches!(e.insert_file(&from, fonts()), crate::editing::commands::Outcome::Changed(_)));
+    let want = [ours[0].clone(), ours[1].clone(), ("one".into(), 3, "1.".into()), ("other".into(), 1, "a)".into())];
+    assert_eq!(listed(&e)[..4], want, "pasted");
+    assert_eq!(listed(&editor(&saved(&e)))[..4], want, "pasted, as saved");
+
+    let mut e = at_the_highest_ids();
+    e.execute(Command::ReplaceBody(ReplaceBody { from: crate::api::value::Bytes(from) }), fonts());
+    let want = [("one".to_string(), 1, "1.".to_string()), ("other".into(), 3, "a)".into())];
+    assert_eq!(listed(&e)[..2], want, "a replaced body");
+    assert_eq!(listed(&editor(&saved(&e)))[..2], want, "a replaced body, as saved");
+}
