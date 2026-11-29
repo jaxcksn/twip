@@ -805,6 +805,37 @@ fn autoformat_changes_offer_their_undo_and_stop() {
     assert!(!e.indent_keys && texts(&e)[0] == "\ttext");
 }
 
+#[test]
+fn a_later_autoformat_undo_keeps_what_the_property_held_beside_it() {
+    let saved = |e: &Editor| {
+        use std::io::Read;
+        let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("a package");
+        let mut s = String::new();
+        z.by_name("word/document.xml").expect("the main part").read_to_string(&mut s).expect("reads");
+        s
+    };
+    // Undo Automatic Indent
+    let mut e = edit(r#"<w:p><w:pPr><w:ind w:left="720" w:leftChars="300"/></w:pPr><w:r><w:t>text</w:t></w:r></w:p>"#);
+    caret(&mut e, 0, 0);
+    type_in(&mut e, "\t");
+    type_in(&mut e, "z");
+    e.revert_correction(fonts());
+    let x = saved(&e);
+    assert!(x.contains(r#"w:leftChars="300""#) && x.contains(r#"w:left="720""#) && !x.contains("w:firstLine"), "{x}");
+    // Undo Border Line
+    let bdr =
+        r#"<w:pBdr><w:top w:val="single" w:sz="4" w:space="1" w:color="auto"/><w:bar w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:pBdr>"#;
+    let mut e = edit(&format!("<w:p><w:r><w:t>above</w:t></w:r></w:p><w:p><w:pPr>{bdr}</w:pPr></w:p>"));
+    caret(&mut e, 1, 0);
+    type_in(&mut e, "---\n");
+    type_in(&mut e, "y");
+    e.revert_correction(fonts());
+    assert!(para(&e, 1).style.border_bottom.is_none(), "the border goes");
+    let x = saved(&e);
+    assert!(x.contains("<w:bar "), "{x}");
+}
+
 /// Document coordinates of unit `u` of paragraph `para` (its line's middle), `dx` to its right.
 fn at(e: &mut Editor, para: usize, u: u32, dx: f64) -> (f64, f64) {
     let id = texts_ids(e)[para];

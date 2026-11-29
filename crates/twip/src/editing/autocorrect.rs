@@ -5,6 +5,7 @@ use std::ops::Range;
 use std::sync::OnceLock;
 
 use crate::docx::char_props::RunXml;
+use crate::docx::para_props::ParaXml;
 use crate::font::Fonts;
 use crate::layout::Unit;
 
@@ -649,18 +650,21 @@ impl Editor {
         Some(out)
     }
 
-    /// The authored properties of `para` an AutoFormat change of `kind` writes (its indents, or its borders), alone.
+    /// The authored properties of `para` an AutoFormat change of `kind` writes (its indents, or its borders), alone,
+    /// with what they keep beside their child.
     fn direct_part(&self, para: crate::layout::ParaId, kind: &super::CorrectionKind) -> Option<crate::format::ParaProps> {
         let p = self.index.para(&self.doc, para)?.style.direct.get();
+        let key = kind_key(kind)?;
+        let foreign = beside(p, key);
         match kind {
             super::CorrectionKind::Indent { .. } => Some(crate::format::ParaProps {
                 indent_left: p.indent_left,
                 indent_right: p.indent_right,
                 indent_first: p.indent_first,
+                foreign,
                 ..Default::default()
             }),
-            super::CorrectionKind::BorderLine { .. } => Some(crate::format::ParaProps { borders: p.borders, ..Default::default() }),
-            _ => None,
+            _ => Some(crate::format::ParaProps { borders: p.borders, foreign, ..Default::default() }),
         }
     }
 
@@ -904,16 +908,19 @@ impl Editor {
             return Outcome::Unchanged("no run");
         };
         let with = if text == "\t" { vec![crate::docx::Inline::Tab(run)] } else { vec![crate::docx::Inline::Text(text, run)] };
+        let key = kind_key(&c.kind).unwrap_or("ind");
         let mut tx = self.begin("AutoFormat");
         let ok = self.step(&mut tx, Step::Text { para: c.para, range: c.range.start..c.range.start, with, edges: Default::default() }).is_ok()
-            && self.repara(&mut tx, c.para, &|e| {
+            && self.repara_direct(&mut tx, c.para, &|d| {
                 // What the change replaced, set back
+                let mut e = crate::format::ParaEdit::new((**d.get()).clone());
                 if local == crate::format::ParaProp::Borders {
                     e.borders = was.borders;
                 } else {
                     (e.indent_left, e.indent_right, e.indent_first) = (was.indent_left, was.indent_right, was.indent_first);
                 }
                 e.whole(local);
+                d.edit(e).edited_with(&[], |now, _| std::rc::Rc::new(with_beside(now, &was, key)))
             });
         if !ok {
             self.abort(tx);
@@ -931,6 +938,47 @@ impl Editor {
         e.whole(crate::format::Prop::Vertical);
         Some(run_xml::again(&res, &base, run, run.direct.edit(e)))
     }
+}
+
+/// The child of `w:pPr` an AutoFormat change of `kind` writes.
+fn kind_key(kind: &super::CorrectionKind) -> Option<&'static str> {
+    match kind {
+        super::CorrectionKind::Indent { .. } => Some("ind"),
+        super::CorrectionKind::BorderLine { .. } => Some("pBdr"),
+        _ => None,
+    }
+}
+
+/// Whether `n` names WordprocessingML child `key`.
+fn named(n: &crate::format::QName, key: &str) -> bool {
+    &*n.ns == crate::docx::xml::W && &*n.local == key
+}
+
+/// What `p` keeps beside its child `key`: unmodelled attributes on it, and the child as written.
+fn beside(p: &crate::format::ParaProps, key: &str) -> Option<std::rc::Rc<crate::format::ForeignProps>> {
+    let f = p.foreign.as_deref()?;
+    let kept = crate::format::ForeignProps {
+        children: f.children.iter().filter(|c| named(&c.name, key)).cloned().collect(),
+        attributes: f.attributes.iter().filter(|a| a.on.as_ref().is_some_and(|n| named(n, key))).cloned().collect(),
+        kept: f.kept.iter().filter(|c| named(&c.name, key)).cloned().collect(),
+    };
+    (kept != crate::format::ForeignProps::default()).then(|| std::rc::Rc::new(kept))
+}
+
+/// `now` with what `was` kept beside its child `key` in place of its own.
+fn with_beside(now: &crate::format::ParaProps, was: &crate::format::ParaProps, key: &str) -> crate::format::ParaProps {
+    let mut p = now.clone();
+    let mut f = now.foreign.as_deref().cloned().unwrap_or_default();
+    f.children.retain(|c| !named(&c.name, key));
+    f.attributes.retain(|a| !a.on.as_ref().is_some_and(|n| named(n, key)));
+    f.kept.retain(|c| !named(&c.name, key));
+    if let Some(w) = was.foreign.as_deref() {
+        f.children.extend(w.children.iter().cloned());
+        f.attributes.extend(w.attributes.iter().cloned());
+        f.kept.extend(w.kept.iter().cloned());
+    }
+    p.foreign = (f != crate::format::ForeignProps::default()).then(|| std::rc::Rc::new(f));
+    p
 }
 
 /// The unit after the end of the field that begins at unit `at` of `inlines`.
