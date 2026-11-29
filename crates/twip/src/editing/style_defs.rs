@@ -604,7 +604,6 @@ impl Editor {
                 edit_paras(s, set, None, |e| {
                     // No list over a base style's: none.
                     (e.list, e.list_level) = match l {
-                        Some(StyleList { list, level: 0 }) => (Some(ListChoice::In(ListId(*list))), None),
                         Some(StyleList { list, level }) => (Some(ListChoice::In(ListId(*list))), Some(i64::from(*level))),
                         None => (Some(ListChoice::None), None),
                     };
