@@ -1947,6 +1947,10 @@ impl Reader {
                 out.extend(self.walk_blocks(c, pkg, table));
             } else if is_w(n, "altChunk") {
                 self.alt_chunk(n, pkg, &mut out);
+            } else if (is_w(n, "permStart") || is_w(n, "permEnd")) && attr(n, "id").is_some_and(|v| v.trim().parse::<i64>().is_ok()) {
+                let mut marks = std::mem::take(&mut self.pending_marks);
+                self.permission(n, &mut marks);
+                self.pending_marks = marks;
             } else if let Some(m) = self.range(n) {
                 self.pending_marks.push(Inline::Range(m));
             } else if let Some(b) = self.bookmark(n) {
