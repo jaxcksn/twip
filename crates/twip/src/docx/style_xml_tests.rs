@@ -178,6 +178,8 @@ pub(crate) fn sheet_matches(frozen: &Styles, typed: &StyleHolders, colours: &The
             // Rewritten otherwise by an edit: alike
             let again = cx.parse(&was.raw, |_, el| sx::parse(el)).flatten();
             assert_eq!(again.as_ref(), Some(&*e.style), "{what}: {id}: written as {} where the XML path writes {}", converted.raw, was.raw);
+            let written = cx.parse(&converted.raw, |_, el| sx::parse(el)).flatten();
+            assert_eq!(written.as_ref(), Some(&*e.style), "{what}: {id}: written as {}, which reads otherwise", converted.raw);
             converted.raw.clone_from(&was.raw);
         }
         style_matches(&converted, was, &format!("{what}: {id}"));
