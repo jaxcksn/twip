@@ -599,7 +599,10 @@ fn a_table_style_dialogs_table_properties_are_its_parts_and_let_rows_break() {
     let base = r#"<w:style w:type="table" w:customStyle="1" w:styleId="Strict"><w:name w:val="Strict"/><w:basedOn w:val="TableNormal"/><w:trPr><w:cantSplit/></w:trPr></w:style>"#;
     let grid = GRID
         .replace(r#"<w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/>"#, r#"<w:name w:val="Table Grid"/><w:basedOn w:val="Strict"/>"#)
-        .replace("</w:tblPr></w:style>", r#"</w:tblPr><w:tblStylePr w:type="firstRow"><w:tcPr><w:vAlign w:val="center"/></w:tcPr></w:tblStylePr></w:style>"#);
+        .replace(
+            "</w:tblPr></w:style>",
+            r#"</w:tblPr><w:tblStylePr w:type="firstRow"><w:tcPr><w:vAlign w:val="center"/></w:tcPr></w:tblStylePr></w:style>"#,
+        );
     let grid = grid.replace(r#"<w:style w:type="table" w:styleId="TableGrid">"#, &format!(r#"{base}<w:style w:type="table" w:styleId="TableGrid">"#));
     let mut e = open_pkg(&pkg(&grid, "<w:p/>"));
     let mut v = dialog(&e, StyleOpen::Modify(crate::api::value::StyleId("TableGrid".into())));
