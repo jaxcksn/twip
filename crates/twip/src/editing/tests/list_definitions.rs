@@ -944,6 +944,22 @@ fn formatting_a_number_of_a_shared_definition_stays_with_its_list() {
 }
 
 #[test]
+fn a_list_name_and_number_text_keep_only_what_xml_holds() {
+    let nums = numbering(&(abstract_of(2, &levels("decimal", |i| format!("%{}.", i + 1))) + &num(5, 2)));
+    let mut e = editor(&pkg(&np("A", 5, 0), Some(&nums), ""));
+    let mut ls = levels_of(&mut e, 0);
+    ls[0].text = "%1\u{1})\u{FFFF}".into();
+    let change = ListDefinitionChange { levels: ls, apply_to: ListApplyTo::WholeList, name: Some("Steps\u{B}".into()) };
+    assert!(matches!(e.execute(Command::SetListDefinition(change), fonts()), crate::editing::commands::Outcome::Changed(_)));
+    let named = |e: &Editor| e.document().definitions.as_ref().and_then(|r| r.cascade().lists.defs.values().find_map(|d| d.name.as_deref().map(str::to_string)));
+    let mut again = editor(&saved(&e));
+    for e in [&mut e, &mut again] {
+        assert_eq!(named(e).as_deref(), Some("Steps"));
+        assert_eq!((levels_of(e, 0)[0].text.as_str(), label(e, 0).as_str()), ("%1)", "1)"));
+    }
+}
+
+#[test]
 fn formatting_a_shared_number_as_it_is_makes_no_override() {
     let lvls = levels("decimal", |i| format!("%{}.", i + 1)).replacen("</w:lvl>", "<w:rPr><w:b/><w:bCs/></w:rPr></w:lvl>", 1);
     let nums = numbering(&(abstract_of(2, &lvls) + &num(5, 2) + &num(6, 2)));

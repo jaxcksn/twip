@@ -262,7 +262,7 @@ fn level(old: Option<(&Level, &LevelDefinition)>, def: &LevelDefinition, pic: Pi
         set.push(LevelProp::Suffix);
     }
     if fresh || was.text != new.text {
-        l.text = Some(new.text.as_str().into());
+        l.text = Some(crate::docx::xml::legal(&new.text).as_ref().into());
         set.push(LevelProp::Text);
     }
     if let Some(p) = pic {
@@ -376,9 +376,9 @@ pub(super) fn definition(
     if copy {
         (d.nsid, d.template, d.style_link) = (None, None, None);
     }
-    match name {
-        Some("") => d.name = None,
-        Some(n) => d.name = Some(n.into()),
+    match name.map(crate::docx::xml::legal) {
+        Some(n) if n.is_empty() => d.name = None,
+        Some(n) => d.name = Some(n.as_ref().into()),
         None => {}
     }
     let mut set = Vec::new();
