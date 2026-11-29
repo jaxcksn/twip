@@ -846,6 +846,18 @@ fn generating_names_what_it_cannot_write() {
     doc.definitions = Some(Rc::new(res));
     assert_eq!(unsupported(&doc), GenerateError::Unsupported("a picture bullet"));
 
+    // An authored list the numbering doesn't define; no list over a style's is written
+    let res = built().definitions.expect("styles");
+    let in_list = |list| {
+        let props = crate::format::ParaProps { list: Some(list), list_level: Some(0), ..Default::default() };
+        typed_para(&res, props, vec![(Piece::Text("item"), CharProps::default())])
+    };
+    let undefined = in_list(crate::format::ListChoice::In(crate::document::paragraph::ListId(7)));
+    let doc = Document { sections: vec![section(vec![Block::Para(undefined)])], ..built() };
+    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a list without its definition"));
+    let none = Document { sections: vec![section(vec![Block::Para(in_list(crate::format::ListChoice::None))])], ..built() };
+    crate::docx::write::generate(&none).expect("no list generates");
+
     // Formatting with nothing authored behind it: a centred paragraph, a bold run.
     let res = doc.definitions.clone().expect("styles");
     let centred = paragraph(&res, &ParaProps { jc: Some(Jc::Center), ..Default::default() }, &[("centred", RunProps::default())], next_para_id());

@@ -297,6 +297,11 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
         return fail("a tracked change");
     }
     let mut props = (**p.style.direct.get()).clone();
+    if let Some(crate::format::ListChoice::In(id)) = props.list
+        && !c.lists.lists.contains_key(&id)
+    {
+        return fail("a list without its definition");
+    }
     if props.frame.is_some() || props.frame_locked.is_some() {
         return fail("a frame");
     }
