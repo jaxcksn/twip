@@ -829,6 +829,15 @@ fn generating_names_what_it_cannot_write() {
     doc.sections[0].headers[0] = Some(crate::docx::HeaderFooterId::next());
     assert_eq!(unsupported(&doc), GenerateError::Unsupported("a header or footer"));
 
+    // Art page borders name their pictures by relationship
+    let mut doc = built();
+    let (w, r) = (crate::docx::xml::W, crate::docx::xml::R);
+    let art = format!(r#"<w:pgBorders xmlns:w="{w}" xmlns:r="{r}"><w:top w:val="apples" w:sz="20" w:space="24" r:id="rId9"/></w:pgBorders>"#);
+    let art = roxmltree::Document::parse(&art).expect("parses");
+    let borders = Rc::new(crate::docx::page_borders::parse(art.root_element()));
+    doc.sections[0].page_borders_direct = crate::docx::page_borders::PageBordersDirect::typed(Some(borders));
+    assert_eq!(unsupported(&doc), GenerateError::Unsupported("page borders drawn with pictures"));
+
     // A picture bullet's image isn't written
     let mut doc = built();
     let mut res = (**doc.definitions.as_ref().expect("styles")).clone();
