@@ -404,6 +404,16 @@ fn an_edit_writes_over_the_style_as_read() {
 }
 
 #[test]
+fn a_renamed_style_sets_its_id_under_the_name_read() {
+    let x = format!(r#"<w:style w:type="character" q:styleId="C" xmlns:q="{W}"><w:name w:val="C"/></w:style>"#);
+    let held = StyleDef::from_xml(&x, &cx());
+    let mut s = (**held.get()).clone();
+    s.id = "D".into();
+    let edited = held.edited(s, &[StyleSet::Style(StyleProp::Id)]);
+    assert_eq!(edited.xml(&ThemeColours::default(), &cx()), x.replace(r#"q:styleId="C""#, r#"q:styleId="D""#));
+}
+
+#[test]
 fn an_edit_of_a_region_writes_over_it_alone() {
     let x = concat!(
         r#"<w:style w:type="table" w:styleId="T"><w:name w:val="T"/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/></w:tblPr>"#,

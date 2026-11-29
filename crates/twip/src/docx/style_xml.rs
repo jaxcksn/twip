@@ -570,6 +570,9 @@ fn region_child(out: &mut Out, r: &Region, key: &str) {
 struct Written {
     open: String,
     close: String,
+    /// The local and qualified names of its attributes the reader reads (WordprocessingML's, then those in no
+    /// namespace).
+    own: Vec<(String, String)>,
     kids: Vec<Kid>,
     /// Whether anything of it was changed.
     changed: bool,
@@ -591,6 +594,11 @@ impl Written {
                 open = format!("{}>", head.trim_end());
             }
             let name: String = open[1..].chars().take_while(|c| !c.is_whitespace() && *c != '>' && *c != '/').collect();
+            let own = [Some(W), None]
+                .into_iter()
+                .flat_map(|ns| el.attributes().filter(move |a| a.namespace() == ns))
+                .map(|a| (a.name().to_string(), text[a.range_qname()].to_string()))
+                .collect();
             let kids = el
                 .children()
                 .filter(|c| c.is_element())
@@ -600,7 +608,7 @@ impl Written {
                     region: is_w(c, "tblStylePr").then(|| region_kind(attr(c, "type"))).flatten(),
                 })
                 .collect();
-            Some(Written { open, close: format!("</{name}>"), kids, changed: false })
+            Some(Written { open, close: format!("</{name}>"), own, kids, changed: false })
         })
         .flatten()
     }
@@ -663,13 +671,22 @@ impl Written {
         }
     }
 
-    /// Its start tag with WordprocessingML attribute `name` (with its prefix) set to `value`, or removed.
-    fn set_attr(&mut self, name: &str, value: Option<&str>) {
+    /// Its start tag with WordprocessingML attribute `local` set to `value` under the name it is read from (else in
+    /// prefix `w`), or removed under each.
+    fn set_attr(&mut self, local: &str, value: Option<&str>, w: &str) {
         self.changed = true;
-        self.open = match value {
-            Some(v) => with_attr(&self.open, name, v),
-            None => strip(&self.open, name),
-        };
+        let mut read = self.own.iter().filter(|(l, _)| l == local).map(|(_, q)| q.as_str());
+        match value {
+            Some(v) => {
+                let name = read.next().map_or_else(|| format!("{w}{local}"), str::to_string);
+                self.open = with_attr(&self.open, &name, v);
+            }
+            None => {
+                for name in read {
+                    self.open = strip(&self.open, name);
+                }
+            }
+        }
     }
 
     /// Child `i` as `text`.
@@ -758,7 +775,7 @@ pub fn written_over(s: &Style, colours: &ThemeColours, cx: &Cx, origin: Option<(
         if own(read, local) == now && !set.contains(&StyleSet::Style(prop)) {
             continue;
         }
-        el.set_attr(&format!("{}{local}", cx.w), now.as_deref());
+        el.set_attr(local, now.as_deref(), &cx.w);
     }
     // Children
     for &key in STYLE.iter().filter(|k| **k != "tblStylePr") {
@@ -1196,7 +1213,7 @@ pub fn latent_over(l: &LatentStyles, colours: &ThemeColours, cx: &Cx, origin: Op
         if was == now {
             continue;
         }
-        el.set_attr(&format!("{}{local}", cx.w), now.as_deref());
+        el.set_attr(local, now.as_deref(), &cx.w);
     }
     let children = |q: &LatentStyles| q.foreign.as_ref().map(|f| f.children.clone()).unwrap_or_default();
     if !el.changed && l.exceptions == read.exceptions && children(l) == children(read) {
