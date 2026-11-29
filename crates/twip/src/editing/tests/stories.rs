@@ -178,6 +178,37 @@ fn different_first_page_shows_the_shown_pages_section_in_a_shared_header() {
 
 // Headers and footers going away under the caret
 
+/// A section that comes to show a header read for another refers to it by its header relationship, not by another
+/// relationship to the same part.
+#[test]
+fn a_header_shown_again_is_referred_to_by_its_header_relationship() {
+    let blank = crate::docx::blank::blank_docx();
+    let read = |name: &str| crate::docx::package::read(&blank, &[], name).expect("reads").expect(name);
+    let body = format!("{}<w:sectPr>{SEC}</w:sectPr>", sect_p("One", HEADER_REF));
+    let document = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {NS}><w:body>{body}</w:body></w:document>"#);
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let rels = read("word/_rels/document.xml.rels").replace(
+        "</Relationships>",
+        &format!(r#"<Relationship Id="rIdX" Type="{rel}/customXml" Target="header1.xml"/><Relationship Id="rIdH" Type="{rel}/header" Target="header1.xml"/></Relationships>"#),
+    );
+    let types = read("[Content_Types].xml").replace(
+        "</Types>",
+        r#"<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#,
+    );
+    let header = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr {NS}>{HEADER}</w:hdr>"#);
+    let parts = [("word/document.xml", document), ("word/_rels/document.xml.rels", rels), ("[Content_Types].xml", types), ("word/header1.xml", header)];
+    let parts: Vec<(String, Vec<u8>)> = parts.into_iter().map(|(n, x)| (n.to_string(), x.into_bytes())).collect();
+    let bytes = crate::docx::write::repackage(&blank, &parts, zip::CompressionMethod::Deflated).expect("repackages");
+    let mut e = Editor::open(&bytes, fonts()).expect("opens");
+    let shown = e.document().sections[0].headers[0];
+    assert!(shown.is_some() && e.document().sections[1].headers[0].is_none());
+    e.doc.sections[1].headers[0] = shown;
+    let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
+    let xml = crate::docx::package::read(&saved, &[], "word/document.xml").expect("reads").expect("the main part");
+    let last = &xml[xml.rfind("<w:sectPr").expect("the last section")..];
+    assert!(last.contains(r#"r:id="rIdH""#) && !xml.contains(r#"r:id="rIdX""#), "{last}");
+}
+
 fn own_header_in_second_section() -> Editor {
     let body = format!("{}{}<w:sectPr>{HEADER_REF}{SEC}</w:sectPr>", sect_p("One", ""), p("Two"));
     let mut e = package(&body, Some(Some(HEADER)));
