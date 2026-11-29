@@ -236,27 +236,21 @@ fn deleting_a_custom_table_style_falls_back_to_the_default_one() {
     }
 }
 
+/// Setting the document defaults over 2 000 paragraph styles reaches the paragraphs in the last one; its cost as the
+/// styles grow is the `hostile::styles_users` benchmark.
 #[test]
-fn finding_a_style_edits_users_is_linear_in_the_styles() {
-    // `n` styles and `n` paragraphs in the last one: a scan of the styles for each paragraph, wherever it finds the
-    // style, grows with the square.
-    let time = |n: usize| {
-        let mut st = String::from(r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#);
-        for i in 0..n {
-            st.push_str(&format!(r#"<w:style w:type="paragraph" w:styleId="Z{i:06}"><w:name w:val="Z{i:06}"/></w:style>"#));
-        }
-        let last = n - 1;
-        let body: String = (0..n).map(|_| format!(r#"<w:p><w:pPr><w:pStyle w:val="Z{last:06}"/></w:pPr></w:p>"#)).collect();
-        let mut e = open_pkg(&pkg(&st, &body));
-        let t = std::time::Instant::now();
-        let d = crate::api::command::DocumentDefaults { size: Some(crate::api::value::Points(14.0)), ..Default::default() };
-        e.execute(Command::SetDocumentDefaults(d), fonts());
-        let took = t.elapsed().as_secs_f64();
-        assert_eq!(first_para(&e).mark.size, 14.0, "the paragraphs follow the default");
-        took
-    };
-    let (small, large) = (time(15_000), time(30_000));
-    assert!(large < small * 3.0 + 0.05, "{small}s for 15000, {large}s for 30000");
+fn a_style_edit_reaches_the_users_of_the_last_of_many_styles() {
+    let n = 2_000;
+    let mut st = String::from(r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#);
+    for i in 0..n {
+        st.push_str(&format!(r#"<w:style w:type="paragraph" w:styleId="Z{i:06}"><w:name w:val="Z{i:06}"/></w:style>"#));
+    }
+    let last = n - 1;
+    let body: String = (0..n).map(|_| format!(r#"<w:p><w:pPr><w:pStyle w:val="Z{last:06}"/></w:pPr></w:p>"#)).collect();
+    let mut e = open_pkg(&pkg(&st, &body));
+    let d = crate::api::command::DocumentDefaults { size: Some(crate::api::value::Points(14.0)), ..Default::default() };
+    e.execute(Command::SetDocumentDefaults(d), fonts());
+    assert_eq!(first_para(&e).mark.size, 14.0, "the paragraphs follow the default");
 }
 
 #[test]
