@@ -38,12 +38,24 @@ impl Editor {
     }
 
     pub(super) fn repara(&mut self, tx: &mut Tx, para: ParaId, edit: &dyn Fn(&mut ParaEdit)) -> bool {
+        self.repara_direct(tx, para, &|d| {
+            let mut e = ParaEdit::new((**d.get()).clone());
+            edit(&mut e);
+            d.edit(e)
+        })
+    }
+
+    /// As [`Self::repara`], `edit` giving the paragraph's authored properties from its own.
+    pub(super) fn repara_direct(
+        &mut self,
+        tx: &mut Tx,
+        para: ParaId,
+        edit: &dyn Fn(&crate::format::ParaDirect) -> crate::format::ParaDirect,
+    ) -> bool {
         let Some(res) = self.doc.definitions.clone() else { return false };
         let cx = self.cx();
         let Some(p) = self.index.para(&self.doc, para) else { return false };
-        let mut e = ParaEdit::new((**p.style.direct.get()).clone());
-        edit(&mut e);
-        let direct = p.style.direct.edit(e);
+        let direct = edit(&p.style.direct);
         let Some(r) = self.para_again(para, Some(direct), &res, &cx) else { return false };
         let Some(p) = self.index.para(&self.doc, para) else { return false };
         let (mark, list) = (p.mark.clone(), p.list.clone());
