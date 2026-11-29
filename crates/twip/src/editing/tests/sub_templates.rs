@@ -736,8 +736,10 @@ fn renaming_a_sub_template_rewrites_only_its_references_name_quoted() {
     assert_eq!(ended, before);
 }
 
+/// A part no reference shows, holding 2 000 references of its own, leaves the body's 400 references to a one-line part
+/// resolved and shown; the cost of idle references is the `hostile::idle_sub_template_references` benchmark.
 #[test]
-fn expanding_references_is_linear_in_the_references() {
+fn idle_references_leave_the_shown_ones_resolved() {
     use std::io::Read;
     const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     let src = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/editor/FX-SUBTEMPLATES.docx")).expect("fixture");
@@ -752,7 +754,7 @@ fn expanding_references_is_linear_in_the_references() {
         )
     };
     // The body's references to a one-line part, and a part no reference shows holding `idle` references of its own.
-    let time = |idle: usize| {
+    let check = |idle: usize| {
         let mut main = String::new();
         zip::ZipArchive::new(std::io::Cursor::new(&src)).unwrap().by_name("word/document.xml").unwrap().read_to_string(&mut main).unwrap();
         let sect = &main[main.rfind("<w:sectPr").expect("a section")..main.find("</w:body>").expect("a body")];
@@ -770,10 +772,8 @@ fn expanding_references_is_linear_in_the_references() {
         let bytes = crate::docx::write::repackage(&src, &parts, zip::CompressionMethod::Deflated).expect("repackages");
         let mut e = Editor::open(&bytes, fonts()).expect("opens");
         e.complete(fonts());
-        let t = std::time::Instant::now();
         e.execute(super::super::sub_templates::rules("SUBTEMPLATE", "Sub-templates"), fonts());
         e.complete(fonts());
-        let took = t.elapsed().as_secs_f64();
         assert!(e.references().by_field.len() > idle, "the references");
         let shown: Vec<ParaId> = e
             .references()
@@ -788,10 +788,8 @@ fn expanding_references_is_linear_in_the_references() {
         assert_eq!(shown.len(), 400, "the body's references resolve");
         let expansions = &e.expansions.as_ref().expect("expansions").paras;
         assert!(shown.iter().all(|p| expansions.contains_key(p)), "each shows its body");
-        took
     };
-    let (few, many) = (time(0), time(20_000));
-    assert!(many < few * 3.0 + 0.5, "{few}s with no idle references, {many}s with 20000");
+    check(2_000);
 }
 
 fn fixture_bytes(name: &str) -> Vec<u8> {
