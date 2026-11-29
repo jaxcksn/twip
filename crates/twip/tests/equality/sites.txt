@@ -10,6 +10,7 @@ A	crates/twip-document/src/model.rs	authored_eq	CellRevisions	&& self.rev == o.r
 A	crates/twip-document/src/model.rs	authored_eq	RowRevisions	&& self.rev == o.rev
 L	crates/twip-document/src/model.rs	layout_eq	Option<Rc<ParaChange>>	&& *change == o.change
 L	crates/twip-document/src/model.rs	layout_eq	RunRevisions	&& *rev == o.rev
+none	crates/twip/src/docx/merge_tests.rs	controls_read_with_their_properties	Inline	assert!(p.iter().any(|p| p.inlines.contains(&Inline::ControlStart(name)) && p.inlines.contains(&Inline::ControlEnd(name))));
 L	crates/twip/src/docx/origin.rs	same_but_story	Vec<GroupPart>	&& *parts == o.parts
 L	crates/twip/src/docx/resolve.rs	check	ParaStyle	assert_eq!(*p.style, r.style, "{what}: paragraph {:?}", p.id);
 L	crates/twip/src/docx/resolve.rs	check	RunStyle	assert_eq!(**run, *res.rerun(&r.base, run, cx), "{what}: run {t:?} of {:?}", p.id);
@@ -71,6 +72,7 @@ A	crates/twip/src/editing/tests/field_control_edits.rs	an_argument_holding_a_nes
 none	crates/twip/src/editing/tests/fields.rs	spanning_fields_ending_in_one_run_keep_each_its_own_end	FieldEdge	Inline::FieldEdge { edge, .. } if edge.kind == crate::docx::FieldEdge::End => {
 A	crates/twip/src/editing/tests/objects.rs	object_property_setters_respect_protection	Option<&Picture>	assert_eq!(selected_picture(&e), Some(&was));
 A	crates/twip/src/editing/tests/objects.rs	object_property_setters_respect_protection	Option<Float>	assert_eq!(e.float_of(FloatId(f)).cloned(), was);
+L	crates/twip/src/editing/tests/picture_controls.rs	an_inserted_floating_picture_control_reads_back_as_it_was	(Float, Option<Vec<u8>>)	assert_eq!(bare(&r.e), bare(&back), "the box reads back");
 A	crates/twip/src/editing/tests/readback.rs	a_page_number_in_the_first_pages_own_header_can_t_be_left_off_the_first_page	(usize, &Vec<Block>)	assert_eq!((e.history().undo_depth(), &e.document().stories[&first]), (depth, &kept), "nothing changed");
 A	crates/twip/src/editing/tests/shapes.rs	releasing_an_inline_drag_after_its_picture_changed_changes_nothing_more	Vec<Block>	assert_eq!(e.document().sections[0].blocks, before, "the changed picture doesn't turn");
 A	crates/twip/src/editing/tests/shapes.rs	releasing_an_inline_drag_after_the_selection_moved_changes_nothing	Vec<Block>	assert_eq!(e.document().sections[0].blocks, before, "neither shape turns");
