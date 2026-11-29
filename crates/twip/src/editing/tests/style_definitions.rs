@@ -214,6 +214,30 @@ fn a_paragraph_style_numbers_with_a_list() {
 }
 
 #[test]
+fn a_cleared_base_and_part_go_with_their_duplicates() {
+    let styles = concat!(
+        r#"<w:style w:type="table" w:customStyle="1" w:styleId="Grid"><w:name w:val="Grid"/><w:basedOn w:val="TableNormal"/><w:basedOn w:val="Other"/>"#,
+        r#"<w:tblStylePr w:type="firstRow"><w:rPr><w:i/></w:rPr></w:tblStylePr><w:tblStylePr w:type="firstRow"><w:rPr><w:b/></w:rPr></w:tblStylePr></w:style>"#,
+        r#"<w:style w:type="table" w:customStyle="1" w:styleId="Other"><w:name w:val="Other"/><w:basedOn w:val="TableNormal"/></w:style>"#,
+    );
+    let mut e = open_pkg(&pkg(&format!("{STYLES}{styles}"), "<w:p/>"));
+    let defined = |e: &Editor| {
+        let d = e.style_definition(&id("Grid")).expect("Grid");
+        let head = d.table.expect("a table style").parts.into_iter().find(|p| p.part == TableStylePart::HeaderRow).expect("the header row");
+        (d.based_on, head.defined)
+    };
+    assert_eq!(defined(&e), (Some(id("TableNormal")), true));
+    let clear = StyleChange {
+        based_on: Some(None),
+        parts: vec![TablePartFormatting { part: TableStylePart::HeaderRow, clear: true, formatting: Vec::new() }],
+        ..Default::default()
+    };
+    assert!(!refused(&e.modify_style(&id("Grid"), clear, fonts())));
+    assert_eq!(defined(&e), (None, false));
+    assert_eq!(defined(&reopened(&e)), (None, false), "as saved");
+}
+
+#[test]
 fn a_style_numbers_at_the_first_level_over_its_bases_level() {
     let mut e = plain();
     caret_in(&mut e, 0);
