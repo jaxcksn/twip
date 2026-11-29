@@ -1,29 +1,53 @@
 //! List counters on typed definitions: the numbers a story's list paragraphs are at, and their labels' text
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use super::cascade::Cascade;
-use super::{ListDefId, NumberFormat};
+use super::{ListDefId, ListLevel, NumberFormat};
 use crate::paragraph::ListId;
 
 /// The numbers lists are at, by definition (lists numbering with the same definition count together), as a story's
 /// paragraphs are read in order.
 #[derive(Clone, Debug, Default)]
 pub struct Counters {
-    values: HashMap<ListDefId, [Option<i64>; 9]>,
+    values: HashMap<Key, [Option<i64>; 9]>,
     /// The lists' levels whose start override has been taken.
     applied: HashSet<(ListId, i64)>,
+}
+
+/// Whose counters a list advances: its definition's, else its own when it numbers with its overrides alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    Def(ListDefId),
+    List(ListId),
+}
+
+/// The counters `list` advances.
+fn key(c: &Cascade, list: ListId) -> Option<Key> {
+    match c.abstract_of(list) {
+        Some(a) if c.lists.defs.contains_key(&a) => Some(Key::Def(a)),
+        _ => c.lists.lists.contains_key(&list).then_some(Key::List(list)),
+    }
+}
+
+/// The nine levels `list` numbers with: the cascade's, else its overrides' alone.
+fn levels(c: &Cascade, list: ListId) -> Option<[Option<&Rc<ListLevel>>; 9]> {
+    c.levels(list).or_else(|| {
+        let own = c.lists.lists.get(&list)?;
+        Some(std::array::from_fn(|k| own.override_of(k as i64).and_then(|o| o.def.as_ref())))
+    })
 }
 
 impl Counters {
     /// The value the counter for level `ilvl` of `list` has now.
     pub fn value(&self, c: &Cascade, list: ListId, ilvl: i64) -> Option<i64> {
-        self.values.get(&c.abstract_of(list)?)?[ilvl.clamp(0, 8) as usize]
+        self.values.get(&key(c, list)?)?[ilvl.clamp(0, 8) as usize]
     }
 
     /// Every level's counter for `list` now.
     pub fn values(&self, c: &Cascade, list: ListId) -> Option<[Option<i64>; 9]> {
-        self.values.get(&c.abstract_of(list)?).copied()
+        self.values.get(&key(c, list)?).copied()
     }
 
     /// Advances the counter for an item at level `ilvl` of `list` and returns its label text: the level's text with
@@ -31,8 +55,8 @@ impl Counters {
     /// zero kept); a bullet's text as it is.
     pub fn next(&mut self, c: &Cascade, list: ListId, ilvl: i64) -> Option<String> {
         use super::format_name;
-        let a = c.abstract_of(list)?;
-        let levels = c.levels(list)?;
+        let a = key(c, list)?;
+        let levels = levels(c, list)?;
         let ilvl = ilvl.clamp(0, 8) as usize;
         let level = levels[ilvl]?;
         let vals = self.values.entry(a).or_insert([None; 9]);

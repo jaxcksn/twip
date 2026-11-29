@@ -229,25 +229,37 @@ impl Numbering {
 
 #[derive(Default)]
 pub struct Counters {
-    values: HashMap<i64, [Option<i64>; 9]>,
+    /// By abstractNum (`Ok`), else by `numId` (`Err`) for a list numbering with its overrides alone.
+    values: HashMap<Result<i64, i64>, [Option<i64>; 9]>,
     overrides_applied: std::collections::HashSet<(i64, i64)>,
 }
 
 impl Counters {
+    /// The counters `num_id` advances.
+    fn key(numbering: &Numbering, styles: &super::styles::Styles, num_id: i64) -> Option<Result<i64, i64>> {
+        match numbering.abstract_of(num_id, styles) {
+            Some(a) if numbering.abstracts.contains_key(&a) => Some(Ok(a)),
+            _ => numbering.nums.contains_key(&num_id).then_some(Err(num_id)),
+        }
+    }
+
     /// The value the counter for `num_id`'s level `ilvl` has now.
     pub fn value(&self, numbering: &Numbering, styles: &super::styles::Styles, num_id: i64, ilvl: i64) -> Option<i64> {
-        self.values.get(&numbering.abstract_of(num_id, styles)?)?.get(ilvl.clamp(0, 8) as usize).copied().flatten()
+        self.values.get(&Self::key(numbering, styles, num_id)?)?.get(ilvl.clamp(0, 8) as usize).copied().flatten()
     }
 
     /// Every level's counter for `num_id`'s list now.
     pub fn values(&self, numbering: &Numbering, styles: &super::styles::Styles, num_id: i64) -> Option<[Option<i64>; 9]> {
-        self.values.get(&numbering.abstract_of(num_id, styles)?).copied()
+        self.values.get(&Self::key(numbering, styles, num_id)?).copied()
     }
 
     /// Advances the counter for an item at `ilvl` of `num_id` and returns the label text.
     pub fn next(&mut self, numbering: &Numbering, styles: &super::styles::Styles, num_id: i64, ilvl: i64) -> Option<String> {
-        let a = numbering.abstract_of(num_id, styles)?;
-        let levels = numbering.levels(num_id, styles)?;
+        let a = Self::key(numbering, styles, num_id)?;
+        let levels = numbering.levels(num_id, styles).or_else(|| {
+            let over = &numbering.nums.get(&num_id)?.level_overrides;
+            Some(std::array::from_fn(|k| over.get(&(k as i64))))
+        })?;
         let ilvl = ilvl.clamp(0, 8) as usize;
         let level = levels[ilvl]?;
         let vals = self.values.entry(a).or_insert([None; 9]);
