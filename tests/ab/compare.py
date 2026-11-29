@@ -109,7 +109,8 @@ def produce(side, src, what):
         (out / "tests.status").write_text(str(code), encoding="utf-8")
 
 
-CLOCK = re.compile(rb"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+# Revision and comment dates (`w:date`, `w16cex:dateUtc`) and the core properties' times; no other text.
+CLOCK = re.compile(rb'(\b(?:\w+:)?date(?:Utc)?="|<(?:\w+:)?(?:created|modified|lastPrinted)\b[^>]*>)\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ')
 SALTED = re.compile(rb'((?:\w+:)?(?:hashValue|saltValue)=")[^"]*')
 CONTROL_ID = re.compile(rb"(<(?:\w+:)?sdtPr>(?:(?!</(?:\w+:)?sdtPr>).)*?<(?:\w+:)?id (?:\w+:)?val=\")-?\d+", re.S)
 MASKED = [0]
@@ -123,7 +124,7 @@ def same_package(x, y):
         return False
     if sorted(a.namelist()) != sorted(b.namelist()):
         return False
-    mask = lambda d: SALTED.sub(rb"\g<1>", CONTROL_ID.sub(rb"\g<1>0", CLOCK.sub(b"T", d)))
+    mask = lambda d: SALTED.sub(rb"\g<1>", CONTROL_ID.sub(rb"\g<1>0", CLOCK.sub(rb"\g<1>T", d)))
     return all(mask(a.read(n)) == mask(b.read(n)) for n in a.namelist())
 
 
