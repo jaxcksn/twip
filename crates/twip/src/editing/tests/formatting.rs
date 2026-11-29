@@ -141,6 +141,31 @@ fn runs_bound_otherwise_stay_apart() {
 }
 
 #[test]
+fn runs_under_a_rebound_root_prefix_stay_apart() {
+    use std::io::Write;
+    let meta = r#"<w:rPr><x:meta xmlns:x="urn:x" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="p:RunMeta"/></w:rPr>"#;
+    let body = format!(r#"<w:p><w:r>{meta}<w:t>a</w:t></w:r><w:r xmlns:p="urn:b">{meta}<w:t>b</w:t></w:r></w:p>"#);
+    // The root binds `p` to another namespace
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(blank_body(&body))).unwrap();
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).unwrap();
+        let name = f.name().unwrap().to_string();
+        let mut data = String::new();
+        f.read_to_string(&mut data).unwrap();
+        if name == "word/document.xml" {
+            data = data.replacen("<w:document ", r#"<w:document xmlns:p="urn:a" "#, 1);
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        out.write_all(data.as_bytes()).unwrap();
+    }
+    let mut e = Editor::open(&out.finish().unwrap().into_inner(), fonts()).expect("opens");
+    e.complete(fonts());
+    let texts = first_para(&e).inlines.iter().filter(|i| matches!(i, Inline::Text(..))).count();
+    assert_eq!(texts, 2);
+}
+
+#[test]
 fn a_range_to_the_next_paragraphs_start_formats_the_mark_it_passes() {
     let mut e = edit("<w:p><w:r><w:t>ab</w:t></w:r></w:p><w:p><w:r><w:t>cd</w:t></w:r></w:p>");
     let ids = texts_ids(&e);
