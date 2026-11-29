@@ -15,26 +15,25 @@ pub const DOCX: FormatId = FormatId("docx");
 const O: &str = "urn:schemas-microsoft-com:office:office";
 
 /// `payload`, the XML of the elements `nodes` (each element whose name and attributes it holds), as foreign content:
-/// the bindings its names use that its start tag doesn't declare, and whether it names a relationship.
+/// the bindings its names use that its start tag doesn't declare (as the payload's surroundings bind them), and whether
+/// it names a relationship.
 pub(super) fn read<'a, 'i: 'a>(payload: Rc<str>, nodes: impl Iterator<Item = Node<'a, 'i>>, equation: bool) -> Foreign {
-    let head = &payload[..payload.find('>').unwrap_or(payload.len())];
-    let declared = |p: &str| {
-        let decl = if p.is_empty() { "xmlns".to_string() } else { format!("xmlns:{p}") };
-        head.match_indices(&decl).any(|(i, m)| head[i + m.len()..].trim_start().starts_with('='))
-    };
+    let mut nodes = nodes.filter(|n| n.is_element()).peekable();
+    let outside = nodes.peek().and_then(|n| n.parent_element());
     let mut seen: HashSet<&str> = HashSet::new();
     let mut bindings: Vec<(Rc<str>, Rc<str>)> = Vec::new();
     let mut package_bound = false;
     let mut add = |n: Node, p: &'a str| {
-        if p != "xml"
-            && seen.insert(p)
-            && !declared(p)
-            && let Some(uri) = n.lookup_namespace_uri((!p.is_empty()).then_some(p))
-        {
+        let prefix = (!p.is_empty()).then_some(p);
+        // A use the payload binds itself
+        let Some(uri) = n.lookup_namespace_uri(prefix).filter(|u| outside.is_none_or(|o| o.lookup_namespace_uri(prefix) == Some(*u))) else {
+            return;
+        };
+        if p != "xml" && seen.insert(p) && !super::binding::declares(&payload, p) {
             bindings.push((p.into(), uri.into()));
         }
     };
-    for n in nodes.filter(|n| n.is_element()) {
+    for n in nodes {
         let text = n.document().input_text();
         let tag = &text[n.range()][1..];
         let qname = &tag[..tag.find(|c: char| c.is_whitespace() || c == '/' || c == '>').unwrap_or(tag.len())];
@@ -112,6 +111,21 @@ mod tests {
 
         let own = read_first(&format!(r#"{root}<m:oMath xmlns:m="{M}"><m:r/></m:oMath></w:p></w:document>"#), "oMath");
         assert!(own.bindings.is_empty(), "declared on its start tag");
+
+        let quoted = read_first(&format!(r#"{root}<x:ext x:note="a>b" xmlns:x="urn:x"><x:in/></x:ext></w:p></w:document>"#), "ext");
+        assert!(quoted.bindings.is_empty(), "declared past a quoted `>`");
+        assert!(declaring(&quoted, &[("x".to_string(), "urn:x".to_string())]).is_none());
+    }
+
+    #[test]
+    fn a_payload_keeps_the_bindings_its_surroundings_give() {
+        let root = format!(r#"<w:document xmlns:w="{W}" xmlns:x="urn:x"><w:p>"#);
+        let f = read_first(&format!(r#"{root}<w:ext><x:a xmlns:x="urn:inner"/><x:b/></w:ext></w:p></w:document>"#), "ext");
+        let names: Vec<(&str, &str)> = f.bindings.iter().map(|(p, u)| (&**p, &**u)).collect();
+        assert_eq!(names, [("w", W), ("x", "urn:x")], "the use the payload doesn't bind");
+        let f = read_first(&format!(r#"{root}<w:ext><y:a xmlns:y="urn:y"/></w:ext></w:p></w:document>"#), "ext");
+        let names: Vec<&str> = f.bindings.iter().map(|(p, _)| &**p).collect();
+        assert_eq!(names, ["w"], "a prefix only the payload binds");
     }
 
     #[test]
