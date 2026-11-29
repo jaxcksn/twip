@@ -4202,6 +4202,11 @@ fn control_props(pr: Option<Node>, xml: &str) -> ControlProps {
     for c in pr.children().filter(|c| c.is_element()) {
         let raw = || xml[c.range()].to_string();
         let name = c.tag_name().name();
+        // An extension's, kept by its expanded name
+        if let Some(ns) = c.tag_name().namespace().filter(|ns| ![W, W14, W15].contains(ns)) {
+            p.rest.push((format!("{{{ns}}}{name}"), raw()));
+            continue;
+        }
         match name {
             "tag" => p.tag = attr(c, "val").map(str::to_string),
             "alias" => p.alias = attr(c, "val").map(str::to_string),
@@ -4404,6 +4409,19 @@ fn cell_ids(tc: Node, tc_pr: Option<Node>) -> Option<Rc<crate::docx::CellIds>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_extensions_control_settings_are_kept_not_read() {
+        use crate::docx::xml::{W, W15};
+        let xml = format!(
+            r#"<w:sdtPr xmlns:w="{W}" xmlns:w15="{W15}" xmlns:x="urn:x"><x:appearance x:val="hidden"/><w15:appearance w15:val="tags"/><w:tag w:val="yes"/><x:tag x:val="no"/></w:sdtPr>"#
+        );
+        let doc = roxmltree::Document::parse(&xml).expect("parses");
+        let p = super::control_props(Some(doc.root_element()), &xml);
+        assert_eq!((p.appearance, p.tag.as_deref()), (Some(crate::docx::ControlAppearance::Tags), Some("yes")));
+        let kept: Vec<&str> = p.rest.iter().filter(|(n, _)| n.starts_with("{urn:x}")).map(|(_, x)| x.as_str()).collect();
+        assert_eq!(kept, [r#"<x:appearance x:val="hidden"/>"#, r#"<x:tag x:val="no"/>"#]);
+    }
+
     #[test]
     fn stored_xml_declares_each_namespace_once() {
         let xml = r#"<w:document xmlns:w="urn:w"><w:body xmlns:x="urn:x"><w:pPr xmlns = "urn:d" w:note="a>b" xmlns:y = 'urn:y'><x:jc/></w:pPr><w:p xmlns="urn:d"><w:r/></w:p></w:body></w:document>"#;
