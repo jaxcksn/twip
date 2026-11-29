@@ -1257,12 +1257,16 @@ impl Editor {
                 flow: 0,
             })
         });
+        let shape = match &boxed {
+            Some(_) => Some(Box::new(picture_control_box(pic.w, pic.h, &self.new_object_name("Text Box")))),
+            None => pic.shape.clone(),
+        };
         let mut float = crate::docx::Float {
             id,
             w: pic.w,
             auto_w: false,
             h: pic.h,
-            image: if boxed.is_some() { None } else { pic.image },
+            image: pic.image,
             alt: pic.alt.clone(),
             lock_aspect: pic.lock_aspect || boxed.is_some(),
             text_box: boxed.clone().or_else(|| pic.text.clone().map(|t| t.text_box)),
@@ -1287,7 +1291,7 @@ impl Editor {
             locked: false,
             in_note: false,
             parts: Vec::new(),
-            shape: if boxed.is_some() { None } else { pic.shape.clone() },
+            shape,
             rot_swap: false,
             vml: false,
             relative: Default::default(),
@@ -1993,6 +1997,20 @@ fn fit_picture_control(fl: &mut crate::docx::Float, controls: &std::collections:
             }
         }
     }
+}
+
+/// A floating picture control's box, `w` by `h`, named `name`: a text box with no fill, line or insets, its aspect
+/// locked, as a saved one reads back.
+fn picture_control_box(w: f64, h: f64, name: &str) -> crate::drawing::Shape {
+    use crate::drawing::units::Emu;
+    let mut s = crate::drawing::Shape::new(crate::drawing::NewShape::TextBox, Emu::from_pt(w), Emu::from_pt(h), name);
+    s.nv.lock_aspect = true;
+    if let Some(sp) = s.sp_mut() {
+        sp.fill = Some(crate::drawing::paint::Fill::None);
+        sp.line = Some(crate::drawing::paint::Line { fill: Some(crate::drawing::paint::Fill::None), ..Default::default() });
+        sp.body.insets = [Emu(0); 4];
+    }
+    s
 }
 
 #[cfg(test)]
