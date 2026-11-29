@@ -3296,9 +3296,24 @@ impl<'a, 'i> Saver<'a, 'i> {
                     Props::parse(b.direct.xml(&self.colours, &self.cx).as_deref(), "tcPr", &self.cx),
                 );
                 for name in ["tcBorders", "shd", "noWrap", "tcMar", "textDirection", "tcFitText", "vAlign", "hideMark"] {
-                    if da.get(name) != db.get(name) {
-                        fix.push((name, db.get(name).unwrap_or("").to_string(), revisions::before(revisions::TCPR, name)));
+                    // The duplicate the reader reads
+                    let first = crate::docx::table_props::CELL_FIRST.contains(&name);
+                    let (was, now) = if first { (da.get(name), db.get(name)) } else { (da.get_last(name), db.get_last(name)) };
+                    if was == now {
+                        continue;
                     }
+                    let tag = now.unwrap_or("").to_string();
+                    let same = || child(*tc, "tcPr").into_iter().flat_map(|p| p.children()).filter(move |c| is_w(*c, name));
+                    let mut dups = same();
+                    if let (Some(one), Some(last)) = (dups.next(), dups.next_back()) {
+                        if tag.is_empty() {
+                            out.extend(same().map(|c| (c.range(), String::new())));
+                        } else {
+                            out.push((if first { one } else { last }.range(), tag));
+                        }
+                        continue;
+                    }
+                    fix.push((name, tag, revisions::before(revisions::TCPR, name)));
                 }
                 // Its header cells, and its own id (`w:tc/@w:id`).
                 fn headers(c: &Cell) -> &[String] {

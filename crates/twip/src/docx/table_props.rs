@@ -36,6 +36,9 @@ use crate::format::{
     TableSide, TextBorder,
 };
 
+/// The cell properties read from the first of their name, as the reader reads them; the others from the last.
+pub const CELL_FIRST: &[&str] = <Tc as Kind>::FIRST;
+
 // Kinds
 
 /// Where a set property is written: the child, whether it was set whole, and the side it set in part.

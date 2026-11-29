@@ -106,6 +106,20 @@ fn a_cell_border_is_authored_as_it_is_written() {
 }
 
 #[test]
+fn a_border_edit_saves_into_the_duplicate_the_reader_reads() {
+    let two = r#"<w:tcBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tcBorders><w:tcBorders><w:left w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tcBorders>"#;
+    let mut e = open(&grid2([two, "", "", ""], "", ["", ""]));
+    cells(&mut e, (0, 0), (0, 0));
+    let border = serde_json::json!({ "color": "auto", "style": "double", "width": 1.0, "space": 0.0 });
+    let c: Command = serde_json::from_value(serde_json::json!({ "type": "setCellBorders", "edges": "top", "border": border })).expect("a command");
+    assert!(matches!(e.execute(c, fonts()), Outcome::Changed(_)));
+    let live = table(&e).rows[0].cells[0].direct.get().borders;
+    assert!(live.top.is_some() && live.left.is_some(), "{live:?}");
+    let again = reopened(&e);
+    assert_eq!(table(&again).rows[0].cells[0].direct.get().borders, live, "{}", doc_xml(&e));
+}
+
+#[test]
 fn shading_reads_back_its_pattern_for_cells_table_and_rows() {
     let shd = r#"<w:shd w:val="pct25" w:color="0000FF" w:fill="FFFF00"/>"#;
     let ex = r#"<w:tblPrEx><w:shd w:val="horzStripe" w:color="00FF00" w:fill="auto"/></w:tblPrEx>"#;
