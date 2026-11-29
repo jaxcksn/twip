@@ -1089,6 +1089,27 @@ fn track_formatting_off_leaves_row_and_cell_changes_untracked() {
     }
 }
 
+/// A new table's cells have no source properties: rejecting a tracked shading change brings back the untracked one.
+#[test]
+fn rejecting_a_cell_change_in_a_new_table_restores_its_earlier_formatting() {
+    use crate::api::value::Color;
+    let mut e = open_xml(&format!("<w:p><w:r><w:t>x</w:t></w:r></w:p>{END}"));
+    caret(&mut e, 0);
+    e.execute(cmd(serde_json::json!({"type":"insertTable","rows":1,"columns":2})), fonts());
+    caret_in(&mut e, 0, 0);
+    let shade = |rgb| Command::SetCellShading(Some(crate::api::drawing::ColourValue::rgb(Color(rgb))));
+    e.execute(shade(0xff0000), fonts());
+    let red = table(&e).rows[0].cells[0].shading;
+    assert!(red.is_some(), "shaded");
+    e.set_tracking(true);
+    e.set_track_options(true, true);
+    e.execute(shade(0x0000ff), fonts());
+    assert!(table(&e).rows[0].cells[0].rev.change.is_some(), "a formatting revision");
+    assert_ne!(table(&e).rows[0].cells[0].shading, red);
+    e.execute(Command::RejectAllRevisions(Default::default()), fonts());
+    assert_eq!(table(&e).rows[0].cells[0].shading, red, "the untracked shading is back");
+}
+
 #[test]
 fn table_to_text_keeps_a_nested_cells_content_control() {
     let inner = format!(
