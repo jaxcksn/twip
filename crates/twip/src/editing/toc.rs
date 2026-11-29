@@ -994,11 +994,11 @@ impl Editor {
             .get(c)
             .and_then(|k| match &k.props.kept {
                 Some(crate::docx::KeptKind::Gallery { gallery, category } | crate::docx::KeptKind::BuildingBlock { gallery, category, .. }) => {
-                    Some((gallery.as_deref()?, category.as_deref()))
+                    Some((gallery.as_deref(), category.as_deref()))
                 }
                 _ => None,
             })
-            .is_some_and(|(g, c)| g == "Table of Contents" || c == Some("Table of Contents"))
+            .is_some_and(|(g, c)| g == Some("Table of Contents") || c == Some("Table of Contents"))
     }
 
     /// Removes table `t` (Word's Remove Table of Contents): its field and result, with the building block control and
