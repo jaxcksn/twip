@@ -106,6 +106,15 @@ fn indents_drop_the_character_unit_ones_they_replace() {
 }
 
 #[test]
+fn a_run_with_several_properties_elements_keeps_them_all_through_an_edit() {
+    let mut e = edit(r#"<w:p><w:r><w:rPr><w:b/></w:rPr><w:rPr><w:i/></w:rPr><w:t>x</w:t></w:r></w:p>"#);
+    e.execute(Command::SelectAll, fonts());
+    e.execute(C::SetFontSize(Points(24.0)), fonts());
+    let x = doc_xml(&e);
+    assert!(x.contains("<w:b/>") && x.contains("<w:i/>") && x.contains(r#"<w:sz w:val="48"/>"#), "{x}");
+}
+
+#[test]
 fn a_style_clearing_its_last_border_side_keeps_the_bar() {
     let style = r#"<w:style w:type="paragraph" w:styleId="Box"><w:name w:val="Box"/><w:pPr><w:pBdr><w:left w:val="single" w:sz="4" w:space="4" w:color="auto"/><w:bar w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:pBdr></w:pPr></w:style>"#;
     let mut e = super::style_model::open_pkg(&super::style_model::pkg(style, "<w:p><w:r><w:t>x</w:t></w:r></w:p>"));
