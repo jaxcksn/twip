@@ -1217,12 +1217,13 @@ pub trait Element: Clone + std::fmt::Debug + PartialEq + 'static {
     fn drop_shadowed(_was: &Self, _now: &mut Self) {}
 }
 
-/// The level a `w:lvl` or `w:lvlOverride` (`local`) kept unmodelled is of.
+/// The level a `w:lvl` or `w:lvlOverride` (`local`) kept unmodelled is of: a `w:lvl`'s as [`counting_levels`] reads it.
 fn shadow_level(c: &ForeignChild, local: &str) -> Option<i64> {
     if &*c.name.ns != W || &*c.name.local != local {
         return None;
     }
-    super::prop_xml::reread(c, |x| x.first_element_child().and_then(|e| int(attr(e, "ilvl")))).flatten()
+    let level = |e: Node| int(attr(e, "ilvl")).or((local == "lvl").then_some(0));
+    super::prop_xml::reread(c, |x| x.first_element_child().and_then(level)).flatten()
 }
 
 /// `f` without the `local` children of the levels `gone`.
@@ -1860,6 +1861,31 @@ pub(crate) mod tests {
             r#"<w:numbering {NS}><w:abstractNum w:abstractNumId="0"/><w:abstractNum w:abstractNumId="{max}"/><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="{max}"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
         );
         assert_eq!(ListHolders::parse(Some(&x)).lists().free_ids(), (ListDefId(1), ListId(2)));
+    }
+
+    #[test]
+    fn a_removed_level_goes_with_an_unindexed_duplicate() {
+        let (cx, colours) = (cx(), ThemeColours::default());
+        let x = r#"<w:abstractNum w:abstractNumId="1"><w:lvl><w:start w:val="7"/></w:lvl><w:lvl w:ilvl="0"><w:start w:val="2"/></w:lvl><w:lvl w:ilvl="1"><w:start w:val="4"/></w:lvl></w:abstractNum>"#;
+        let held = ListDefDirect::from_xml(x, &cx).expect("a definition");
+        assert_eq!(held.get().levels[0].as_ref().and_then(|l| l.start), Some(2));
+        let mut d = (**held.get()).clone();
+        d.levels[0] = None;
+        let edited = held.edited(d, &[]);
+        let again = ListDefDirect::from_xml(&edited.xml(&colours, &cx), &cx).expect("written");
+        assert!(again.get().levels[0].is_none(), "{}", edited.xml(&colours, &cx));
+        assert!(again.get().written_alike(edited.get()), "{:?}", edited.get().foreign);
+        // An unindexed override stays: it never counts
+        let x = r#"<w:num w:numId="2"><w:abstractNumId w:val="1"/><w:lvlOverride><w:startOverride w:val="5"/></w:lvlOverride><w:lvlOverride w:ilvl="0"><w:startOverride w:val="3"/></w:lvlOverride></w:num>"#;
+        let held = ListDirect::from_xml(x, &cx).expect("a list");
+        let mut n = (**held.get()).clone();
+        n.overrides[0].start = None;
+        let edited = held.edited(n, &[ListProp::Override(0, OverrideProp::Start)]);
+        assert!(
+            edited.xml(&colours, &cx).contains(r#"<w:lvlOverride><w:startOverride w:val="5"/></w:lvlOverride>"#),
+            "{}",
+            edited.xml(&colours, &cx)
+        );
     }
 
     #[test]
