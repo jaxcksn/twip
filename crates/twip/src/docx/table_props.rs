@@ -56,7 +56,7 @@ enum Side {
 /// properties are read and written.
 trait Kind {
     type Props: Clone + Default + PartialEq + std::fmt::Debug;
-    type Set: Copy + std::fmt::Debug;
+    type Set: Copy + PartialEq + std::fmt::Debug;
     const NAME: &'static str;
     const ORDER: &'static [&'static str];
     const OWNED: &'static [&'static str];
@@ -1138,6 +1138,15 @@ fn drop_replaced<K: Kind>(was: &K::Props, p: &mut K::Props, set: &[K::Set]) {
     }
 }
 
+/// Whether what `later` sets makes `earlier` redundant: the same, or the child `earlier` sets set whole.
+fn supersedes<K: Kind>(later: &K::Set, earlier: &K::Set) -> bool {
+    if later == earlier {
+        return true;
+    }
+    let (l, e) = (K::place(*later), K::place(*earlier));
+    l.key == e.key && (l.whole || l.side.is_none())
+}
+
 /// [`drop_replaced`] of table properties.
 pub(super) fn drop_replaced_table(was: &TableProps, p: &mut TableProps, set: &[TableSet]) {
     drop_replaced::<Tbl>(was, p, set);
@@ -1277,7 +1286,7 @@ macro_rules! holder {
             }
 
             fn edited(&self, mut props: $props, set: &[$set]) -> $name {
-                self.edited_with(set, |was, all| {
+                self.edited_superseding(set, supersedes::<$kind>, |was, all| {
                     if <$kind as Kind>::foreign(&props).is_some() {
                         drop_replaced::<$kind>(was, &mut props, all);
                     }
@@ -1848,6 +1857,34 @@ mod tests {
         let want = e.props.borders;
         let xml = held.edit(e).xml(&colours, &cx).expect("properties").into_owned();
         assert_eq!(cx.parse(&xml, |_, el| CellDirect::parse(el)).map(|c| c.borders), Some(want), "{xml}");
+    }
+
+    #[test]
+    fn repeated_edits_keep_one_marker_per_property_side() {
+        let cx = cx();
+        let colours = ThemeColours::default();
+        let x = r#"<w:tcPr><w:tcBorders><w:top w:val="single" w:sz="4"/></w:tcBorders></w:tcPr>"#;
+        let mut held = CellDirect::from_xml(Some(x), &cx);
+        let edit = |held: &CellDirect, f: &dyn Fn(&mut CellEdit)| {
+            let mut e = CellEdit::new((**held.get()).clone());
+            f(&mut e);
+            held.edit(e)
+        };
+        for i in 0..100 {
+            held = edit(&held, &|e| {
+                e.border(TableSide::Top, Some(line(BorderStyle::Single, [4.0, 8.0][i % 2])));
+                e.border(TableSide::Left, Some(line(BorderStyle::Single, 4.0)));
+            });
+        }
+        let part = |side| CellSet { prop: CellProp::Border(side), whole: false };
+        assert_eq!(held.set(), [part(TableSide::Top), part(TableSide::Left)]);
+        held = edit(&held, &|e| e.whole(CellProp::Borders));
+        let whole = CellSet { prop: CellProp::Borders, whole: true };
+        assert_eq!(held.set(), [whole], "set whole, what was set in part goes");
+        held = edit(&held, &|e| e.border(TableSide::Top, None));
+        assert_eq!(held.set(), [whole, part(TableSide::Top)], "set whole before, it stays set whole");
+        let xml = held.xml(&colours, &cx).expect("properties").into_owned();
+        assert_eq!(cx.parse(&xml, |_, el| CellDirect::parse(el)).map(|c| c.borders), Some(held.get().borders), "{xml}");
     }
 
     #[test]

@@ -56,8 +56,20 @@ impl<V, S, K> Authored<V, S, K> {
     where
         S: Clone,
     {
+        self.edited_superseding(set, |_, _| false, make)
+    }
+
+    /// As [`Authored::edited_with`], each of `set` dropping what was set before it that it supersedes
+    /// (`supersedes(later, earlier)`), so that what is set stays bounded however often it is set again.
+    pub fn edited_superseding(&self, set: &[S], supersedes: impl Fn(&S, &S) -> bool, make: impl FnOnce(&V, &[S]) -> V) -> Self
+    where
+        S: Clone,
+    {
         let mut all = self.set.clone();
-        all.extend_from_slice(set);
+        for s in set {
+            all.retain(|earlier| !supersedes(s, earlier));
+            all.push(s.clone());
+        }
         Authored { value: make(&self.value, &all), origin: self.origin.clone(), set: all, of: PhantomData }
     }
 
