@@ -213,7 +213,7 @@ impl Session {
                         doc,
                         &view,
                         self.editor.file_name(),
-                        &crate::layout::layout(doc, &view, &fonts),
+                        &crate::layout::layout_hyphenated(doc, &view, &fonts, self.editor.hyphenation()),
                         "",
                         pdf,
                         None,
