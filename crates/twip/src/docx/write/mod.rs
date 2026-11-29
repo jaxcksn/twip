@@ -5804,7 +5804,7 @@ impl Saver<'_, '_> {
         let pos = |name: &str, rel: &str, align: Option<&str>, off: f64| {
             let (k, el) = if name == "positionH" { (0, "pctPosHOffset") } else { (1, "pctPosVOffset") };
             match (align, f.relative.pos[k]) {
-                (Some(a), _) => format!("<wp:{name} relativeFrom=\"{rel}\"><wp:align>{}</wp:align></wp:{name}>", props::esc(a)),
+                (Some(a), _) => format!("<wp:{name} relativeFrom=\"{rel}\"><wp:align>{}</wp:align></wp:{name}>", props::esc_text(a)),
                 (None, Some(t)) => {
                     format!(r#"<wp:{name} relativeFrom="{rel}"><wp14:{el} xmlns:wp14="{WP14}">{}</wp14:{el}></wp:{name}>"#, t.saturating_mul(100))
                 }
@@ -5974,7 +5974,7 @@ impl Saver<'_, '_> {
             return Some(format!(
                 "{PARA_LEVEL}{}<{w}r>{rpr}<{w}t>{}</{w}t></{w}r></{w}sdtContent></{w}sdt>",
                 control_open(w, *c, &ctl),
-                esc(ch.encode_utf8(&mut [0; 4]))
+                props::esc_text(ch.encode_utf8(&mut [0; 4]))
             ));
         }
         // A copy pasted into the part it came from: its source XML (its relationships are this part's), at its size now,
@@ -6442,7 +6442,7 @@ impl Placement {
                 s.replace_range(start..end, &tag);
             }
             set_content(&mut s, name, |p| match align {
-                Some(a) => format!("<{p}align>{}</{p}align>", props::esc(a)),
+                Some(a) => format!("<{p}align>{}</{p}align>", props::esc_text(a)),
                 None => format!("<{p}posOffset>{}</{p}posOffset>", emu(off)),
             });
         }

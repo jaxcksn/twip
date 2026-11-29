@@ -1,6 +1,6 @@
 //! Document properties: core, extended and custom (`docProps/`)
 
-use super::write::props::esc as esc_text;
+use super::write::props::{esc, esc_text};
 
 pub use crate::document::properties::*;
 
@@ -177,7 +177,7 @@ pub fn custom_xml(src: Option<&str>, p: &Properties) -> String {
                 Value::Bool(b) => format!("<vt:bool>{b}</vt:bool>"),
                 Value::Date(d) => format!("<vt:filetime>{}</vt:filetime>", esc_text(d)),
             };
-            format!(r#"<property fmtid="{FMTID}" pid="{pid}" name="{}">{value}</property>"#, esc_text(name))
+            format!(r#"<property fmtid="{FMTID}" pid="{pid}" name="{}">{value}</property>"#, esc(name))
         })
         .collect();
     match (src, kept) {
