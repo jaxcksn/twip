@@ -290,11 +290,10 @@ impl Rebind {
     /// use that it doesn't declare there; `None` when it needs none.
     fn element(&self, raw: &str) -> Option<String> {
         let at = raw.find(|c: char| c.is_whitespace() || c == '/' || c == '>')?;
-        let head = &raw[..raw.find('>').unwrap_or(raw.len())];
         let mut decls = String::new();
         for (p, uri) in &self.0 {
             let (used, decl) = if p.is_empty() { (unprefixed(raw), "xmlns".to_string()) } else { (names(raw, p), format!("xmlns:{p}")) };
-            if used && !head.match_indices(&decl).any(|(i, m)| head[i + m.len()..].trim_start().starts_with('=')) {
+            if used && !crate::docx::binding::declares(raw, p) {
                 decls.push_str(&format!(" {decl}=\"{}\"", crate::docx::write::props::esc(uri)));
             }
         }
@@ -1103,6 +1102,8 @@ mod tests {
         assert_eq!(got.as_deref(), Some(format!(r#"<w:ruby xmlns:w="{w}" xmlns:w14="{w14}"><w:rt mc:Ignorable="w14"/></w:ruby>"#).as_str()));
         let got = r.element(&format!(r#"<w:permEnd xmlns:w="{w}" w:id="1"/>"#));
         assert_eq!(got, None, "declared on itself");
+        let got = r.element(&format!(r#"<w:dataBinding w:xpath="/a[b>1]" xmlns:w="{w}" w:storeItemID="x"/>"#));
+        assert_eq!(got, None, "declared past a quoted `>`");
         assert_eq!(Rebind::between(&from, &from).element("<w:pPr/>"), None, "the same root");
     }
 

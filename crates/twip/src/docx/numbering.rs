@@ -142,7 +142,7 @@ impl Numbering {
         let Ok(doc) = roxmltree::Document::parse(text) else { return n };
         let root = doc.root_element();
         let start = root.range().start;
-        n.root = text[start..start + text[start..].find('>').map_or(0, |e| e + 1)].to_string();
+        n.root = text[start..start + super::binding::tag_end(&text[start..]).map_or(0, |e| e + 1)].to_string();
         for p in children(root, "numPicBullet") {
             let Some(id) = int(attr(p, "numPicBulletId")) else { continue };
             let rel = p

@@ -823,8 +823,8 @@ struct Read {
 impl Read {
     fn of(xml: &str, cx: &Cx, kids: for<'a, 'i> fn(Node<'a, 'i>) -> Vec<(Node<'a, 'i>, Kid)>) -> Option<Read> {
         cx.parse(xml, |text, el| {
-            let tag_end = el.first_child().map_or(el.range().end, |c| c.range().start);
-            let tag = &text[el.range().start..tag_end];
+            let start = el.range().start;
+            let tag = &text[start..=start + super::binding::tag_end(&text[start..])?];
             let open = match tag.strip_suffix("/>") {
                 Some(t) => format!("{}>", t.trim_end()),
                 None => tag.to_string(),
@@ -838,8 +838,9 @@ impl Read {
                 })
                 .collect();
             let kids = kids(el).into_iter().map(|(n, k)| (k, text[n.range()].to_string())).collect();
-            Read { open, close: format!("</{qname}>"), names, kids }
+            Some(Read { open, close: format!("</{qname}>"), names, kids })
         })
+        .flatten()
     }
 
     /// The text of the child that counts at `at`.
@@ -1391,7 +1392,7 @@ impl NumberingXml for ListHolders {
         let Ok(doc) = roxmltree::Document::parse(text) else { return n };
         let root = doc.root_element();
         let start = root.range().start;
-        n = n.with_root(text[start..start + text[start..].find('>').map_or(0, |e| e + 1)].to_string());
+        n = n.with_root(text[start..start + super::binding::tag_end(&text[start..]).map_or(0, |e| e + 1)].to_string());
         for p in children(root, "numPicBullet") {
             if let Some(b) = parse_picture(p) {
                 n.pictures.insert(b.id, Direct::read(b, text[p.range()].into()));
@@ -1765,6 +1766,29 @@ pub(crate) mod tests {
             list.edited(n, &[]).xml(&colours, &cx),
             r#"<w:num w:numId="2"><w:abstractNumId w:val="7"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="3"/></w:lvlOverride></w:num>"#
         );
+    }
+
+    #[test]
+    fn an_edit_writes_inside_an_element_with_no_children() {
+        let (cx, colours) = (cx(), ThemeColours::default());
+        let x = r#"<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0" w:tplc="0409000F"></w:lvl></w:abstractNum>"#;
+        let held = ListDefDirect::from_xml(x, &cx).expect("a definition");
+        let mut d = (**held.get()).clone();
+        d.levels[0] = Some(Rc::new(ListLevel { start: Some(2), ..(*d.levels[0].clone().expect("level 0")).clone() }));
+        assert_eq!(
+            held.edited(d, &[]).xml(&colours, &cx),
+            r#"<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0" w:tplc="0409000F"><w:start w:val="2"/></w:lvl></w:abstractNum>"#
+        );
+    }
+
+    #[test]
+    fn a_parts_root_is_read_past_a_quoted_end() {
+        let part = format!(r#"<w:numbering {NS} x:note="a>b" xmlns:x="urn:x"><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#);
+        let held = ListHolders::parse(Some(&part));
+        assert!(held.root().ends_with(r#"xmlns:x="urn:x">"#), "{}", held.root());
+        assert_eq!(held.cx().prefix_of("urn:x").as_deref(), Some("x:"));
+        let path = super::super::numbering::Numbering::parse(Some(&part), &ThemeColours::default());
+        assert_eq!(path.cx().prefix_of("urn:x").as_deref(), Some("x:"));
     }
 
     #[test]
