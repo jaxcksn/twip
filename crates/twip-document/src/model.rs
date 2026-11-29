@@ -1837,12 +1837,19 @@ pub enum Block {
 }
 
 impl Block {
-    /// A copy with ids of its own (its paragraphs', tables', floats' and inline texts', inside it too) and no origin
-    /// for its paragraphs, tables and rows: a copied subtree, saved as new. Floats and pictures keep theirs.
+    /// A copy with ids of its own (its paragraphs', tables', floats' and inline texts', inside it and its groups' text
+    /// boxes too) and no origin for its paragraphs, tables and rows: a copied subtree, saved as new. Floats and
+    /// pictures keep theirs.
     pub fn fresh_identity(&self) -> Block {
+        let mut b = self.clone();
+        b.renew_subtree();
+        b
+    }
+
+    fn renew_subtree(&mut self) {
         match self {
-            Block::Para(p) => Block::Para(p.fresh_identity()),
-            Block::Table(t) => Block::Table(t.fresh_identity()),
+            Block::Para(p) => p.renew_subtree(),
+            Block::Table(t) => t.renew_subtree(),
         }
     }
 }
@@ -1851,24 +1858,28 @@ impl Paragraph {
     /// A copy with ids of its own and no origin, as [`Block::fresh_identity`].
     pub fn fresh_identity(&self) -> Paragraph {
         let mut p = self.clone();
-        p.renew_identity();
-        for i in &mut p.inlines {
-            let story = match i {
+        p.renew_subtree();
+        p
+    }
+
+    fn renew_subtree(&mut self) {
+        self.renew_identity();
+        let renew = |tb: &mut TextBox| tb.blocks.iter_mut().for_each(Block::renew_subtree);
+        for i in &mut self.inlines {
+            match i {
                 Inline::Float(f, _) => {
                     f.id = next_para_id();
-                    f.text_box.as_mut()
+                    f.text_box.iter_mut().chain(f.parts.iter_mut().filter_map(|g| g.text_box.as_mut())).for_each(renew);
                 }
-                Inline::Picture(pic, _) => pic.text.as_mut().map(|t| {
-                    t.id = next_para_id();
-                    &mut t.text_box
-                }),
-                _ => None,
-            };
-            if let Some(tb) = story {
-                tb.blocks = tb.blocks.iter().map(Block::fresh_identity).collect();
+                Inline::Picture(pic, _) => {
+                    if let Some(t) = pic.text.as_mut() {
+                        t.id = next_para_id();
+                        renew(&mut t.text_box);
+                    }
+                }
+                _ => {}
             }
         }
-        p
     }
 
     /// A new id and no origin for it alone: what it holds keeps theirs.
@@ -1887,14 +1898,16 @@ impl Table {
     /// A copy with ids of its own and no origin, its rows' and cells' blocks' too, as [`Block::fresh_identity`].
     pub fn fresh_identity(&self) -> Table {
         let mut t = self.clone();
-        t.renew_identity();
-        for r in &mut t.rows {
-            r.detach();
-            for c in &mut r.cells {
-                c.blocks = c.blocks.iter().map(Block::fresh_identity).collect();
-            }
-        }
+        t.renew_subtree();
         t
+    }
+
+    fn renew_subtree(&mut self) {
+        self.renew_identity();
+        for r in &mut self.rows {
+            r.detach();
+            r.cells.iter_mut().flat_map(|c| &mut c.blocks).for_each(Block::renew_subtree);
+        }
     }
 
     /// A new id and no origin for it alone: its rows keep theirs.
