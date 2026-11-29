@@ -644,3 +644,42 @@ fn a_locked_picture_control_in_an_inline_shapes_text_is_undeletable() {
     doc.derive_image_sets();
     assert!(doc.undeletable.contains(&image) && doc.controlled.contains_key(&image), "{:?}", doc.undeletable);
 }
+
+/// A locked picture control in a group's text box is found by the image sets: its picture can't be deleted.
+#[test]
+fn a_locked_picture_control_in_a_group_shapes_text_is_undeletable() {
+    use crate::docx::{Block, Inline, Lock, TextBox};
+    use crate::layout::tests::shapes::{PT, anchor, sp};
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/editor/FX-PLACEHOLDER.docx");
+    let mut doc = crate::docx::read(&std::fs::read(path).expect("fixture")).expect("reads");
+    doc.controls.values_mut().for_each(|c| c.props.lock = Lock::ControlLocked);
+    let group = format!(
+        r#"<wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{w}" cy="{w}"/><a:chOff x="0" y="0"/><a:chExt cx="{w}" cy="{w}"/></a:xfrm></wpg:grpSpPr>{}</wpg:wgp>"#,
+        sp(0, 0, 80, 80, "rect", "", "FFFFFF").replace("<wps:bodyPr/>", "<wps:txbx><w:txbxContent><w:p/></w:txbxContent></wps:txbx><wps:bodyPr/>"),
+        w = 100 * PT,
+    );
+    let grouped = crate::layout::tests::shapes::bytes(&format!("<w:p>{}</w:p>", anchor(72, 300, 100, 100, 1, false, 1, &group))).expect("a package");
+    let grouped = crate::docx::read(&grouped).expect("reads");
+    let (mut float, run) = grouped.sections[0]
+        .blocks
+        .iter()
+        .find_map(|b| {
+            if let Block::Para(p) = b {
+                p.inlines.iter().find_map(|i| if let Inline::Float(f, r) = i { Some((f.clone(), r.clone())) } else { None })
+            } else {
+                None
+            }
+        })
+        .expect("the group");
+    let blocks = &mut doc.sections[0].blocks;
+    let held = blocks.iter().position(|b| matches!(b, Block::Para(p) if p.inlines.iter().any(|i| matches!(i, Inline::Picture(..)))));
+    let held = held.expect("the placeholder's paragraph");
+    let Block::Para(p) = blocks[held].clone() else { unreachable!() };
+    let image = p.inlines.iter().find_map(|i| if let Inline::Picture(pic, _) = i { pic.image } else { None }).expect("its picture");
+    let part = float.parts.iter_mut().find(|g| g.text_box.is_some()).expect("the group's text box");
+    part.text_box = Some(TextBox { blocks: vec![Block::Para(p.clone())], insets: [0.0; 4], outline: 0.0, auto_fit: false, v_anchor: 0, flow: 0 });
+    let host = crate::docx::Paragraph { inlines: vec![Inline::Float(float, run)], controls: Vec::new(), id: crate::docx::next_para_id(), ..p };
+    blocks[held] = Block::Para(host);
+    doc.derive_image_sets();
+    assert!(doc.undeletable.contains(&image) && doc.controlled.contains_key(&image), "{:?}", doc.undeletable);
+}
