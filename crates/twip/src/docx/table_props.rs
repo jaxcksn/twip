@@ -995,15 +995,15 @@ fn written_over<K: Kind>(p: &K::Props, colours: &ThemeColours, cx: &Cx, origin: 
             continue;
         }
         changed = true;
-        if now.is_empty() {
-            props.remove(key);
-            continue;
-        }
         if !whole && !sides.is_empty() {
             match sides_over::<K>(props.get(key), key, p, &sides, &mut out) {
                 Some(x) => props.set(key, x),
                 None => props.remove(key),
             }
+            continue;
+        }
+        if now.is_empty() {
+            props.remove(key);
             continue;
         }
         props.set(key, now);
@@ -1791,6 +1791,18 @@ mod tests {
         );
         let again = cx.parse(&xml, |_, el| CellDirect::parse(el)).expect("parses");
         assert_eq!((again.borders, again.margins), (e.props.borders, e.props.margins));
+    }
+
+    #[test]
+    fn the_last_side_removed_in_part_keeps_what_else_its_child_holds() {
+        let cx = cx();
+        let colours = ThemeColours::default();
+        let x = r#"<w:tcPr><w:tcBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="auto"/><x:mine/></w:tcBorders></w:tcPr>"#;
+        let held = CellDirect::from_xml(Some(x), &cx);
+        let mut e = CellEdit::new((**held.get()).clone());
+        e.border(TableSide::Top, None);
+        let edited = held.edit(e);
+        assert_eq!(edited.xml(&colours, &cx).as_deref(), Some(r#"<w:tcPr><w:tcBorders><x:mine/></w:tcBorders></w:tcPr>"#));
     }
 
     #[test]
