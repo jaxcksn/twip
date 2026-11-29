@@ -483,6 +483,32 @@ fn a_style_written_under_its_parts_own_prefix_comes_with_a_paste() {
 }
 
 #[test]
+fn a_pasted_style_keeps_the_bindings_its_compatibility_attributes_name() {
+    use std::io::Read;
+    const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    const EXT: &str = "http://example.com/2026/ext";
+    let style = r#"<w:style w:type="paragraph" w:customStyle="1" w:styleId="Callout"><w:name w:val="Callout"/><mc:AlternateContent><mc:Choice Requires="ext"><w:pPr><w:jc w:val="right"/></w:pPr></mc:Choice><mc:Fallback><w:pPr><w:jc w:val="center"/></w:pPr></mc:Fallback></mc:AlternateContent></w:style>"#;
+    let body = format!(r#"<w:p>{}</w:p><w:p><w:pPr><w:pStyle w:val="Callout"/></w:pPr>{}</w:p><w:p>{}</w:p>"#, t("plain"), t("Styled"), t("after"));
+    let root = |ns: String| move |name: &str, x: String| if name == "word/styles.xml" { x.replacen("<w:styles ", &format!("<w:styles {ns} "), 1) } else { x };
+    let src = edited(&with_style(style, &body), root(format!("xmlns:mc=\"{MC}\" xmlns:ext=\"{EXT}\"")));
+    let mut a = Editor::open(&src, fonts()).unwrap();
+    select(&mut a, (0, 0), (2, 0));
+    let frag = a.copy().expect("copies");
+    // Here the styles part binds the compatibility prefix, not the extension's
+    let here = edited(&blank_body(&format!("<w:p>{}</w:p>", t("Target"))), root(format!("xmlns:mc=\"{MC}\"")));
+    let mut b = Editor::open(&here, fonts()).unwrap();
+    caret(&mut b, (0, 0));
+    b.paste_fragment(&frag, fonts());
+    assert!(b.document().definitions.as_ref().is_some_and(|r| r.has_style("Callout")), "the style came with it");
+    let bytes = crate::docx::write::save(b.document(), b.docx()).expect("saves");
+    let mut xml = String::new();
+    zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap().by_name("word/styles.xml").unwrap().read_to_string(&mut xml).unwrap();
+    let doc = roxmltree::Document::parse(&xml).expect("well formed");
+    let choice = doc.descendants().find(|n| n.has_tag_name((MC, "Choice"))).expect("the style's choice");
+    assert_eq!(choice.lookup_namespace_uri(Some("ext")), Some(EXT), "{xml}");
+}
+
+#[test]
 fn a_pasted_default_style_is_not_the_default_here() {
     let style = r#"<w:style w:type="paragraph" w:default="1" w:customStyle="1" w:styleId="Callout"><w:name w:val="Callout"/><w:pPr><w:jc w:val="center"/></w:pPr></w:style>"#;
     let b = paste_callout(style, "");

@@ -760,10 +760,15 @@ impl Copied<'_> {
             free_num += 1;
         }
         let scx = next.cx();
+        let rebind = Rebind::between(&theirs.styles.cx(), &scx);
         for id in self.styles {
             let Some(e) = theirs.cascade.styles.styles.get(id.as_str()) else { continue };
             let held = theirs.styles.styles.get(id.as_str()).cloned().unwrap_or_else(|| StyleDef::typed(e.style.clone()));
             let held = held.moved_to(&scx).unwrap_or(held);
+            let held = match held.origin_xml().and_then(|x| rebind.element(x)) {
+                Some(x) => crate::docx::as_read::with_origin_xml(&held, x.into()),
+                None => held,
+            };
             let mut s = (**held.get()).clone();
             let mut set = Vec::new();
             let list = ParaSet { prop: ParaProp::List, whole: false };
