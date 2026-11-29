@@ -944,6 +944,18 @@ fn formatting_a_number_of_a_shared_definition_stays_with_its_list() {
 }
 
 #[test]
+fn formatting_a_shared_number_as_it_is_makes_no_override() {
+    let lvls = levels("decimal", |i| format!("%{}.", i + 1)).replacen("</w:lvl>", "<w:rPr><w:b/><w:bCs/></w:rPr></w:lvl>", 1);
+    let nums = numbering(&(abstract_of(2, &lvls) + &num(5, 2) + &num(6, 2)));
+    let mut e = editor(&pkg(&(np("A", 5, 0) + &np("B", 6, 0)), Some(&nums), ""));
+    let (para, depth) = (super::para_id(&e, 0), e.history().undo_depth());
+    let o = e.format_list_label(para, vec![Command::SetBold(true)], fonts());
+    assert!(matches!(o, crate::editing::commands::Outcome::Unchanged(_)), "{o:?}");
+    assert_eq!(e.history().undo_depth(), depth);
+    assert!(!part(&saved(&e), "word/numbering.xml").contains("lvlOverride"));
+}
+
+#[test]
 fn formatting_a_number_keeps_its_levels_formatting_in_other_namespaces() {
     const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
     let own = r#"<w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol" w:hint="default"/><w14:ligatures w14:val="standard"/></w:rPr></w:lvl>"#;
