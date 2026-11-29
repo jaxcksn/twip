@@ -149,6 +149,14 @@ fn page(s: &Section, blank: &Section, blocks: Vec<Block>) -> Result<Section, Gen
     if s.line_grid.is_some_and(|g| super::line_grid_of(super::line_pitch(g)) != g) {
         return fail("a line grid");
     }
+    // Art borders name their pictures by relationship, and the new package has none of them.
+    let r = crate::docx::xml::R;
+    let by_relationship = s.page_borders_direct.get().as_deref().and_then(|p| p.foreign.as_deref()).is_some_and(|f| {
+        f.attributes.iter().any(|a| &*a.name.ns == r) || f.children.iter().chain(&f.kept).any(|c| c.bindings.iter().any(|(_, u)| &**u == r))
+    });
+    if by_relationship {
+        return fail("page borders drawn with pictures");
+    }
     let borders = super::super::page_borders::PageBordersDirect::typed(s.page_borders_direct.get().clone());
     Ok(Section {
         blocks,
