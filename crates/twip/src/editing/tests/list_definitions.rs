@@ -951,7 +951,9 @@ fn a_list_name_and_number_text_keep_only_what_xml_holds() {
     ls[0].text = "%1\u{1})\u{FFFF}".into();
     let change = ListDefinitionChange { levels: ls, apply_to: ListApplyTo::WholeList, name: Some("Steps\u{B}".into()) };
     assert!(matches!(e.execute(Command::SetListDefinition(change), fonts()), crate::editing::commands::Outcome::Changed(_)));
-    let named = |e: &Editor| e.document().definitions.as_ref().and_then(|r| r.cascade().lists.defs.values().find_map(|d| d.name.as_deref().map(str::to_string)));
+    let named = |e: &Editor| {
+        e.document().definitions.as_ref().and_then(|r| r.cascade().lists.defs.values().find_map(|d| d.name.as_deref().map(str::to_string)))
+    };
     let mut again = editor(&saved(&e));
     for e in [&mut e, &mut again] {
         assert_eq!(named(e).as_deref(), Some("Steps"));

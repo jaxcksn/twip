@@ -489,7 +489,9 @@ fn a_pasted_style_keeps_the_bindings_its_compatibility_attributes_name() {
     const EXT: &str = "http://example.com/2026/ext";
     let style = r#"<w:style w:type="paragraph" w:customStyle="1" w:styleId="Callout"><w:name w:val="Callout"/><mc:AlternateContent><mc:Choice Requires="ext"><w:pPr><w:jc w:val="right"/></w:pPr></mc:Choice><mc:Fallback><w:pPr><w:jc w:val="center"/></w:pPr></mc:Fallback></mc:AlternateContent></w:style>"#;
     let body = format!(r#"<w:p>{}</w:p><w:p><w:pPr><w:pStyle w:val="Callout"/></w:pPr>{}</w:p><w:p>{}</w:p>"#, t("plain"), t("Styled"), t("after"));
-    let root = |ns: String| move |name: &str, x: String| if name == "word/styles.xml" { x.replacen("<w:styles ", &format!("<w:styles {ns} "), 1) } else { x };
+    let root = |ns: String| {
+        move |name: &str, x: String| if name == "word/styles.xml" { x.replacen("<w:styles ", &format!("<w:styles {ns} "), 1) } else { x }
+    };
     let src = edited(&with_style(style, &body), root(format!("xmlns:mc=\"{MC}\" xmlns:ext=\"{EXT}\"")));
     let mut a = Editor::open(&src, fonts()).unwrap();
     select(&mut a, (0, 0), (2, 0));
