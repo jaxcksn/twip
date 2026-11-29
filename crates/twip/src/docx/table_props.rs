@@ -756,18 +756,34 @@ fn shading_attrs(s: &mut dyn Sink, sh: &Shading) {
     }
 }
 
+/// A border side's width as written: whole eighths of a point.
+fn side_eighths(width: f64) -> i64 {
+    (width * 8.0).round() as i64
+}
+
+/// A border side's spacing as written: whole points.
+fn side_points(space: f64) -> i64 {
+    space.round() as i64
+}
+
+/// A table or cell border side as it reads back once written: its width in whole eighths of a point, its spacing in
+/// whole points.
+pub fn written_side(b: TextBorder) -> TextBorder {
+    TextBorder { width: side_eighths(b.width) as f64 / 8.0, space: side_points(b.space) as f64, ..b }
+}
+
 /// A table or cell border side's attributes, as the table commands write them: whole eighths of a point and points, a
 /// side of no line written as its line alone.
 fn side_attrs(s: &mut dyn Sink, b: &TextBorder) {
     s.attr(W, "val", &super::line_style::border_val(b.style));
     let lined = !matches!(b.style, BorderStyle::None | BorderStyle::Nil);
     if lined || b.width != 0.0 {
-        s.attr(W, "sz", &((b.width * 8.0).round() as i64));
+        s.attr(W, "sz", &side_eighths(b.width));
     } else {
         s.implied("sz", "0");
     }
     if lined || b.space != 0.0 {
-        s.attr(W, "space", &(b.space.round() as i64));
+        s.attr(W, "space", &side_points(b.space));
     } else {
         s.implied("space", "0");
     }

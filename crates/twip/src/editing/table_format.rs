@@ -100,18 +100,19 @@ fn authored_colour(rgb: Option<u32>, theme: Option<crate::docx::model::ThemeColo
     }
 }
 
-/// A model border as the authored one the table commands write: a side of no line as nil.
+/// A model border as the authored one the table commands write: a side of no line as nil, a line's width and spacing
+/// as written.
 pub(super) fn authored_border(b: &Border) -> crate::format::TextBorder {
     if !b.visible() {
         return crate::format::TextBorder { style: crate::docx::props::BorderStyle::Nil, width: 0.0, space: 0.0, shadow: false, color: None };
     }
-    crate::format::TextBorder {
+    crate::docx::table_props::written_side(crate::format::TextBorder {
         style: b.style,
         width: b.width,
         space: b.space,
         shadow: b.shadow,
         color: Some(authored_colour(b.color, b.color_theme)),
-    }
+    })
 }
 
 /// Model shading as the authored shading the table commands write.
