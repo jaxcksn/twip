@@ -2488,7 +2488,7 @@ impl Reader {
                 match e.tag_name().name() {
                     "r" => self.read_run(e, base, pkg, out),
                     "br" | "cr" => {
-                        let run = self.direct_run(e, base, None);
+                        let run = self.direct_run(e, base, None, false);
                         let kind = if e.tag_name().name() == "br" { break_kind(attr(e, "type"), attr(e, "clear")) } else { BreakKind::Line };
                         out.push(Inline::Break(kind, run));
                     }
@@ -2626,10 +2626,12 @@ impl Reader {
             Some(d) => d.merge(&char_props::parse(c).0),
             None => *direct = Some(char_props::parse(c).0),
         };
-        for c in r.children().filter(|c| c.is_element()).take_while(|c| is_w(*c, "rPr")) {
+        let mut merged = false;
+        for (k, c) in r.children().filter(|c| c.is_element()).take_while(|c| is_w(*c, "rPr")).enumerate() {
             more(&mut direct, c);
+            merged = k > 0;
         }
-        let mut run = self.direct_run(r, base, direct.clone());
+        let mut run = self.direct_run(r, base, direct.clone(), merged);
         let mut content = false;
         // The child being read and the units before it: what it added becomes a seg when the next one starts.
         let mut prev: Option<(std::ops::Range<usize>, (usize, usize))> = None;
@@ -2644,7 +2646,7 @@ impl Reader {
             if is_w(c, "rPr") {
                 if content {
                     more(&mut direct, c);
-                    run = self.direct_run(r, base, direct.clone());
+                    run = self.direct_run(r, base, direct.clone(), true);
                 }
                 continue;
             }
@@ -3515,11 +3517,11 @@ impl Reader {
     }
 
     /// A run's formatting from its direct properties `direct` over `base` (its first `w:rPr` kept for saving and
-    /// revisions).
-    fn direct_run(&mut self, r: Node, base: &Base, direct: Option<CharProps>) -> Run {
+    /// revisions; for saving, only when `direct` is not `merged` from several).
+    fn direct_run(&mut self, r: Node, base: &Base, direct: Option<CharProps>, merged: bool) -> Run {
         let toc = self.fields.iter().any(|f| f.toc && f.in_result);
         let rpr = child(r, "rPr");
-        let direct = self.direct_of(rpr, direct);
+        let direct = if merged { RunDirect::typed(direct.map(Rc::new)) } else { self.direct_of(rpr, direct) };
         let run = self.typed_run(base, direct, toc);
         self.tracked(run, base, rpr)
     }
