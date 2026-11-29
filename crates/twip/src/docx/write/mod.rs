@@ -2316,7 +2316,7 @@ impl<'a, 'i> Saver<'a, 'i> {
             if inline || self.splices.iter().any(|(x, _)| x.start < r.end && r.start < x.end) {
                 continue;
             }
-            out.push((r, control_open(&self.w, *id, c)));
+            out.push((r, control_open(&self.cx, *id, c)));
         }
         out
     }
@@ -2641,7 +2641,7 @@ impl<'a, 'i> Saver<'a, 'i> {
                 // shortcut: a new table's new block controls wrap it alone, not the paragraphs around it with it.
                 let new: Vec<(ControlId, &Control)> =
                     t.controls.iter().filter_map(|c| self.controls.get(c).filter(|k| k.open().is_empty()).map(|k| (*c, k))).collect();
-                let opens: String = new.iter().map(|(id, c)| control_open(&self.w, *id, c)).collect();
+                let opens: String = new.iter().map(|(id, c)| control_open(&self.cx, *id, c)).collect();
                 let closes: String = new.iter().rev().map(|(_, c)| control_close(&self.w, c)).collect();
                 text.push_str(&opens);
                 text.push_str(&self.table_xml(None, t)?);
@@ -2820,7 +2820,7 @@ impl<'a, 'i> Saver<'a, 'i> {
             }
             for id in &want[keep..] {
                 if let Some(c) = s.controls.get(id) {
-                    out.push_str(&control_open(&s.w, *id, c));
+                    out.push_str(&control_open(&s.cx, *id, c));
                     open.push(*id);
                 }
             }
@@ -3074,7 +3074,7 @@ impl<'a, 'i> Saver<'a, 'i> {
             }
             for c in &want[keep..] {
                 if let Some(k) = self.controls.get(c) {
-                    out.push_str(&control_open(&self.w, *c, k));
+                    out.push_str(&control_open(&self.cx, *c, k));
                 }
                 open.push(*c);
             }
@@ -4376,7 +4376,7 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
                 let code = matches!(i, Inline::Text(..)) && fields.last() == Some(&true);
                 let pr = match i {
                     Inline::Sym { control: Some(c), .. } => {
-                        s.controls.get(c).filter(|k| !k.as_read()).map(|k| sdt_pr(&control_open(&s.w, *c, k), &s.w).to_string())
+                        s.controls.get(c).filter(|k| !k.as_read()).map(|k| sdt_pr(&control_open(&s.cx, *c, k), &s.w).to_string())
                     }
                     _ => None,
                 };
@@ -4502,7 +4502,7 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
             .filter_map(|id| {
                 let k = s.controls.get(id).filter(|k| !k.as_read())?;
                 let r = sdts.get(&sdt_of(id)?)?.1.clone()?;
-                Some((r, sdt_pr(&control_open(&s.w, *id, k), &s.w).to_string()))
+                Some((r, sdt_pr(&control_open(&s.cx, *id, k), &s.w).to_string()))
             })
             .filter(|(_, x)| !x.is_empty())
             .collect();
@@ -4594,7 +4594,7 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
         for (m, head) in heads.iter_mut().enumerate() {
             let (prev, now, next) = (new_ctl(m.checked_sub(1)), new_ctl(Some(m)), new_ctl(Some(m + 1)));
             let opens: String =
-                now.iter().filter(|c| !prev.contains(c)).filter_map(|c| s.controls.get(c).map(|k| control_open(&s.w, *c, k))).collect();
+                now.iter().filter(|c| !prev.contains(c)).filter_map(|c| s.controls.get(c).map(|k| control_open(&s.cx, *c, k))).collect();
             let closes: String =
                 now.iter().rev().filter(|c| !next.contains(c)).filter_map(|c| s.controls.get(c).map(|k| control_close(&s.w, k))).collect();
             head.0.insert_str(0, &opens);
@@ -5175,7 +5175,7 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
                     self.flush();
                     let level = self.stack.iter().rposition(|o| o.run).unwrap_or(self.stack.len());
                     self.open_to(level);
-                    let x = if start { control_open(&w, id, c) } else { control_close(&w, c) };
+                    let x = if start { control_open(&self.s.cx, id, c) } else { control_close(&w, c) };
                     self.out.push_str(&x);
                 }
                 Marker::Range(r) => {
@@ -5992,7 +5992,7 @@ impl Saver<'_, '_> {
             ctl.props.kind_xml = Some(KindXml { xml, kind: ctl.props.kind.clone() });
             return Some(format!(
                 "{PARA_LEVEL}{}<{w}r>{rpr}<{w}t>{}</{w}t></{w}r></{w}sdtContent></{w}sdt>",
-                control_open(w, *c, &ctl),
+                control_open(&self.cx, *c, &ctl),
                 props::esc_text(ch.encode_utf8(&mut [0; 4]))
             ));
         }
@@ -7213,7 +7213,8 @@ fn strip_attr(tag: &str, name: &str) -> String {
 
 /// A control's start markup and its content's start tag: as read while its properties are, else written
 /// from them (`w:sdtPr` children in schema order, the settings the editor doesn't change as read).
-pub(crate) fn control_open(w: &str, id: ControlId, c: &Control) -> String {
+pub(crate) fn control_open(cx: &Cx, id: ControlId, c: &Control) -> String {
+    let w = cx.w.as_str();
     if c.as_read() {
         return c.open().to_string();
     }
@@ -7306,7 +7307,7 @@ pub(crate) fn control_open(w: &str, id: ControlId, c: &Control) -> String {
         (x, ControlKind::Other) => {
             p.kept.as_ref().and_then(|k| kept_part_xml(k, w)).or_else(|| x.as_ref().map(|x| x.xml.clone())).unwrap_or_default()
         }
-        (_, ControlKind::Date { .. }) => controls::date_xml(w, p),
+        (_, ControlKind::Date { .. }) => controls::date_xml(cx, p),
         (Some(x), _) if x.kind == p.kind => x.xml.clone(),
         (_, ControlKind::Checkbox { value, .. }) => controls::checkbox_edited(p, value.unwrap_or(false)).unwrap_or_default(),
         (_, ControlKind::PlainText { multi_line: true }) => format!("<{w}text {w}multiLine=\"1\"/>"),
