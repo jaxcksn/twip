@@ -5252,7 +5252,7 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
             let level = self.stack.iter().rposition(|o| o.run).unwrap_or(self.stack.len());
             self.open_to(level);
             self.out.push_str(&x);
-        } else if self.cur[j].ch != '\u{FFFC}' {
+        } else if self.cur[j].key & ATOM == 0 || self.cur[j].ch != '\u{FFFC}' {
             let to = self.target(ctx, &self.cur[j]);
             let (ch, code) = (self.cur[j].ch, self.cur[j].code);
             self.add_char(to, ch, code);

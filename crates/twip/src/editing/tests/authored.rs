@@ -869,6 +869,16 @@ fn generating_names_what_it_cannot_write() {
     assert_eq!(unsupported(&doc), GenerateError::Unsupported("character formatting that is not its own"));
 }
 
+/// A literal object replacement character is text, written as such.
+#[test]
+fn an_object_replacement_character_in_text_is_generated() {
+    let res = built().definitions.expect("styles");
+    let p = typed(&res, None, vec![(Piece::Text("a\u{FFFC}b"), CharProps::default())]);
+    let doc = Document { sections: vec![section(vec![Block::Para(p)])], ..built() };
+    let back = crate::docx::read(&crate::docx::write::generate(&doc).expect("generates")).expect("reads back");
+    assert_eq!(runs(&back, 0).into_iter().map(|(t, _)| t).collect::<String>(), "a\u{FFFC}b");
+}
+
 #[test]
 fn a_document_with_no_styles_generates_the_application_defaults() {
     let fonts = fonts();
