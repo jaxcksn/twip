@@ -134,10 +134,19 @@ def strip(types):
     return missing
 
 
+def rel(name):
+    """A compiler's file name in the scratch copy as a workspace path: relative, with forward slashes on every OS."""
+    path, copy = os.path.normpath(name), os.path.normpath(COPY)
+    if path.startswith(copy + os.sep):
+        path = path[len(copy) + 1 :]
+    return path.replace(os.sep, "/")
+
+
 def local(span):
     """The span in the workspace's own sources: the span itself, or the macro call site it was expanded from."""
     while span is not None:
-        if not span["file_name"].startswith("/") or span["file_name"].startswith(str(COPY)):
+        name = span["file_name"]
+        if not os.path.isabs(name) or os.path.normpath(name).startswith(os.path.normpath(COPY) + os.sep):
             return span
         span = (span.get("expansion") or {}).get("span")
     return None
@@ -148,7 +157,7 @@ def from_derive(span):
     exp = span.get("expansion")
     while exp is not None:
         if exp.get("macro_decl_name") in ("#[derive(PartialEq)]", "#[derive(Eq)]"):
-            path = os.path.normpath(exp["span"]["file_name"])
+            path = rel(exp["span"]["file_name"])
             lines = source_lines(path)
             for line in lines[exp["span"]["line_start"] - 1:]:
                 m = ITEM.match(line)
@@ -211,7 +220,7 @@ def check():
                 if item:
                     derived.add(item)
                 continue
-            path = os.path.normpath(span["file_name"].removeprefix(str(COPY) + "/"))
+            path = rel(span["file_name"])
             lines = source_lines(path)
             at = span["line_start"]
             ty = item[1] if item else compared(m["message"])
