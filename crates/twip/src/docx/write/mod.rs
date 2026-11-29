@@ -1512,11 +1512,11 @@ fn new_stories(doc: &Document, session: &Session, parts: &mut Vec<(String, Vec<u
             None => None,
         }
     }
-    let relinked: Vec<HeaderFooterId> = doc
+    let relinked: Vec<(HeaderFooterId, bool)> = doc
         .sections
         .iter()
-        .flat_map(|s| (0..6).filter_map(move |k| wants(src, s, k >= 3, k % 3)))
-        .filter(|id| src.stories.contains_key(id))
+        .flat_map(|s| (0..6).filter_map(move |k| wants(src, s, k >= 3, k % 3).map(|id| (id, k >= 3))))
+        .filter(|(id, _)| src.stories.contains_key(id))
         .collect();
     if made.is_empty() && relinked.is_empty() {
         return Ok(());
@@ -1569,12 +1569,15 @@ fn new_stories(doc: &Document, session: &Session, parts: &mut Vec<(String, Vec<u
     }
     if !relinked.is_empty() {
         let dom = roxmltree::Document::parse(&rels).map_err(|e| e.to_string())?;
-        for story in relinked {
+        for (story, footer) in relinked {
             let Some(name) = names.get(&story) else { continue };
-            let id = dom.root_element().children().find(|r| r.attribute("Target").is_some_and(|t| crate::docx::package::resolve(&main, t) == *name));
-            if let Some(id) = id.and_then(|r| r.attribute("Id")) {
-                ids.insert(story, id.to_string());
-            }
+            let kind = if footer { "footer" } else { "header" };
+            let id = dom.root_element().children().find(|r| {
+                r.attribute("Type").and_then(|t| t.rsplit_once('/')).is_some_and(|(_, k)| k == kind)
+                    && r.attribute("Target").is_some_and(|t| crate::docx::package::resolve(&main, t) == *name)
+            });
+            let id = id.and_then(|r| r.attribute("Id")).ok_or_else(|| format!("{name} has no {kind} relationship from {main}"))?;
+            ids.insert(story, id.to_string());
         }
     }
     // The sections' `w:sectPr`s in document order are the sections.
