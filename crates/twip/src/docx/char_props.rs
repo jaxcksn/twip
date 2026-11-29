@@ -905,7 +905,7 @@ pub fn written_over(
             continue;
         }
         let written = match props.get(key) {
-            Some(old) if whole.is_empty() && !parts.is_empty() => in_part(old, &now, &parts, &cx.w),
+            Some(old) if whole.is_empty() && !parts.is_empty() => in_part(old, &now, &parts, cx),
             _ => None,
         };
         props.set(key, written.unwrap_or_else(|| in_order(&now, &whole)));
@@ -1007,11 +1007,18 @@ fn in_order(now: &str, whole: &[Prop]) -> String {
 /// Child `old` as written with the properties `parts` set on it in part, in order, as editing the XML set them: a
 /// font named in place of what it had (its theme font gone), a theme font, an underline's colour or a language as
 /// attributes set on it, the others kept as written. Values come from `now`, the child as its properties write it.
-/// `None` unless both are elements with no content.
-fn in_part(old: &str, now: &str, parts: &[Prop], w: &str) -> Option<String> {
+/// `None` unless both are elements with no content; `old` is written in the part `cx` describes.
+fn in_part(old: &str, now: &str, parts: &[Prop], cx: &Cx) -> Option<String> {
     let (_, new) = attr_list(now)?;
     attr_list(old)?;
+    let w = &cx.w;
     let value = |local: &str| new.iter().find(|(q, _)| q.rsplit(':').next() == Some(local)).map(|(_, v)| v.as_str());
+    // The name WordprocessingML's attribute `local` has in `tag`, else the writer's
+    let w_name = |tag: &str, local: &str| {
+        cx.parse(tag, |text, el| el.attributes().find(|a| a.namespace() == Some(W) && a.name() == local).map(|a| text[a.range_qname()].to_string()))
+            .flatten()
+            .unwrap_or_else(|| format!("{w}{local}"))
+    };
     let mut tag = old.to_string();
     // A family named in part: the slot's attributes set on the element, rewritten. A theme font's slot can name its
     // family too, as the fallback written beside it: that slot is the theme font's.
@@ -1035,21 +1042,21 @@ fn in_part(old: &str, now: &str, parts: &[Prop], w: &str) -> Option<String> {
         match *p {
             Prop::Font(c) if !is_named(c) => {
                 let (n, t) = font_attrs(c);
-                tag = strip(&tag, &format!("{w}{n}"));
-                tag = strip(&tag, &format!("{w}{t}"));
+                tag = strip(&tag, &w_name(&tag, n));
+                tag = strip(&tag, &w_name(&tag, t));
                 for a in [n, t] {
                     if let Some(v) = value(a) {
-                        tag = with_attr_written(&tag, &format!("{w}{a}"), v);
+                        tag = with_attr_written(&tag, &w_name(&tag, a), v);
                     }
                 }
             }
             Prop::UnderlineColor => {
                 for a in ["themeColor", "themeTint", "themeShade"] {
-                    tag = strip(&tag, &format!("{w}{a}"));
+                    tag = strip(&tag, &w_name(&tag, a));
                 }
                 for a in ["color", "themeColor", "themeTint", "themeShade"] {
                     if let Some(v) = value(a) {
-                        tag = with_attr_written(&tag, &format!("{w}{a}"), v);
+                        tag = with_attr_written(&tag, &w_name(&tag, a), v);
                     }
                 }
             }
@@ -1060,14 +1067,14 @@ fn in_part(old: &str, now: &str, parts: &[Prop], w: &str) -> Option<String> {
                     _ => "val",
                 };
                 tag = match value(a) {
-                    Some(v) => with_attr_written(&tag, &format!("{w}{a}"), v),
-                    None => strip(&tag, &format!("{w}{a}")),
+                    Some(v) => with_attr_written(&tag, &w_name(&tag, a), v),
+                    None => strip(&tag, &w_name(&tag, a)),
                 };
             }
             Prop::Hint => {
                 tag = match value("hint") {
-                    Some(v) => with_attr_written(&tag, &format!("{w}hint"), v),
-                    None => strip(&tag, &format!("{w}hint")),
+                    Some(v) => with_attr_written(&tag, &w_name(&tag, "hint"), v),
+                    None => strip(&tag, &w_name(&tag, "hint")),
                 };
             }
             _ => {}
@@ -1571,6 +1578,19 @@ pub(crate) mod tests {
         assert_eq!(xml, r#"<ns0:rPr xmlns:ns1="urn:tx"><ns0:b ns1:weight="9"/></ns0:rPr>"#);
         let names = |p: &CharProps| p.foreign.as_ref().map(|f| f.attributes.iter().map(|a| (a.on.clone(), a.name.clone())).collect::<Vec<_>>());
         assert_eq!(to.parse(&xml, |_, el| names(&parse(el).0)).flatten(), names(&p));
+    }
+
+    #[test]
+    fn an_underline_colour_set_in_part_replaces_its_attributes_under_any_prefix() {
+        let cx = Cx::of_xml(&format!(r#"<w:document {NS} xmlns:q="{W}">"#));
+        let old = r#"<w:u w:val="single" q:color="4472C4" q:themeColor="accent1" q:themeShade="BF"/>"#;
+        let tag = in_part(old, r#"<w:u w:val="single" w:color="FF0000"/>"#, &[Prop::UnderlineColor], &cx).expect("an element");
+        let attrs = cx
+            .parse(&tag, |_, el| {
+                el.attributes().filter(|a| a.namespace() == Some(W)).map(|a| (a.name().to_string(), a.value().to_string())).collect::<Vec<_>>()
+            })
+            .unwrap_or_else(|| panic!("{tag} parses"));
+        assert_eq!(attrs, [("val".to_string(), "single".to_string()), ("color".to_string(), "FF0000".to_string())], "{tag}");
     }
 
     #[test]
