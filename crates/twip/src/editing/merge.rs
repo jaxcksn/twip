@@ -2917,10 +2917,7 @@ impl Editor {
             let ElementId::Control(c) = e else { return Err(bad("id")) };
             let mut control = self.doc.controls.get(&c).cloned().ok_or_else(no_element)?;
             let Some(crate::docx::KeptKind::Gallery { gallery: g, category: k }) = control.props.kept.clone() else { return Err(bad("id")) };
-            let kind = Some(crate::docx::KeptKind::Gallery {
-                gallery: gallery.map_or(g, any_if_empty),
-                category: category.map_or(k, any_if_empty),
-            });
+            let kind = Some(crate::docx::KeptKind::Gallery { gallery: gallery.map_or(g, any_if_empty), category: category.map_or(k, any_if_empty) });
             if control.props.kept == kind {
                 return Ok(Outcome::Unchanged("already so"));
             }

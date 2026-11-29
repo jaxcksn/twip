@@ -4645,7 +4645,10 @@ mod tests {
     fn an_inline_control_of_two_kinds_is_read_as_the_last() {
         use crate::docx::{Block, ControlKind, Inline};
         let w14 = r#"xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml""#;
-        let (checkbox, list) = (r#"<w14:checkbox><w14:checked w14:val="0"/></w14:checkbox>"#, r#"<w:dropDownList><w:listItem w:displayText="A" w:value="A"/></w:dropDownList>"#);
+        let (checkbox, list) = (
+            r#"<w14:checkbox><w14:checked w14:val="0"/></w14:checkbox>"#,
+            r#"<w:dropDownList><w:listItem w:displayText="A" w:value="A"/></w:dropDownList>"#,
+        );
         let read = |kinds: String| {
             let body = format!(r#"<w:p><w:sdt {w14}><w:sdtPr>{kinds}</w:sdtPr><w:sdtContent><w:r><w:t>A</w:t></w:r></w:sdtContent></w:sdt></w:p>"#);
             let doc = crate::docx::read(&crate::layout::tests::shapes::bytes(&body).expect("a package")).expect("reads");
@@ -4663,7 +4666,8 @@ mod tests {
     fn a_controls_flags_read_as_on_off_values() {
         let read = |val: &str| {
             let flags = format!(r#"<w:showingPlcHdr{val}/><w:temporary{val}/>"#);
-            let body = format!(r#"<w:p><w:sdt><w:sdtPr>{flags}<w:text/></w:sdtPr><w:sdtContent><w:r><w:t>A</w:t></w:r></w:sdtContent></w:sdt></w:p>"#);
+            let body =
+                format!(r#"<w:p><w:sdt><w:sdtPr>{flags}<w:text/></w:sdtPr><w:sdtContent><w:r><w:t>A</w:t></w:r></w:sdtContent></w:sdt></w:p>"#);
             let doc = crate::docx::read(&crate::layout::tests::shapes::bytes(&body).expect("a package")).expect("reads");
             let c = doc.controls.values().next().expect("the control");
             (c.props.showing_placeholder, c.props.temporary)
