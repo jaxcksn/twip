@@ -220,7 +220,7 @@ impl Cx {
         for (name, value, _) in crate::docx::binding::tag_attrs(tag.trim_end_matches('/')) {
             let Some(prefix) = name.strip_prefix("xmlns").filter(|p| p.is_empty() || p.starts_with(':')) else { continue };
             let is_w = if value.contains('&') { crate::docx::binding::unescape(value) == W_NS } else { value == W_NS };
-            if is_w && w.is_none() {
+            if is_w && w.as_ref().is_none_or(String::is_empty) {
                 w = Some(prefix.strip_prefix(':').map_or(String::new(), |p| format!("{p}:")));
             }
             let q = if value.contains('"') { '\'' } else { '"' };
