@@ -646,3 +646,16 @@ fn a_written_control_opens_and_closes_in_one_prefix() {
     tags.sort();
     assert_eq!(tags, [(None, Some("new".into())), (Some("C".into()), Some("t".into()))], "{xml}");
 }
+
+#[test]
+fn a_paragraphs_fields_and_controls_are_its_elements() {
+    let n = 500;
+    let body = format!(
+        "<w:p>{}{}</w:p>",
+        "<w:fldSimple w:instr=\" PAGEREF x \"><w:r><w:t xml:space=\"preserve\">5 </w:t></w:r></w:fldSimple>".repeat(n),
+        "<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent><w:r><w:t xml:space=\"preserve\">x </w:t></w:r></w:sdtContent></w:sdt>".repeat(n)
+    );
+    let e = Editor::open(&blank_body(&body), fonts()).expect("opens");
+    let para = para_id(&e, 0);
+    assert_eq!(crate::editing::elements::in_para(e.document(), e.index(), para).len(), 2 * n);
+}
