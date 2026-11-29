@@ -1,5 +1,6 @@
 # relation	file	function	type	line (see audit.py for the relations)
 none	crates/twip/src/docx/merge_tests.rs	controls_read_with_their_properties	Inline	assert!(p.iter().any(|p| p.inlines.contains(&Inline::ControlStart(name)) && p.inlines.contains(&Inline::ControlEnd(name))));
+none	crates/twip/src/docx/merge_tests.rs	controls_read_with_their_properties	Inline	assert!(p.iter().any(|p| p.inlines.contains(&Inline::ControlStart(name)) && p.inlines.contains(&Inline::ControlEnd(name)))); (2)
 derive	crates/twip-document/src/model.rs	-	Edge	#[derive(PartialEq)]
 derive	crates/twip-document/src/model.rs	-	SectionPage	#[derive(PartialEq)]
 A	crates/twip-document/src/model.rs	authored_eq	&Section	self == o
