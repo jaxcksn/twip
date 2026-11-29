@@ -303,7 +303,7 @@ fn binds_as_root(n: Node) -> bool {
 fn raw(n: Node) -> Rc<str> {
     let text = &n.document().input_text()[n.range()];
     let root = n.document().root_element();
-    if n.namespaces().len() <= root.namespaces().len() {
+    if binds_as_root(n) {
         return text.into();
     }
     let own = declared_prefixes(text);
