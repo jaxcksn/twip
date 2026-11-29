@@ -236,7 +236,12 @@ pub fn serialize(p: &PageBorderProps, colours: &ThemeColours, cx: &Cx) -> String
         out.free_attrs(attrs, on, &written);
         out.s.push_str("/>");
     }
+    // A later duplicate of an edge goes with the edge: kept while it is there, never standing in for one removed.
+    let present = edges(p).map(|b| b.is_some());
     for c in foreign.map_or(&[][..], |f| &f.children) {
+        if edge_of(&c.name.ns, &c.name.local).is_some_and(|k| !present[k]) {
+            continue;
+        }
         out.payload(c);
     }
     let _ = write!(out.s, "</{w}pgBorders>");
@@ -322,6 +327,16 @@ mod tests {
         assert_eq!(lost, Vec::<String>::new(), "{xml}");
         let at = |n: &str| xml.find(n).unwrap_or_else(|| panic!("{n} in {xml}"));
         assert!(at("<w:top") < at("<w:left") && at("<w:left") < at("<w:right"), "{xml}");
+    }
+
+    #[test]
+    fn a_removed_edge_takes_its_later_duplicate_with_it() {
+        let x = r#"<w:pgBorders><w:top w:val="single" w:sz="4"/><w:top w:val="double" w:sz="8"/><w:left w:val="single" w:sz="4"/></w:pgBorders>"#;
+        let (kept, _) = rewritten(x, |p| p.left = None);
+        assert_eq!(kept.matches("top ").count(), 2, "a duplicate of an edge still there stays: {kept}");
+        let (xml, _) = rewritten(x, |p| p.top = None);
+        assert!(!xml.contains("top"), "{xml}");
+        assert_eq!(read(&xml).top, None, "the edge stays removed");
     }
 
     #[test]
