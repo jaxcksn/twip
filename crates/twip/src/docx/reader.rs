@@ -2537,13 +2537,13 @@ impl Reader {
                     "sdt" => {
                         let Some(c) = child(e, "sdtContent") else { continue };
                         let pr = child(e, "sdtPr");
-                        if pr.is_some_and(|p| p.children().any(|x| is(x, W14, "checkbox"))) {
-                            self.read_checkbox(e, c, pr, base, out);
+                        let id = self.control(e);
+                        if self.controls.get(&id).is_some_and(|k| matches!(k.props.kind, ControlKind::Checkbox { .. })) {
+                            self.read_checkbox(e, id, c, pr, base, out);
                             continue;
                         }
                         let (mark, segs) = (units_mark(out), self.segs.len());
                         // An inline control's content between its markers.
-                        let id = self.control(e);
                         if self.controls.get(&id).is_some_and(|k| k.props.binding.is_some())
                             && let Some(rpr) = pr.and_then(|p| child(p, "rPr"))
                         {
@@ -2900,7 +2900,7 @@ impl Reader {
     /// A checkbox content control (`w14:checkbox`) as one symbol: the character it
     /// shows, in its run's font. The symbol's run is the control's formatting without that font: text typed next to
     /// the checkbox takes it.
-    fn read_checkbox(&mut self, sdt: Node, content: Node, pr: Option<Node>, base: &Base, out: &mut Vec<Inline>) {
+    fn read_checkbox(&mut self, sdt: Node, id: ControlId, content: Node, pr: Option<Node>, base: &Base, out: &mut Vec<Inline>) {
         let rpr = content.descendants().find(|x| is_w(*x, "r")).and_then(|r| child(r, "rPr"));
         let own = rpr.map(|n| char_props::parse(n).0);
         let props = run_xml::folded(&self.res, &base.typed, own.as_ref(), false);
@@ -2947,7 +2947,6 @@ impl Reader {
             };
             self.segs.push((sdt.range(), 1));
         }
-        let id = self.control(sdt);
         if let Some(c) = self.controls.get_mut(&id) {
             // The checkbox's face is its `Sym`; written as it was read, or as a new checkbox control.
             c.props.kind = pr
@@ -4634,5 +4633,25 @@ mod tests {
         let code = crate::docx::fields::parse(&crate::docx::fields::code_text(&p.inlines, span));
         assert_eq!(code.args, [target]);
         assert_eq!(code.switches.iter().find(|s| s.flag == 'l').and_then(|s| s.arg.as_deref()), Some("b\\\""));
+    }
+
+    /// An inline control naming two kinds is read as the last, as its properties have it: a checkbox only when that
+    /// is the checkbox.
+    #[test]
+    fn an_inline_control_of_two_kinds_is_read_as_the_last() {
+        use crate::docx::{Block, ControlKind, Inline};
+        let w14 = r#"xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml""#;
+        let (checkbox, list) = (r#"<w14:checkbox><w14:checked w14:val="0"/></w14:checkbox>"#, r#"<w:dropDownList><w:listItem w:displayText="A" w:value="A"/></w:dropDownList>"#);
+        let read = |kinds: String| {
+            let body = format!(r#"<w:p><w:sdt {w14}><w:sdtPr>{kinds}</w:sdtPr><w:sdtContent><w:r><w:t>A</w:t></w:r></w:sdtContent></w:sdt></w:p>"#);
+            let doc = crate::docx::read(&crate::layout::tests::shapes::bytes(&body).expect("a package")).expect("reads");
+            let Some(Block::Para(p)) = doc.sections[0].blocks.first() else { panic!("a paragraph") };
+            let kinds: Vec<_> = doc.controls.values().map(|c| std::mem::discriminant(&c.props.kind)).collect();
+            (kinds, p.inlines.iter().any(|i| matches!(i, Inline::Sym { control: Some(_), .. })))
+        };
+        let drop_down = std::mem::discriminant(&ControlKind::DropDown);
+        assert_eq!(read(format!("{checkbox}{list}")), (vec![drop_down], false), "a drop-down, its text kept");
+        let (kinds, sym) = read(format!("{list}{checkbox}"));
+        assert!(sym && kinds.len() == 1 && kinds[0] != drop_down, "a checkbox");
     }
 }
