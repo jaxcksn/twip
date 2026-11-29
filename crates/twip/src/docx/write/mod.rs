@@ -3445,7 +3445,7 @@ impl<'a, 'i> Saver<'a, 'i> {
                 srcs.iter().flat_map(|x| x.ranges.iter()).find_map(|r| self.xml[r.clone()].find(&*raw).map(|k| r.start + k..r.start + k + raw.len()))
             }
             Marker::Permission(p) => {
-                let raw = permission_xml(&self.w, p);
+                let raw = permission_xml(&self.cx, p);
                 srcs.iter().flat_map(|x| x.ranges.iter()).find_map(|r| self.xml[r.clone()].find(&raw).map(|k| r.start + k..r.start + k + raw.len()))
             }
             _ => {
@@ -3795,13 +3795,14 @@ fn permission_ptr(r: &RangeMark) -> *const () {
     r.permission.as_ref().map_or(std::ptr::null(), |p| Rc::as_ptr(p).cast())
 }
 
-/// An editing permission marker's element in the main namespace's prefix `w`: as read, with the marker's id; one
-/// made since from its settings.
-fn permission_xml(w: &str, r: &RangeMark) -> String {
+/// An editing permission marker's element in the part `cx` describes: as read, with the marker's id; one made since
+/// (or one whose id isn't found as read) from its settings.
+fn permission_xml(cx: &Cx, r: &RangeMark) -> String {
     let p = r.permission.as_deref();
-    if let Some(x) = p.and_then(|p| p.origin_xml()) {
-        return with_perm_id(x, r.id).unwrap_or_else(|| x.to_string());
+    if let Some(x) = p.and_then(|p| p.origin_xml()).and_then(|x| with_perm_id(cx, x, r.id)) {
+        return x.into_owned();
     }
+    let w = &cx.w;
     let el = range_element(r.kind);
     let mut a = format!(" {w}id=\"{}\"", r.id);
     match p.and_then(|p| p.editor.as_ref()) {
@@ -3819,17 +3820,20 @@ fn permission_xml(w: &str, r: &RangeMark) -> String {
     format!("<{w}{el}{a}/>")
 }
 
-/// A permission marker's XML with its id `to` (its own prefix's `id`, else one with none, in either quote); `None`
-/// when it has it already, or no id.
-fn with_perm_id(x: &str, to: i64) -> Option<String> {
-    let head = &x[..crate::docx::binding::tag_end(x)?];
-    let name_end = head.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(head.len());
-    let own = head.get(1..name_end)?.split_once(':').map_or(String::from("id"), |(p, _)| format!("{p}:id"));
-    let id = |name: &str| crate::docx::binding::tag_attrs(head).find(|(n, ..)| *n == name);
-    let (_, v, r) = id(&own).or_else(|| id("id"))?;
-    let end = r.end - 1;
-    let at = end - v.len();
-    (v.trim().parse::<i64>().ok() != Some(to)).then(|| format!("{}{to}{}", &x[..at], &x[end..]))
+/// A permission marker's XML read in the part `cx` describes, with its id `to` (its main namespace `id` in any
+/// prefix, else one in no namespace, as the reader reads it); `None` when it has no id there.
+fn with_perm_id<'a>(cx: &Cx, x: &'a str, to: i64) -> Option<std::borrow::Cow<'a, str>> {
+    cx.parse(x, |_, el| {
+        let base = el.range().start;
+        let ids = |ns| el.attributes().find(|a| a.namespace() == ns && a.name() == "id");
+        let a = ids(Some(W)).or_else(|| ids(None))?;
+        if a.value().trim().parse::<i64>().ok() == Some(to) {
+            return Some(std::borrow::Cow::Borrowed(x));
+        }
+        let r = a.range_value();
+        Some(std::borrow::Cow::Owned(format!("{}{to}{}", &x[..r.start - base], &x[r.end - base..])))
+    })
+    .flatten()
 }
 
 /// An inline's marker (a control's, a range's, a comment reference), onto the markers waiting for the next unit.
@@ -5217,7 +5221,7 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
                     self.flush();
                     let level = self.stack.iter().rposition(|o| o.run).unwrap_or(self.stack.len());
                     self.open_to(level);
-                    self.out.push_str(&permission_xml(&w, &p));
+                    self.out.push_str(&permission_xml(&self.s.cx, &p));
                 }
                 Marker::Comment(id, run) => {
                     self.add(To::Own(run), None, None);
@@ -7384,16 +7388,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_permission_markers_id_is_set_whatever_its_quotes() {
-        assert_eq!(
-            with_perm_id(r#"<w:permStart w:id='3' w:edGrp="everyone"/>"#, 5).as_deref(),
-            Some(r#"<w:permStart w:id='5' w:edGrp="everyone"/>"#)
-        );
-        assert_eq!(
-            with_perm_id(r#"<w:permEnd x:note="a>b" r:id="9" w:id = "3"/>"#, 5).as_deref(),
-            Some(r#"<w:permEnd x:note="a>b" r:id="9" w:id = "5"/>"#)
-        );
-        assert_eq!(with_perm_id(r#"<w:permEnd w:id='5'/>"#, 5), None);
+    fn a_permission_markers_id_is_set_whatever_its_quotes_and_prefix() {
+        let cx = Cx::of_xml(&format!(
+            r#"<w:document xmlns:w="{W}" xmlns:q="{W}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:x="urn:x">"#
+        ));
+        let set = |x: &str| with_perm_id(&cx, x, 5).map(|x| x.into_owned());
+        assert_eq!(set(r#"<w:permStart w:id='3' w:edGrp="everyone"/>"#).as_deref(), Some(r#"<w:permStart w:id='5' w:edGrp="everyone"/>"#));
+        assert_eq!(set(r#"<w:permEnd x:note="a>b" r:id="9" w:id = "3"/>"#).as_deref(), Some(r#"<w:permEnd x:note="a>b" r:id="9" w:id = "5"/>"#));
+        assert_eq!(set(r#"<q:permStart w:id="3"/>"#).as_deref(), Some(r#"<q:permStart w:id="5"/>"#));
+        assert_eq!(set(r#"<w:permEnd x:id="3" q:id="3"/>"#).as_deref(), Some(r#"<w:permEnd x:id="3" q:id="5"/>"#));
+        assert_eq!(set(r#"<w:permEnd id="3"/>"#).as_deref(), Some(r#"<w:permEnd id="5"/>"#));
+        assert_eq!(set(r#"<w:permEnd w:id='&#53;'/>"#).as_deref(), Some(r#"<w:permEnd w:id='&#53;'/>"#));
+        assert_eq!(set(r#"<w:permEnd x:id="3"/>"#), None);
+        assert_eq!(set(r#"<w:permEnd z:id="3"/>"#), None);
     }
 
     #[test]
