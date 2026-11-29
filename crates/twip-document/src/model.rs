@@ -2540,7 +2540,7 @@ impl Document {
                                     if let (Some(img), Some(c)) = (f.image, pick(&open, block, controls)) {
                                         out.push((img, c));
                                     }
-                                    if let Some(tb) = &f.text_box {
+                                    for tb in f.text_box.iter().chain(f.parts.iter().filter_map(|g| g.text_box.as_ref())) {
                                         walk(&tb.blocks, controls, out);
                                     }
                                 }
