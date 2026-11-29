@@ -84,8 +84,8 @@ fn a_picture_on_the_clipboard_pastes_in_line_over_the_selection_as_one_step() {
     select(&mut e, (0, 4), (0, 7));
     let out = e.paste_clip(image_clip(png(96, 48)), None, fonts());
     assert!(changed(&out), "{out:?}");
-    let only = e.document().images.iter().next().map(|(k, _)| k);
-    assert_eq!(pictures(&e), [(72.0, 36.0, only)], "its own size, 96 px a 72 pt inch");
+    let only = e.document().images.iter().next().map(|(k, _)| k).expect("the pasted image");
+    assert_eq!(pictures(&e), [(72.0, 36.0, Some(only))], "its own size, 96 px a 72 pt inch");
     assert_eq!(texts(&e)[0].chars().filter(|c| *c != crate::editing::text::OBJECT).collect::<String>(), "abc ", "the selection is replaced");
     assert_eq!(e.history().next_undo(), Some("Paste"));
     e.execute(Command::Undo(Default::default()), fonts());
