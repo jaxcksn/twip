@@ -17,6 +17,8 @@ jobs:
         with:
           fetch-depth: 0 # the base revision is checked out as a worktree
           filter: 'blob:none'
+          # The base revision's build code runs here: it gets no token from the git configuration.
+          persist-credentials: false
       - uses: moonrepo/setup-toolchain@v0
       - run: moon setup
       - uses: Swatinem/rust-cache@v2
