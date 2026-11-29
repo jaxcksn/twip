@@ -84,6 +84,20 @@ fn new_hyphenation_patterns_relay_the_shown_expansions() {
 }
 
 #[test]
+fn hyphenation_patterns_set_in_a_sub_template_survive_a_switch_and_the_close() {
+    let mut e = with_rules();
+    e.execute(violation(), fonts());
+    let patterns = crate::layout::hyphenate::Hyphenation::default();
+    e.set_hyphenation(Some(patterns.clone()));
+    e.execute(Command::EditSubTemplate(SubTemplateName { name: "Appeals notice".into(), category: None }), fonts());
+    assert_eq!(e.editing_sub_template(), Some(2));
+    assert_eq!(e.hyphenation(), Some(&patterns), "the other sub-template lays out with the new patterns");
+    e.execute(Command::CloseSubTemplate, fonts());
+    assert_eq!(e.editing_sub_template(), None);
+    assert_eq!(e.hyphenation(), Some(&patterns), "the document lays out with the new patterns");
+}
+
+#[test]
 fn the_sub_template_surface_follows_the_default_tab_stop() {
     let mut e = with_rules();
     e.execute(violation(), fonts());

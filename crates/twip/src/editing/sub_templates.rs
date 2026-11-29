@@ -529,6 +529,7 @@ impl Editor {
         if b.state == crate::docx::PartState::Removed || !b.editable {
             return Outcome::Unchanged("not editable");
         }
+        let hyphenation = self.layout.hyphenation().cloned();
         let held = self.surface.take().map(|s| self.park_out(s));
         let si = from
             .and_then(|f| self.references.by_field.get(&f))
@@ -558,7 +559,6 @@ impl Editor {
             Some(h) => h,
             None => (std::mem::take(&mut self.layout), std::mem::take(&mut self.pages), self.expansions.take(), self.selection),
         };
-        let hyphenation = template.hyphenation().cloned();
         self.layout = DocumentLayout::new(self.review.clone());
         self.layout.set_hyphenation(hyphenation);
         self.pages = Pages::default();
