@@ -857,6 +857,9 @@ fn serialize<K: Kind>(p: &K::Props, owned: &[(&str, &str)], colours: &ThemeColou
                 out.s.push_str(x);
             }
             foreign_children(&mut out, foreign, &ranks, Some(i));
+        } else if K::FIRST.contains(&key) {
+            modelled_child::<K>(&mut out, p, key);
+            foreign_children(&mut out, foreign, &ranks, Some(i));
         } else {
             foreign_children(&mut out, foreign, &ranks, Some(i));
             modelled_child::<K>(&mut out, p, key);
@@ -1816,6 +1819,21 @@ mod tests {
             CellDirect::serialize(&c, &owned, &colours, &cx),
             r#"<w:tcPr><w:gridSpan w:val="2"/><w:cellMerge w:id="4" w:vMerge="rest"/><w:tcPrChange w:id="5"><w:tcPr/></w:tcPrChange></w:tcPr>"#
         );
+    }
+
+    #[test]
+    fn a_child_read_from_the_first_of_its_name_is_written_before_its_duplicates() {
+        let cx = cx();
+        let colours = ThemeColours::default();
+        let x = r#"<w:trPr><w:divId w:val="1"/><w:divId w:val="2"/><w:hidden/><w:hidden w:val="0"/></w:trPr>"#;
+        let mut row = cx.parse(x, |_, el| RowDirect::parse(el)).expect("parses");
+        assert_eq!((row.division, row.hidden), (Some(1), Some(true)));
+        let read = |xml: &str| cx.parse(xml, |_, el| RowDirect::parse(el)).map(|r| (r.division, r.hidden));
+        let xml = RowDirect::serialize(&row, &[], &colours, &cx);
+        assert_eq!(read(&xml), Some((Some(1), Some(true))), "{xml}");
+        row.division = Some(7);
+        let xml = RowDirect::serialize(&row, &[], &colours, &cx);
+        assert_eq!(read(&xml), Some((Some(7), Some(true))), "{xml}");
     }
 
     #[test]
