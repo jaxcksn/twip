@@ -723,3 +723,12 @@ fn a_style_updated_to_the_selection_drops_what_it_held_beside_a_child_replaced()
     let x = update_normal(normal, r#"<w:p><w:pPr><w:ind w:left="1440"/></w:pPr><w:r><w:t>text</w:t></w:r></w:p>"#);
     assert!(x.contains(r#"w:left="1440""#) && !x.contains("leftChars"), "{x}");
 }
+
+#[test]
+fn a_style_updated_to_the_selection_takes_no_tracked_change() {
+    let normal = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#;
+    let change = |id: u32| format!(r#"<w:rPrChange w:id="{id}" w:author="A" w:date="2020-01-01T00:00:00Z"><w:rPr/></w:rPrChange>"#);
+    let body = format!(r#"<w:p><w:r><w:rPr><w:b/>{}{}</w:rPr><w:t>text</w:t></w:r></w:p>"#, change(1), change(2));
+    let x = update_normal(normal, &body);
+    assert!(x.contains("<w:b/>") && !x.contains("rPrChange"), "{x}");
+}

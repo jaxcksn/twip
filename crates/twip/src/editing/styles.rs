@@ -364,7 +364,22 @@ pub(super) fn selection_props(ppr: Option<&ParaProps>, rpr: Option<&CharProps>) 
         }
         q
     });
-    let rpr = rpr.map(|r| CharProps { style: None, ..r.clone() });
+    let rpr = rpr.map(|r| {
+        let mut q = CharProps { style: None, ..r.clone() };
+        if let Some(f) = q.foreign.as_mut() {
+            let f = Rc::make_mut(f);
+            let not_ours = |n: &crate::format::QName| {
+                &*n.ns == crate::docx::xml::W && matches!(&*n.local, "rStyle" | "ins" | "del" | "moveFrom" | "moveTo" | "rPrChange")
+            };
+            f.children.retain(|c| !not_ours(&c.name));
+            f.attributes.retain(|a| !a.on.as_ref().is_some_and(not_ours));
+            f.kept.retain(|c| !not_ours(&c.name));
+            if *f == crate::format::ForeignProps::default() {
+                q.foreign = None;
+            }
+        }
+        q
+    });
     (ppr.filter(|q| *q != ParaProps::default()), rpr.filter(|q| *q != CharProps::default()))
 }
 
