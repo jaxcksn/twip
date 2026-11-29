@@ -1030,13 +1030,16 @@ fn borders_over(was: Option<&str>, p: &ParaProps, parts: &[ParaProp], out: &mut 
     bdr.reorder(&["top", "left", "bottom", "right", "between", "bar"]);
     let b = &p.borders;
     for side in parts.iter().filter_map(|q| if let ParaProp::Border(s) = q { Some(*s) } else { None }) {
-        let (name, v) = match side {
-            BorderSide::Top => ("top", b.top),
-            BorderSide::Left => ("left", b.left),
-            BorderSide::Bottom => ("bottom", b.bottom),
-            BorderSide::Right => ("right", b.right),
-            BorderSide::Between => ("between", b.between),
+        let (name, alias, v) = match side {
+            BorderSide::Top => ("top", None, b.top),
+            BorderSide::Left => ("left", Some("start"), b.left),
+            BorderSide::Bottom => ("bottom", None, b.bottom),
+            BorderSide::Right => ("right", Some("end"), b.right),
+            BorderSide::Between => ("between", None, b.between),
         };
+        if let Some(alias) = alias {
+            bdr.remove(alias);
+        }
         match v {
             Some(v) => {
                 let w = out.cx.w.clone();
@@ -1302,5 +1305,18 @@ mod tests {
             e.part(ParaProp::Border(BorderSide::Left));
         });
         assert_eq!(xml, r#"<w:pPr><w:pBdr><w:bar w:val="single" w:sz="4"/></w:pBdr></w:pPr>"#);
+    }
+
+    #[test]
+    fn a_side_cleared_drops_its_other_name() {
+        let x =
+            r#"<w:pPr><w:pBdr><w:top w:val="single" w:sz="4"/><w:start w:val="single" w:sz="4"/><w:end w:val="single" w:sz="4"/></w:pBdr></w:pPr>"#;
+        let xml = edited(x, |e| {
+            (e.props.borders.left, e.props.borders.right) = (None, None);
+            e.part(ParaProp::Border(BorderSide::Left));
+            e.part(ParaProp::Border(BorderSide::Right));
+        });
+        let b = read(&xml).borders;
+        assert_eq!((b.top.is_some(), b.left, b.right), (true, None, None), "{xml}");
     }
 }
