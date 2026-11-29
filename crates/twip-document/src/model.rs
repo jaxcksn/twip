@@ -343,15 +343,16 @@ pub struct Division {
 }
 
 /// What the divisions starting and ending at a paragraph add to it, which depends on its neighbours: space above and
-/// below at least `before` and `after`, and the boxes around it. `style` is `from` with them applied.
+/// below at least `before` and `after`, and the boxes around it. `style` is `from` with them applied; made by
+/// [`DivEdge::new`] alone, so it always is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DivEdge {
     /// The least space above the paragraph, points.
-    pub before: f64,
+    before: f64,
     /// The least space below the paragraph, points.
-    pub after: f64,
+    after: f64,
     /// The bordered divisions around the paragraph, outermost first.
-    pub boxes: Rc<[DivBox]>,
+    boxes: Rc<[DivBox]>,
     from: Rc<ParaStyle>,
     style: Rc<ParaStyle>,
 }
