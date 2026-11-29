@@ -1649,8 +1649,8 @@ impl Reader {
             Some(_) => {
                 let typed = before.map(para_props::parse).unwrap_or_default();
                 let mut s = para_xml::resolve(&self.res, &typed, before.and_then(para_xml::mark_size), region).style;
-                if let Some(b) = before.filter(|_| self.record) {
-                    s.direct = ParaDirect::read(typed, raw(b));
+                if let Some(b) = before {
+                    s.direct = if self.record { ParaDirect::read(typed, raw(b)) } else { ParaDirect::typed(Rc::new(typed)) };
                 }
                 s
             }

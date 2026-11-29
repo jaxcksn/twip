@@ -136,6 +136,15 @@ fn paragraph_marks_and_property_changes() {
 }
 
 #[test]
+fn a_property_changes_earlier_properties_are_kept_by_a_read_for_display() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/editor/review/FX-REVIEW-MARKS.docx");
+    let doc = crate::docx::read(&std::fs::read(&path).expect("the fixture")).expect("reads");
+    let ps = body(&doc);
+    let after = ps[7].style.change.as_ref().expect("a paragraph property change");
+    assert_eq!(after.previous.direct.get().space_after, Some(0.0));
+}
+
+#[test]
 fn table_rows_and_grid_changes() {
     let (doc, docx) = read("FX-REVIEW-TABLES");
     let t = tables(&doc)[0];
