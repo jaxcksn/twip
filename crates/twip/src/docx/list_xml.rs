@@ -1299,6 +1299,15 @@ impl Element for List {
         };
         let gone: Vec<i64> = was.overrides.iter().filter(|o| lost(o)).map(|o| o.level).collect();
         drop_levels(&mut now.foreign, "lvlOverride", &gone);
+        // An override's own later levels
+        for o in now.overrides.iter_mut().filter(|o| o.def.is_none() && was.override_of(o.level).is_some_and(|w| w.def.is_some())) {
+            let Some(rc) = o.foreign.as_mut().filter(|f| f.children.iter().any(|c| shadow_level(c, "lvl").is_some())) else { continue };
+            let f = Rc::make_mut(rc);
+            f.children.retain(|c| shadow_level(c, "lvl").is_none());
+            if *f == ForeignProps::default() {
+                o.foreign = None;
+            }
+        }
     }
 }
 
@@ -1886,6 +1895,25 @@ pub(crate) mod tests {
             "{}",
             edited.xml(&colours, &cx)
         );
+    }
+
+    #[test]
+    fn a_removed_override_level_goes_with_the_later_levels_beside_it() {
+        let (cx, colours) = (cx(), ThemeColours::default());
+        let x = r#"<w:num w:numId="2"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="5"/><w:lvl w:ilvl="0"><w:start w:val="3"/></w:lvl><w:lvl w:ilvl="0"><w:start w:val="9"/></w:lvl></w:lvlOverride></w:num>"#;
+        let held = ListDirect::from_xml(x, &cx).expect("a list");
+        // Its start changed, the level and the one beside it kept
+        let mut n = (**held.get()).clone();
+        n.overrides[0].start = Some(6);
+        let edited = held.edited(n, &[ListProp::Override(0, OverrideProp::Start)]);
+        assert!(edited.xml(&colours, &cx).contains(r#"<w:start w:val="9"/>"#), "{}", edited.xml(&colours, &cx));
+        let mut n = (**held.get()).clone();
+        n.overrides[0].def = None;
+        let edited = held.edited(n, &[ListProp::Override(0, OverrideProp::Level(LevelProp::Whole))]);
+        let again = ListDirect::from_xml(&edited.xml(&colours, &cx), &cx).expect("written");
+        let over = again.get().override_of(0).map(|o| (o.start, o.def.is_some()));
+        assert_eq!(over, Some((Some(5), false)), "{}", edited.xml(&colours, &cx));
+        assert!(again.get().written_alike(edited.get()), "{:?}", edited.get().foreign);
     }
 
     #[test]
