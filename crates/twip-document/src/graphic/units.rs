@@ -22,7 +22,8 @@ impl Emu {
 
     /// In twips, rounded half away from zero.
     pub fn to_twips_rounded(self) -> i64 {
-        (self.0 * 1440 + 457_200 * self.0.signum()) / 914_400
+        let (q, r) = (self.0 / 635, self.0 % 635);
+        q + i64::from(r.abs() * 2 >= 635) * self.0.signum()
     }
 
     /// In twips, truncated toward zero.
@@ -159,6 +160,10 @@ mod tests {
         assert_eq!(Emu(-318).to_twips_rounded(), -1);
         assert_eq!(Emu(144212).to_twips_rounded(), 227);
         assert_eq!(Emu(98492).to_twips_rounded(), 155);
+        for v in [i64::MAX, i64::MIN, i64::MAX / 1440 + 1, -(i64::MAX / 1440) - 1] {
+            let exact = (v as i128 * 2 + 635 * v.signum() as i128) / 1270;
+            assert_eq!(Emu(v).to_twips_rounded() as i128, exact, "{v}");
+        }
         assert_eq!(Emu(634).to_twips_truncated(), 0);
         assert_eq!(Emu(-1270).to_twips_truncated(), -2);
     }
