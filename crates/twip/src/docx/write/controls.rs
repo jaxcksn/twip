@@ -1,5 +1,7 @@
 //! Content control kind elements
 
+use std::ops::Range;
+
 use super::super::binding::{tag_attrs, tag_end, unescape};
 use super::super::model::{ControlAppearance, ControlBinding, ControlKind, ControlProps, DateStorage, KindXml, Lock};
 use super::props::esc;
@@ -143,31 +145,31 @@ fn date_storage_xml(xml: Option<&str>, format: &str, lid: Option<&str>, calendar
         },
         str::to_string,
     );
-    let after_lid = if x.contains("lid") { "lid" } else { "dateFormat" };
+    let after_lid = if own_child(&x, "lid").is_some() { "lid" } else { "dateFormat" };
     if let Some(s) = storage {
         x = with_child_val(&x, "storeMappedDataAs", storage_val(s), w, Some(after_lid));
     }
     if let Some(cal) = calendar {
-        let after = if x.contains("storeMappedDataAs") { "storeMappedDataAs" } else { after_lid };
+        let after = if own_child(&x, "storeMappedDataAs").is_some() { "storeMappedDataAs" } else { after_lid };
         x = with_child_val(&x, "calendar", cal, w, Some(after));
     }
     x
 }
 
-/// A `w:date` with the full date `want` (`w:fullDate`, any prefix, either quote, replaced), or without one, in the
-/// element's own prefix. `None` when it already is so.
+/// A `w:date` with the full date `want` (`w:fullDate` in the element's own prefix, else in none, either quote,
+/// replaced), or without one, in the element's own prefix. `None` when it already is so.
 fn with_full_date(xml: &str, want: Option<&str>) -> Option<String> {
     let end = tag_end(xml)?;
     let mut head = xml[..end].to_string();
-    let have = tag_attrs(&head).find(|(name, ..)| name.rsplit(':').next() == Some("fullDate")).map(|(_, v, r)| (unescape(v), r));
+    let name_end = head.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(head.len());
+    let prefix = head.get(1..name_end).and_then(|n| n.split_once(':')).map_or(String::new(), |(p, _)| format!("{p}:"));
+    let have = own_attr(&head, &prefix, "fullDate").map(|(v, r)| (unescape(v), r));
     if have.as_ref().map(|(v, _)| v.as_str()) == want {
         return None;
     }
     if let Some((_, r)) = have {
         head.replace_range(head[..r.start].trim_end().len()..r.end, "");
     }
-    let name_end = head.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(head.len());
-    let prefix = head.get(1..name_end).and_then(|n| n.split_once(':')).map_or(String::new(), |(p, _)| format!("{p}:"));
     if let Some(f) = want {
         head.insert_str(name_end, &format!(" {prefix}fullDate=\"{}\"", esc(f)));
     }
@@ -177,38 +179,26 @@ fn with_full_date(xml: &str, want: Option<&str>) -> Option<String> {
 /// Element `xml` with its child `local`'s `val` set to `val`: a child it doesn't have is added (after child `after`,
 /// else first), written with prefix `w`.
 fn with_child_val(xml: &str, local: &str, val: &str, w: &str, after: Option<&str>) -> String {
-    let find = |name: &str| {
-        let mut from = 0;
-        while let Some(k) = xml[from..].find('<').map(|k| from + k) {
-            let n = xml[k + 1..].split(|c: char| c.is_whitespace() || c == '/' || c == '>').next().unwrap_or_default();
-            if n.rsplit(':').next() == Some(name) && !n.starts_with('/') {
-                return Some((k, k + tag_end(&xml[k..])? + 1));
+    if let Some((start, head, _)) = own_child(xml, local) {
+        let tag = &xml[start..head];
+        let prefix = tag.get(1..name_end(tag)).and_then(|n| n.split_once(':')).map_or(String::new(), |(p, _)| format!("{p}:"));
+        let new = match own_attr(tag, &prefix, "val") {
+            Some((v, r)) => {
+                let to = r.end - 1;
+                let from = to - v.len();
+                // Its own quotes kept
+                let v = if tag[..from].ends_with('\'') { esc(val).replace('\'', "&apos;") } else { esc(val) };
+                format!("{}{v}{}", &tag[..from], &tag[to..])
             }
-            from = k + 1;
-        }
-        None
-    };
-    let name_end = |tag: &str| tag.find(|c: char| c.is_whitespace() || c == '/' || c == '>').unwrap_or(tag.len());
-    if let Some((start, end)) = find(local) {
-        let tag = &xml[start..end];
-        let new = match attr_value(tag, "val") {
-            Some(v) => format!("{}{}{}", &tag[..v.start], esc(val), &tag[v.end..]),
             None => {
                 let at = name_end(tag);
                 format!("{} {w}val=\"{}\"{}", &tag[..at], esc(val), &tag[at..])
             }
         };
-        return format!("{}{new}{}", &xml[..start], &xml[end..]);
+        return format!("{}{new}{}", &xml[..start], &xml[head..]);
     }
     let child = format!("<{w}{local} {w}val=\"{}\"/>", esc(val));
-    if let Some((k, end)) = after.and_then(find) {
-        // After the whole sibling, its end tag too
-        let at = if xml[..end].ends_with("/>") {
-            end
-        } else {
-            let close = format!("</{}>", &xml[k + 1..k + name_end(&xml[k..])]);
-            xml[end..].find(&close).map_or(end, |c| end + c + close.len())
-        };
+    if let Some((_, _, at)) = after.and_then(|a| own_child(xml, a)) {
         return format!("{}{child}{}", &xml[..at], &xml[at..]);
     }
     let Some(at) = tag_end(xml).map(|e| e + 1) else { return format!("{xml}{child}") };
@@ -222,38 +212,53 @@ fn with_child_val(xml: &str, local: &str, val: &str, w: &str, after: Option<&str
     }
 }
 
-/// Where the value of `tag`'s attribute of local name `local` is (`w:val = "x"` as well as `w:val="x"`).
-fn attr_value(tag: &str, local: &str) -> Option<std::ops::Range<usize>> {
-    let b = tag.as_bytes();
-    let space = |i: usize| b.get(i).is_some_and(u8::is_ascii_whitespace);
-    let mut i = tag.find(|c: char| c.is_whitespace() || c == '/' || c == '>')?;
-    loop {
-        while space(i) {
-            i += 1;
-        }
-        let start = i;
-        while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'=' | b'/' | b'>') {
-            i += 1;
-        }
-        let name = &tag[start..i];
-        while space(i) {
-            i += 1;
-        }
-        if name.is_empty() || b.get(i) != Some(&b'=') {
-            return None;
-        }
-        i += 1;
-        while space(i) {
-            i += 1;
-        }
-        let q = *b.get(i).filter(|q| matches!(q, b'"' | b'\''))?;
-        let from = i + 1;
-        let to = from + tag[from..].find(char::from(q))?;
-        if name.rsplit(':').next() == Some(local) {
-            return Some(from..to);
-        }
-        i = to + 1;
+fn name_end(tag: &str) -> usize {
+    tag.find(|c: char| c.is_whitespace() || c == '/' || c == '>').unwrap_or(tag.len())
+}
+
+/// Attribute `local` of start tag `head` in the element's own `prefix` (with its colon), else in none: its value as
+/// written and its range.
+fn own_attr<'a>(head: &'a str, prefix: &str, local: &str) -> Option<(&'a str, Range<usize>)> {
+    let named = |p: &str| tag_attrs(head).find(|(n, ..)| n.strip_prefix(p) == Some(local)).map(|(_, v, r)| (v, r));
+    named(prefix).or_else(|| named(""))
+}
+
+/// Element `xml`'s first child `local` in the element's own prefix: where it starts, where its start tag ends and
+/// where it ends.
+fn own_child(xml: &str, local: &str) -> Option<(usize, usize, usize)> {
+    let root = tag_end(xml)?;
+    if xml[..root].ends_with('/') {
+        return None;
     }
+    let prefix = xml.get(1..name_end(xml))?.split_once(':').map_or("", |(p, _)| p);
+    let (mut k, mut depth, mut open) = (root + 1, 0usize, None);
+    while let Some(lt) = xml[k..].find('<').map(|i| k + i) {
+        let rest = &xml[lt..];
+        if let Some((_, close)) = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")].into_iter().find(|(o, _)| rest.starts_with(o)) {
+            k = lt + rest.find(close)? + close.len();
+            continue;
+        }
+        let end = lt + tag_end(rest)? + 1;
+        if rest.starts_with("</") {
+            // The root's end
+            depth = depth.checked_sub(1)?;
+            if let Some((start, head)) = open.filter(|_| depth == 0) {
+                return Some((start, head, end));
+            }
+        } else {
+            let name = rest.get(1..name_end(rest))?;
+            let ours = depth == 0 && name.split_once(':').map_or(("", name), |(p, l)| (p, l)) == (prefix, local);
+            let empty = xml[..end].ends_with("/>");
+            match (ours, empty) {
+                (true, true) => return Some((lt, end, end)),
+                (true, false) => open = Some((lt, end)),
+                _ => {}
+            }
+            depth += usize::from(!empty);
+        }
+        k = end;
+    }
+    None
 }
 
 #[cfg(test)]
@@ -290,6 +295,44 @@ mod tests {
         assert_eq!(
             with_child_val(x, "storeMappedDataAs", "date", "w:", Some("lid")),
             r#"<w:date><w:lid w:val="en-US"></w:lid><w:storeMappedDataAs w:val="date"/></w:date>"#
+        );
+        let x = r#"<w:date><w:lid w:val="en-US"><x:y xmlns:x="urn:x"><w:lid/></x:y></w:lid ></w:date>"#;
+        assert_eq!(
+            with_child_val(x, "storeMappedDataAs", "date", "w:", Some("lid")),
+            r#"<w:date><w:lid w:val="en-US"><x:y xmlns:x="urn:x"><w:lid/></x:y></w:lid ><w:storeMappedDataAs w:val="date"/></w:date>"#
+        );
+    }
+
+    #[test]
+    fn a_child_is_one_of_the_elements_own_children() {
+        let x =
+            r#"<w:date><w:dateFormat w:val="d"/><x:ext xmlns:x="urn:x"><w:lid w:val="fr-FR"/></x:ext><x:lid xmlns:x="urn:x" x:val="no"/></w:date>"#;
+        assert_eq!(
+            with_child_val(x, "lid", "en-GB", "w:", Some("dateFormat")),
+            r#"<w:date><w:dateFormat w:val="d"/><w:lid w:val="en-GB"/><x:ext xmlns:x="urn:x"><w:lid w:val="fr-FR"/></x:ext><x:lid xmlns:x="urn:x" x:val="no"/></w:date>"#
+        );
+        let x = r#"<w:date><w:lid x:val="no" w:val='en-US' xmlns:x="urn:x"/></w:date>"#;
+        assert_eq!(with_child_val(x, "lid", "it's", "w:", None), r#"<w:date><w:lid x:val="no" w:val='it&apos;s' xmlns:x="urn:x"/></w:date>"#);
+    }
+
+    #[test]
+    fn a_dates_full_date_is_its_own_not_an_extensions() {
+        let date = |full: Option<&str>| ControlKind::Date {
+            format: "d".into(),
+            lid: None,
+            calendar: None,
+            storage: None,
+            full_date: full.map(str::to_string),
+        };
+        let x = r#"<w:date x:fullDate="1999-01-01T00:00:00Z" w:fullDate="2026-01-01T00:00:00Z" xmlns:x="urn:x"><w:dateFormat w:val="d"/></w:date>"#;
+        let props = ControlProps {
+            kind: date(Some("2027-02-03T00:00:00Z")),
+            kind_xml: Some(KindXml { xml: x.into(), kind: date(Some("2026-01-01T00:00:00Z")) }),
+            ..ControlProps::default()
+        };
+        assert_eq!(
+            date_xml("w:", &props),
+            r#"<w:date w:fullDate="2027-02-03T00:00:00Z" x:fullDate="1999-01-01T00:00:00Z" xmlns:x="urn:x"><w:dateFormat w:val="d"/></w:date>"#
         );
     }
 
