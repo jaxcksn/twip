@@ -103,9 +103,10 @@ pub fn roman(mut v: i64) -> String {
     s
 }
 
-/// `v` with its English ordinal suffix (`1st`, `12th`, `22nd`).
+/// `v` with its English ordinal suffix (`1st`, `12th`, `22nd`, `-21st`).
 pub fn ordinal(v: i64) -> String {
-    let suffix = match (v % 100, v % 10) {
+    let m = v.unsigned_abs();
+    let suffix = match (m % 100, m % 10) {
         (11..=13, _) => "th",
         (_, 1) => "st",
         (_, 2) => "nd",
@@ -190,5 +191,15 @@ pub fn capitalize(s: &str) -> String {
     match c.next() {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ordinal;
+
+    #[test]
+    fn a_negative_ordinal_takes_its_magnitudes_suffix() {
+        assert_eq!([ordinal(-21), ordinal(-11), ordinal(-2), ordinal(21)], ["-21st", "-11th", "-2nd", "21st"]);
     }
 }
