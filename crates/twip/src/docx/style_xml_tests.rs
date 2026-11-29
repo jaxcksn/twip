@@ -404,6 +404,18 @@ fn an_edit_writes_over_the_style_as_read() {
 }
 
 #[test]
+fn only_word_regions_work_out_a_table_style_read_before_its_base() {
+    let colours = ThemeColours::default();
+    for (region, frozen) in [("w:tblStylePr", true), ("x:tblStylePr", false)] {
+        let xml = part(&format!(
+            r#"<w:style w:type="table" w:styleId="T"><w:name w:val="T"/><w:basedOn w:val="B"/><{region} w:type="firstRow"><w:rPr><w:b/></w:rPr></{region}></w:style><w:style w:type="table" w:styleId="B"><w:name w:val="B"/></w:style>"#
+        ));
+        let (path, _) = both(&xml, &colours);
+        assert_eq!(path.by_id["T"].frozen, frozen, "{region}");
+    }
+}
+
+#[test]
 fn a_renamed_style_sets_its_id_under_the_name_read() {
     let x = format!(r#"<w:style w:type="character" q:styleId="C" xmlns:q="{W}"><w:name w:val="C"/></w:style>"#);
     let held = StyleDef::from_xml(&x, &cx());
