@@ -125,6 +125,22 @@ fn a_style_clearing_its_last_border_side_keeps_the_bar() {
 }
 
 #[test]
+fn runs_bound_otherwise_stay_apart() {
+    let meta = |ns: &str| {
+        format!(
+            r#"<w:r xmlns:p="{ns}"><w:rPr><x:meta xmlns:x="urn:x" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="p:RunMeta"/></w:rPr><w:t>{ns}</w:t></w:r>"#
+        )
+    };
+    let mut e = edit(&format!("<w:p>{}{}</w:p>", meta("urn:a"), meta("urn:b")));
+    let texts = first_para(&e).inlines.iter().filter(|i| matches!(i, Inline::Text(..))).count();
+    assert_eq!(texts, 2);
+    e.execute(Command::SelectAll, fonts());
+    e.execute(C::SetBold(true), fonts());
+    let x = doc_xml(&e);
+    assert!(x.contains(r#"xmlns:p="urn:a""#) && x.contains(r#"xmlns:p="urn:b""#), "{x}");
+}
+
+#[test]
 fn a_range_to_the_next_paragraphs_start_formats_the_mark_it_passes() {
     let mut e = edit("<w:p><w:r><w:t>ab</w:t></w:r></w:p><w:p><w:r><w:t>cd</w:t></w:r></w:p>");
     let ids = texts_ids(&e);

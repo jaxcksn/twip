@@ -4083,12 +4083,19 @@ fn sym_ex(ac: Node) -> Option<(char, String)> {
 
 fn push_text(out: &mut Vec<Inline>, t: &str, run: &Run) {
     if let Some(Inline::Text(s, r)) = out.last_mut()
-        && (Rc::ptr_eq(r, run) || r.same_run(run))
+        && (Rc::ptr_eq(r, run) || r.same_run(run) && same_context(r, run))
     {
         s.push_str(t);
         return;
     }
     out.push(Inline::Text(t.to_string(), run.clone()));
+}
+
+/// Whether runs `a` and `b` that type alike were read alike: what they keep unmodelled may name namespaces in
+/// attribute values (`xsi:type="p:T"`), which the typed values don't bind.
+fn same_context(a: &Run, b: &Run) -> bool {
+    let foreign = |r: &Run| r.direct.props().is_some_and(|p| p.foreign.is_some());
+    !(foreign(a) || foreign(b)) || a.direct.as_read() == b.direct.as_read()
 }
 
 /// Takes the range markers `gone` names out of `blocks`, text boxes and table cells included.
