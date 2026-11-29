@@ -1074,9 +1074,11 @@ mod tests {
             cs.by_id.insert(x.id, x);
         }
         assert_eq!(cs.threads(), vec![(CommentId(1), vec![CommentId(2), CommentId(3)]), (CommentId(4), vec![])]);
-        // Replies in a loop have no root: neither counts as a thread.
+        // Replies in a loop: the lowest id is their root.
         cs.by_id.insert(CommentId(5), c(5, Some(6), "2026-01-01T00:00:00Z"));
         cs.by_id.insert(CommentId(6), c(6, Some(5), "2026-01-01T00:00:00Z"));
-        assert_eq!(cs.thread_count(), cs.threads().len());
+        assert!(cs.threads().contains(&(CommentId(5), vec![CommentId(6)])), "{:?}", cs.threads());
+        assert_eq!((cs.thread_count(), cs.threads().len()), (3, 3));
+        assert_eq!(cs.root(CommentId(6)), CommentId(5));
     }
 }
