@@ -381,7 +381,7 @@ fn a_new_data_parts_item_id_is_a_guid() {
 fn a_gallery_control_is_inserted_set_and_kept_with_its_gallery_and_category() {
     use crate::docx::KeptKind;
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/editor/FX-SUBTEMPLATES.docx");
-    let mut e = Editor::open(&std::fs::read(path).expect("fixture"), fonts()).expect("opens");
+    let mut e = Editor::open(&std::fs::read(&path).expect("fixture"), fonts()).expect("opens");
     let out = e.insert_gallery_control(Some("Custom 1".into()), None, fonts());
     assert!(matches!(out, Outcome::Changed(_)), "{out:?}");
     let kept = |e: &Editor| {
@@ -403,6 +403,12 @@ fn a_gallery_control_is_inserted_set_and_kept_with_its_gallery_and_category() {
     let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     let again = Editor::open(&saved, fonts()).expect("reopens");
     assert_eq!(kept(&again), (KeptKind::Gallery { gallery: Some("Custom 1".into()), category: Some("Sub-templates".into()) }, true));
+    // An empty filter is none: any
+    assert!(matches!(e.set_gallery_control(&id, None, Some(Some(String::new())), fonts()), Outcome::Changed(_)));
+    assert_eq!(kept(&e).0, KeptKind::Gallery { gallery: Some("Custom 1".into()), category: None });
+    let mut e = Editor::open(&std::fs::read(path).expect("fixture"), fonts()).expect("opens");
+    assert!(matches!(e.insert_gallery_control(Some(String::new()), Some(String::new()), fonts()), Outcome::Changed(_)));
+    assert_eq!(kept(&e).0, KeptKind::Gallery { gallery: None, category: None });
 }
 
 #[test]
