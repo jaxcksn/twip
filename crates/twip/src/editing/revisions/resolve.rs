@@ -647,7 +647,7 @@ impl Editor {
                             p.restore_cell(c);
                         }
                         c.direct = match &ch.previous_direct {
-                            crate::docx::table_props::PreviousDirect::Cell(d) if d.origin_xml().is_some() => d.clone(),
+                            crate::docx::table_props::PreviousDirect::Cell(d) => d.clone(),
                             _ => crate::docx::table_props::CellDirect::from_xml(Some(&format!("<{}tcPr/>", cx.w)), &cx),
                         };
                         restyle = true;
