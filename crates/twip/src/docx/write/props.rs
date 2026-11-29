@@ -344,6 +344,19 @@ impl Props {
         self.kids.insert(at, (local.to_string(), xml));
     }
 
+    /// The last child named `local`.
+    pub fn get_last(&self, local: &str) -> Option<&str> {
+        self.kids.iter().rev().find(|(n, _)| n == local).map(|(_, x)| x.as_str())
+    }
+
+    /// As [`Props::set`], replacing the last child named `local`.
+    pub fn set_last(&mut self, local: &str, xml: String) {
+        match self.kids.iter_mut().rev().find(|(n, _)| n == local) {
+            Some(k) => k.1 = xml,
+            None => self.set(local, xml),
+        }
+    }
+
     /// Adds a child in schema order after any of the same name (a section's several `w:headerReference`).
     pub fn add(&mut self, local: &str, xml: String) {
         let r = self.rank(local);
