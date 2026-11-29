@@ -481,7 +481,7 @@ pub fn esc(s: &str) -> String {
     escape(s, true)
 }
 
-/// `s` as element text: `& < >` escaped, characters XML can't hold left out.
+/// `s` as element text: `& < >` and a carriage return escaped, characters XML can't hold left out.
 pub fn esc_text(s: &str) -> String {
     escape(s, false)
 }
@@ -496,7 +496,7 @@ fn escape(s: &str, quote: bool) -> String {
             '"' if quote => out.push_str("&quot;"),
             '\t' if quote => out.push_str("&#9;"),
             '\n' if quote => out.push_str("&#10;"),
-            '\r' if quote => out.push_str("&#13;"),
+            '\r' => out.push_str("&#13;"),
             c if crate::docx::xml::is_char(c) => out.push(c),
             _ => {}
         }
@@ -517,12 +517,12 @@ mod tests {
 
     #[test]
     fn an_attribute_and_text_read_back_with_their_white_space() {
-        let (s, t) = ("a\tb\nc\rd e \"&<>\u{1}", "a\tb\nc \"&<>\u{1}");
+        let (s, t) = ("a\tb\nc\rd e \"&<>\u{1}", "a\tb\nc\rd\r\ne \"&<>\u{1}");
         let x = format!("<x a=\"{}\">{}</x>", super::esc(s), super::esc_text(t));
         let doc = roxmltree::Document::parse(&x).expect("parses");
         let el = doc.root_element();
         assert_eq!(el.attribute("a"), Some("a\tb\nc\rd e \"&<>"), "{x}");
-        assert_eq!(el.text(), Some("a\tb\nc \"&<>"), "{x}");
+        assert_eq!(el.text(), Some("a\tb\nc\rd\r\ne \"&<>"), "{x}");
     }
 
     #[test]

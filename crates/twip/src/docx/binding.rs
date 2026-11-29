@@ -518,6 +518,18 @@ mod tests {
     }
 
     #[test]
+    fn a_bound_value_keeps_its_carriage_returns() {
+        let path = Path::parse("/r/a", &[]).expect("a path");
+        let attr = Path::parse("/r/a/@n", &[]).expect("a path");
+        for value in ["x\r\ny", "x\ry", "x\ny\r"] {
+            let out = write("<r><a n=\"\">1</a></r>", &path, value).expect("writes");
+            assert_eq!(read(&out, &path).as_deref(), Some(value), "{out}");
+            let out = write(&out, &attr, value).expect("writes");
+            assert_eq!(read(&out, &attr).as_deref(), Some(value), "{out}");
+        }
+    }
+
+    #[test]
     fn item_ids_are_guids_compared_without_case_or_braces() {
         assert!(same_item("{8A2D6C3E-1F4B-4C5D-9E6F-0A1B2C3D4E5F}", "8a2d6c3e-1f4b-4c5d-9e6f-0a1b2c3d4e5f"));
         assert!(!same_item("{8A2D6C3E-1F4B-4C5D-9E6F-0A1B2C3D4E5F}", "{8A2D6C3E-1F4B-4C5D-9E6F-0A1B2C3D4E50}"));
