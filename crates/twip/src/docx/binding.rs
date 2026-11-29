@@ -7,7 +7,7 @@ use std::ops::Range;
 use roxmltree::Node;
 
 use super::model::{BreakKind, Control, ControlBinding, ControlId, ControlKind, ControlProps, DataPart, DateStorage, Inline, Paragraph, Run};
-use super::write::props::esc;
+use super::write::props::{esc, esc_text};
 
 /// Steps an XPath may have; longer ones aren't evaluated.
 const MAX_STEPS: usize = 64;
@@ -249,7 +249,7 @@ pub fn write(xml: &str, path: &Path, value: &str) -> Option<String> {
                     None => tag[..tag.rfind("</")?].to_string(),
                 },
             };
-            out.replace_range(r, &format!("{open}{}</{qname}>", esc(value)));
+            out.replace_range(r, &format!("{open}{}</{qname}>", esc_text(value)));
         }
     }
     Some(out)

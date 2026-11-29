@@ -7,7 +7,7 @@ use std::rc::Rc;
 use crate::docx::char_props::RunXml;
 use crate::docx::props::VertAlign;
 use crate::docx::review::CellMarkKind;
-use crate::docx::write::props::esc;
+use crate::docx::write::props::{esc, esc_text};
 use crate::docx::{Block, Inline, Paragraph, Run, RunStyle, VMerge};
 use crate::font::Fonts;
 use crate::layout::{ParaId, Unit};
@@ -428,18 +428,18 @@ fn html(blocks: &[Block], out: &mut String, drawn: &mut std::slice::Iter<'_, Opt
                 };
                 out.push_str(&format!("<p style=\"margin:0;text-align:{align}\">"));
                 if let Some(l) = &p.list {
-                    out.push_str(&format!("<span style=\"{}\">{}&#9;</span>", css_run(&l.run), esc(&l.text)));
+                    out.push_str(&format!("<span style=\"{}\">{}&#9;</span>", css_run(&l.run), esc_text(&l.text)));
                 }
                 for (i, shown) in p.inlines.iter().zip(crate::docx::fields::shown(&p.inlines)) {
                     // Every object takes its drawing, shown or not, as `Editor::draw_objects` draws them.
                     let pic = if matches!(i, Inline::Picture(..) | Inline::Float(..)) { drawn.next() } else { None };
                     let text = match (shown, i) {
-                        (crate::docx::fields::Shown::Value(v), _) => esc(&v),
+                        (crate::docx::fields::Shown::Value(v), _) => esc_text(&v),
                         (crate::docx::fields::Shown::Not, _) => continue,
-                        (_, Inline::Text(t, _)) => esc(t),
+                        (_, Inline::Text(t, _)) => esc_text(t),
                         (_, Inline::Tab(_) | Inline::PTab(..)) => "&#9;".into(),
                         (_, Inline::Break(..)) => "<br>".into(),
-                        (_, Inline::Sym { ch, .. }) => esc(&ch.to_string()),
+                        (_, Inline::Sym { ch, .. }) => esc_text(&ch.to_string()),
                         (_, Inline::Picture(p, _)) => img(pic, &p.alt),
                         (_, Inline::Float(f, _)) => img(pic, &f.alt),
                         _ => continue,
@@ -510,7 +510,7 @@ fn img(drawn: Option<&Option<ClipPicture>>, alt: &str) -> String {
             px(d.size[1]),
             esc(alt)
         ),
-        None => esc(alt),
+        None => esc_text(alt),
     }
 }
 
