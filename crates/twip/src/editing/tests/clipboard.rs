@@ -129,6 +129,23 @@ fn a_pasted_editing_permission_takes_an_id_of_its_own() {
     assert_ne!(ids[0].1, ids[2].1, "the pasted pair has a new id: {ids:?}");
 }
 
+#[test]
+fn a_pasted_permission_in_another_prefix_saves_with_an_id_of_its_own() {
+    let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let perm = format!(r#"<q:permStart w:id="7" w:edGrp="everyone"/>{}<q:permEnd w:id="7"/>"#, t("open"));
+    let mut e = ed(&format!(r#"<w:p xmlns:q="{w}">{}{perm}</w:p><w:p>{}</w:p>"#, t("ab "), t("dest")));
+    select(&mut e, (0, 0), (0, 7));
+    let f = e.copy().expect("copies");
+    caret(&mut e, (1, 0));
+    e.paste_fragment(&f, fonts());
+    let again = saved(&e);
+    let ids: Vec<(bool, i64)> = paras(&again).iter().flat_map(|p| p.inlines.iter()).filter_map(|i| i.permission()).collect();
+    assert_eq!(ids.len(), 4, "{ids:?}");
+    assert_eq!((ids[0].1, ids[1].1), (7, 7));
+    assert_eq!(ids[2].1, ids[3].1);
+    assert_ne!(ids[0].1, ids[2].1, "the pasted pair has a new id: {ids:?}");
+}
+
 fn table_of(e: &Editor) -> &crate::docx::Table {
     e.document().sections[0].blocks.iter().find_map(|b| if let Block::Table(t) = b { Some(t) } else { None }).unwrap()
 }
