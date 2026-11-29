@@ -91,6 +91,21 @@ fn borders_read_back_per_edge_inside_and_diagonal() {
 }
 
 #[test]
+fn a_cell_border_is_authored_as_it_is_written() {
+    let mut e = open(&grid2(["", "", "", ""], "", ["", ""]));
+    cells(&mut e, (0, 0), (0, 0));
+    let border = serde_json::json!({ "color": "auto", "style": "single", "width": 0.8, "space": 0.5 });
+    let c: Command =
+        serde_json::from_value(serde_json::json!({ "type": "setCellBorders", "edges": "diagonalDown", "border": border })).expect("a command");
+    assert!(matches!(e.execute(c, fonts()), Outcome::Changed(_)));
+    let live = table(&e).rows[0].cells[0].direct.get().borders.tl2br;
+    assert_eq!(live.map(|b| (b.width, b.space)), Some((0.75, 1.0)), "whole eighths of a point and whole points");
+    let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
+    let again = Editor::open(&bytes, fonts()).expect("reopens");
+    assert_eq!(table(&again).rows[0].cells[0].direct.get().borders.tl2br, live);
+}
+
+#[test]
 fn shading_reads_back_its_pattern_for_cells_table_and_rows() {
     let shd = r#"<w:shd w:val="pct25" w:color="0000FF" w:fill="FFFF00"/>"#;
     let ex = r#"<w:tblPrEx><w:shd w:val="horzStripe" w:color="00FF00" w:fill="auto"/></w:tblPrEx>"#;
