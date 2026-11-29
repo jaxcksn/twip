@@ -622,6 +622,13 @@ fn removing_a_table_takes_its_title_and_control() {
     assert_eq!(texts(&e), ["One"]);
     assert!(!saved(&e).contains("w:sdt"));
     assert_eq!(balance(&saved(&e)), (0, 0, 0));
+    // One naming the category alone
+    let body = body.replace(r#"<w:docPartGallery w:val="Table of Contents"/>"#, r#"<w:docPartCategory w:val="Table of Contents"/>"#);
+    let mut e = Editor::open(&doc_with(&body, &["Heading1", "TOCHeading"]), fonts()).unwrap();
+    let t = e.tables_of_contents().remove(0);
+    e.remove_table_of_contents(&t, fonts());
+    assert_eq!(texts(&e), ["One"]);
+    assert!(!saved(&e).contains("w:sdt"));
 }
 
 #[test]
