@@ -196,7 +196,8 @@ fn a_header_shown_again_is_referred_to_by_its_header_relationship() {
         r#"<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#,
     );
     let header = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr {NS}>{HEADER}</w:hdr>"#);
-    let parts = [("word/document.xml", document), ("word/_rels/document.xml.rels", rels), ("[Content_Types].xml", types), ("word/header1.xml", header)];
+    let parts =
+        [("word/document.xml", document), ("word/_rels/document.xml.rels", rels), ("[Content_Types].xml", types), ("word/header1.xml", header)];
     let parts: Vec<(String, Vec<u8>)> = parts.into_iter().map(|(n, x)| (n.to_string(), x.into_bytes())).collect();
     let bytes = crate::docx::write::repackage(&blank, &parts, zip::CompressionMethod::Deflated).expect("repackages");
     let mut e = Editor::open(&bytes, fonts()).expect("opens");

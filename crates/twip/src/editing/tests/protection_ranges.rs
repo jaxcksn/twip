@@ -114,7 +114,8 @@ fn typing_where_an_empty_range_follows_a_ranges_end_stays_in_a_range() {
 #[test]
 fn an_editable_range_between_paragraphs_holds_them() {
     let read_only = DocumentProtection { kind: Some(ProtectionKind::ReadOnly), enforce: Some(true), ..Default::default() };
-    let body = r#"<w:permStart w:id="1" w:edGrp="everyone"/><w:p><w:r><w:t>abc</w:t></w:r></w:p><w:permEnd w:id="1"/><w:p><w:r><w:t>out</w:t></w:r></w:p>"#;
+    let body =
+        r#"<w:permStart w:id="1" w:edGrp="everyone"/><w:p><w:r><w:t>abc</w:t></w:r></w:p><w:permEnd w:id="1"/><w:p><w:r><w:t>out</w:t></w:r></w:p>"#;
     with_session(Some(blank_body(body)), |s| {
         s.run(Command::SetDocumentProtection(read_only)).expect("protects");
         s.with_editor(|e| {
