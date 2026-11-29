@@ -290,6 +290,14 @@ pub fn read_editable(bytes: &[u8]) -> Result<(Document, Session), String> {
     read_with(bytes, true, now_local())
 }
 
+/// Whether `n`'s names mean what they mean at its part's root: it declares and inherits no binding of its own, so
+/// property XML written alike reads alike wherever it is in the part.
+fn binds_as_root(n: Node) -> bool {
+    let root = n.document().root_element();
+    n.namespaces().len() == root.namespaces().len()
+        && n.namespaces().zip(root.namespaces()).all(|(a, b)| std::ptr::eq(a, b) || (a.name() == b.name() && a.uri() == b.uri()))
+}
+
 /// The XML text of an element as written, with the namespaces declared between it and the root declared on it (so it
 /// parses with the part's root namespaces wherever it is written).
 fn raw(n: Node) -> Rc<str> {
@@ -1446,21 +1454,36 @@ impl Reader {
         out
     }
 
+    /// Reads `part` from here on. Properties shared by the XML they were written as are shared within a part: another
+    /// part's root may bind the same prefixes to other namespaces.
     fn enter_part(&mut self, part: &str, pkg: &mut Package) {
         self.part = part.to_string();
         self.rels = pkg.rels(part);
+        self.interned.clear();
+        self.interned_ppr.clear();
+        self.interned_tr.clear();
+        self.interned_tc.clear();
     }
 
     fn read_story(&mut self, path: &str, pkg: &mut Package, pick: impl for<'a, 'i> Fn(Node<'a, 'i>) -> Option<Node<'a, 'i>>) -> Option<Vec<Block>> {
         let xml = pkg.read_str(path)?;
         let dom = roxmltree::Document::parse(&xml).ok()?;
         let saved = (self.part.clone(), self.rels.clone());
+        let interned = (
+            std::mem::take(&mut self.interned),
+            std::mem::take(&mut self.interned_ppr),
+            std::mem::take(&mut self.interned_tr),
+            std::mem::take(&mut self.interned_tc),
+        );
         self.enter_part(path, pkg);
-        let root = pick(dom.root_element())?;
-        let mut blocks = self.read_story_blocks(root, pkg);
-        self.close_ranges(&mut blocks);
+        let blocks = pick(dom.root_element()).map(|root| {
+            let mut blocks = self.read_story_blocks(root, pkg);
+            self.close_ranges(&mut blocks);
+            blocks
+        });
         (self.part, self.rels) = saved;
-        Some(blocks)
+        (self.interned, self.interned_ppr, self.interned_tr, self.interned_tc) = interned;
+        blocks
     }
 
     /// The comments part's comments, each body read as blocks, with its author, date and last paragraph's
@@ -2229,7 +2252,7 @@ impl Reader {
         let tracked = |c: &Node| c.is_element() && matches!(c.tag_name().name(), "ins" | "del" | "moveFrom" | "moveTo" | "rPrChange");
         if !n.children().any(|c| tracked(&c)) {
             // Written alike and reading alike: shared
-            let plain = n.namespaces().len() <= n.document().root_element().namespaces().len();
+            let plain = binds_as_root(n);
             let text = &n.document().input_text()[n.range()];
             if let Some(d) = self.interned.get(text).filter(|d| plain && d.props().is_some_and(|p| **p == props)) {
                 return d.clone();
@@ -2252,7 +2275,7 @@ impl Reader {
     /// `w:pPr` is written alike share them.
     fn para_direct(&mut self, ppr: Option<Node>) -> ParaDirect {
         let Some(n) = ppr else { return ParaDirect::default() };
-        let plain = n.namespaces().len() <= n.document().root_element().namespaces().len();
+        let plain = binds_as_root(n);
         let text = &n.document().input_text()[n.range()];
         if let Some(d) = self.interned_ppr.get(text).filter(|_| plain && self.record) {
             return d.clone();
@@ -2286,7 +2309,7 @@ impl Reader {
     /// whose `w:trPr` is written alike share them.
     fn row_direct(&mut self, n: Option<Node>) -> RowDirect {
         let Some(n) = n else { return RowDirect::default() };
-        let plain = n.namespaces().len() <= n.document().root_element().namespaces().len();
+        let plain = binds_as_root(n);
         let text = &n.document().input_text()[n.range()];
         if let Some(d) = self.interned_tr.get(text).filter(|_| plain) {
             return d.clone();
@@ -2304,7 +2327,7 @@ impl Reader {
     /// written alike share them.
     fn cell_direct(&mut self, n: Option<Node>) -> CellDirect {
         let Some(n) = n else { return CellDirect::default() };
-        let plain = n.namespaces().len() <= n.document().root_element().namespaces().len();
+        let plain = binds_as_root(n);
         let text = &n.document().input_text()[n.range()];
         if let Some(d) = self.interned_tc.get(text).filter(|_| plain) {
             return d.clone();
@@ -4394,6 +4417,52 @@ mod tests {
         let r = super::raw(named("r"));
         assert!(r.contains(r#"xmlns="urn:d""#) && r.contains(r#"xmlns:x="urn:x""#), "{r}");
         roxmltree::Document::parse(&format!(r#"<w:root xmlns:w="urn:w">{r}</w:root>"#)).expect("parses under the root's namespaces");
+    }
+
+    /// Property XML written alike is read once only where its prefixes are bound alike: a paragraph that binds a prefix
+    /// again, and a header whose root binds it otherwise, read their own.
+    #[test]
+    fn properties_written_alike_are_shared_only_where_they_mean_the_same() {
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let ppr = r#"<w:pPr><x:jc w:val="right"/></w:pPr>"#;
+        let row = r#"<w:tbl><w:tblGrid><w:gridCol w:w="1000"/></w:tblGrid><w:tr><w:trPr><x:tblHeader/></w:trPr><w:tc><w:p/></w:tc></w:tr></w:tbl>"#;
+        let files = [
+            (
+                "[Content_Types].xml".to_string(),
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_string(),
+            ),
+            (
+                "_rels/.rels".to_string(),
+                format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="word/document.xml"/></Relationships>"#),
+            ),
+            (
+                "word/_rels/document.xml.rels".to_string(),
+                format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId3" Type="{rel}/header" Target="header1.xml"/></Relationships>"#),
+            ),
+            ("word/header1.xml".to_string(), format!(r#"<w:hdr xmlns:w="{w}" xmlns:x="{w}">{row}<w:p/></w:hdr>"#)),
+            (
+                "word/document.xml".to_string(),
+                format!(
+                    r#"<w:document xmlns:w="{w}" xmlns:r="{rel}" xmlns:x="urn:x"><w:body>{row}<w:p>{ppr}</w:p><w:p xmlns:x="{w}">{ppr}</w:p><w:sectPr><w:headerReference w:type="default" r:id="rId3"/></w:sectPr></w:body></w:document>"#
+                ),
+            ),
+        ];
+        let files: Vec<(&str, &str)> = files.iter().map(|(n, x)| (n.as_str(), x.as_str())).collect();
+        let bytes = crate::layout::tests::package_bytes(&files).expect("a package");
+        let (doc, _) = crate::docx::read_editable(&bytes).expect("reads for editing");
+        let header_row = |blocks: &[crate::docx::Block]| match blocks.first() {
+            Some(crate::docx::Block::Table(t)) => t.rows[0].header,
+            _ => panic!("a table"),
+        };
+        let jc = |k: usize| match &doc.sections[0].blocks[k] {
+            crate::docx::Block::Para(p) => p.style.jc,
+            crate::docx::Block::Table(_) => panic!("a paragraph"),
+        };
+        assert!(!header_row(&doc.sections[0].blocks), "x:tblHeader is foreign in the body");
+        assert!(header_row(doc.stories.values().next().expect("the header")), "x:tblHeader is a header row in the header");
+        assert_ne!(jc(1), crate::document::format::Jc::Right, "x:jc is foreign in the first paragraph");
+        assert_eq!(jc(2), crate::document::format::Jc::Right, "the second paragraph binds x to the main namespace");
     }
 
     #[test]
