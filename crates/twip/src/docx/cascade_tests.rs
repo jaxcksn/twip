@@ -92,3 +92,32 @@ fn lists_number_and_link_as_the_xml_path_does() {
         assert_eq!(typed.value(&c, ListId(list), ilvl), frozen.value(&res.numbering, &res.styles, list, ilvl), "{list} {ilvl}");
     }
 }
+
+#[test]
+fn a_list_numbering_with_its_overrides_alone_counts_on_its_own() {
+    let numbering = format!(
+        r#"<w:numbering {NS}><w:abstractNum w:abstractNumId="1"><w:numStyleLink w:val="Missing"/></w:abstractNum><w:num w:numId="2"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0">{}</w:lvlOverride></w:num><w:num w:numId="3"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0">{}</w:lvlOverride></w:num><w:num w:numId="4"><w:lvlOverride w:ilvl="1">{}</w:lvlOverride></w:num></w:numbering>"#,
+        level(0, "decimal", "%1)", ""),
+        level(0, "upperLetter", "%1.", ""),
+        level(1, "lowerRoman", "%2", ""),
+    );
+    let colours = ThemeColours::default();
+    let res = Resolver::new(Styles::parse(None, colours), Numbering::parse(Some(&numbering), &colours), ThemeFonts::default());
+    let c = Cascade::new(
+        Rc::new(StyleHolders::parse(None).sheet),
+        Rc::new(ListHolders::parse(Some(&numbering)).lists()),
+        ThemeFonts::default(),
+        colours,
+        Rules::default(),
+        super::style_xml::other_regions,
+    );
+    let (mut frozen, mut typed) = (crate::docx::numbering::Counters::default(), Counters::default());
+    let steps = [(2, 0, "1)"), (2, 0, "2)"), (3, 0, "A."), (2, 0, "3)"), (4, 1, "i"), (4, 1, "ii"), (3, 0, "B.")];
+    for (list, ilvl, want) in steps {
+        assert!(c.level(ListId(list), ilvl).is_some(), "{list} {ilvl}");
+        assert_eq!(typed.next(&c, ListId(list), ilvl).as_deref(), Some(want), "{list} {ilvl}");
+        assert_eq!(frozen.next(&res.numbering, &res.styles, list, ilvl).as_deref(), Some(want), "{list} {ilvl}");
+        assert_eq!(typed.values(&c, ListId(list)), frozen.values(&res.numbering, &res.styles, list), "{list} {ilvl}");
+    }
+    assert_eq!(typed.next(&c, ListId(9), 0), None);
+}
