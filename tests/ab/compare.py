@@ -14,9 +14,10 @@ process-local ids (tests on several threads allocate them in any order), protect
 made with it, and the order of the parts (the writer writes some in hash-map order). The report says how many
 matched only that way.
 
-Both builds read the head's fixtures. The base is built in its own worktree (target/ab/base) with its own target
-folder, so the two builds never share one. A comparison the base cannot produce (its tests have no such hook) is
-reported and skipped.
+Both builds read the head's fixtures; they are copied into the base's worktree for its tests. The base is built in
+its own worktree (target/ab/base) with its own target folder, so the two builds never share one. A comparison the
+base cannot produce (its sources name no such hook) is reported and skipped; a base that has the hook and produces
+nothing fails the run.
 
 Run: python3 -I tests/ab/compare.py <base revision> [--only geometry,saves,...] [--compare-only]
 (`--compare-only` compares what target/ab already holds, without building or running anything.)
@@ -27,6 +28,7 @@ import filecmp
 import io
 import os
 import re
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -44,6 +46,13 @@ TESTS = {
     "stripped": "editing::tests::stripped",
 }
 REPORTS = {"alloc", "stripped"}
+HOOKS = {
+    "fidelity": "TWIP_FIDELITY_OUT",
+    "scenarios": "TWIP_SCENARIO_OUT",
+    "reuse": "TWIP_REUSE_OUT",
+    "alloc": "TWIP_ALLOC_OUT",
+    "stripped": "TWIP_STRIPPED_OUT",
+}
 
 
 def sh(args, cwd, env=None, check=True, out=None):
@@ -56,12 +65,24 @@ def sh(args, cwd, env=None, check=True, out=None):
 
 
 def worktree(rev):
+    """The base checked out in its own worktree, reading the head's fixtures like the head does."""
     path = WORK / "base"
     if not (path / ".git").exists():
         sh(["git", "worktree", "add", "--detach", "--force", str(path), rev], REPO)
     else:
         sh(["git", "checkout", "--detach", "--force", rev], path)
+    staged = path / FIXTURES.relative_to(REPO)
+    shutil.rmtree(staged, ignore_errors=True)
+    shutil.copytree(FIXTURES, staged)
     return path
+
+
+def has_hook(src, w):
+    """Whether the tree at `src` writes the output `w` reads, so a missing output is a failure and not a gap."""
+    if w not in HOOKS:
+        return True
+    hook = HOOKS[w].encode()
+    return any(hook in p.read_bytes() for p in (src / "crates" / "twip" / "src").rglob("*.rs"))
 
 
 def produce(side, src, what):
@@ -84,7 +105,8 @@ def produce(side, src, what):
             TWIP_ALLOC_OUT=str(out / "alloc.txt"),
             TWIP_STRIPPED_OUT=str(out / "stripped.txt"),
         )
-        sh(["cargo", "nextest", "run", "-p", "twip", "--lib", "--no-fail-fast", *tests], src, env, check=False)
+        code = sh(["cargo", "nextest", "run", "-p", "twip", "--lib", "--no-fail-fast", *tests], src, env, check=False)
+        (out / "tests.status").write_text(str(code), encoding="utf-8")
 
 
 CLOCK = re.compile(rb"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
@@ -127,14 +149,20 @@ def differences(a, b):
     return out
 
 
-def report(what):
-    """Compares what target/ab/base and target/ab/head hold; true when any gated output differs."""
+def report(what, base_src):
+    """Compares what target/ab/base and target/ab/head hold; true when any gated output differs or is missing."""
     failed = False
     paths = {"geometry": "geometry", "saves": "saves", "fidelity": "fidelity", "scenarios": "scenarios", "reuse": "reuse.txt", "alloc": "alloc.txt", "stripped": "stripped.txt"}
     for w in what:
         a, b = WORK / "base" / paths[w], WORK / "head" / paths[w]
         if not a.exists():
-            print(f"{w}: the base produces nothing to compare; skipped")
+            if has_hook(base_src, w):
+                status = WORK / "base" / "tests.status"
+                code = status.read_text(encoding="utf-8") if status.exists() else "not run"
+                print(f"{w}: the base has the hook but produced nothing (tests exited {code})")
+                failed = True
+            else:
+                print(f"{w}: the base has no such hook; skipped")
             continue
         if not b.exists():
             print(f"{w}: the head produced nothing")
@@ -164,13 +192,14 @@ def main():
     rev = args[0]
     what = args[args.index("--only") + 1].split(",") if "--only" in args else ALL
     if "--compare-only" in args:
-        sys.exit(1 if report(what) else 0)
+        sys.exit(1 if report(what, WORK / "base") else 0)
     for side in ("base", "head"):
         sh(["rm", "-rf", str(WORK / side)], REPO)
         (WORK / side).mkdir(parents=True)
-    produce("base", worktree(rev), what)
+    base = worktree(rev)
+    produce("base", base, what)
     produce("head", REPO, what)
-    sys.exit(1 if report(what) else 0)
+    sys.exit(1 if report(what, base) else 0)
 
 
 
