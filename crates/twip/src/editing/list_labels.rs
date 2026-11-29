@@ -220,6 +220,9 @@ impl Editor {
         }
         let Some(t) = self.label_target.take() else { return Outcome::Unchanged("already so") };
         let label = t.direct.props().map_or_else(CharProps::default, |p| (**p).clone());
+        if label == lvl.char {
+            return Outcome::Unchanged("already so");
+        }
         let edited = labelled(&lvl, label, &t.set, level, write_own.then_some(&num).ok_or(&def));
         let colours = c.colours;
         let same = match &edited {
