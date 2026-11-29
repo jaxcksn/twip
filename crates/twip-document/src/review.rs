@@ -890,42 +890,96 @@ impl Table {
     }
 }
 
-/// New revision, comment, paragraph and durable ids for this document, past every id it was read with.
+/// New revision, comment, paragraph and durable ids for this document, none of them one it was read with: past every
+/// id read, then, once past the end of their range, those between that it doesn't hold.
 #[derive(Clone, Debug, PartialEq)]
 pub struct IdCounter {
-    next_revision: i64,
-    next_para: u32,
+    revisions: IdSpace,
+    paras: IdSpace,
 }
 
 impl Default for IdCounter {
     fn default() -> IdCounter {
-        IdCounter { next_revision: 1, next_para: 1 }
+        IdCounter { revisions: IdSpace::new(1, i64::MAX - 1), paras: IdSpace::new(1, 0x7FFF_FFFF) }
     }
 }
 
 impl IdCounter {
-    /// Keeps new ids past a `w:id` read from the document.
+    /// Keeps new ids off a `w:id` read from the document.
     pub fn saw_revision(&mut self, id: i64) {
-        self.next_revision = self.next_revision.max(id.saturating_add(1));
+        self.revisions.saw(id);
     }
 
-    /// Keeps new paragraph and durable ids past one read (`w14:paraId`, `w16cid:durableId`).
+    /// Keeps new paragraph and durable ids off one read (`w14:paraId`, `w16cid:durableId`).
     pub fn saw_para(&mut self, id: u32) {
-        self.next_para = self.next_para.max((id & 0x7FFF_FFFF).saturating_add(1));
+        self.paras.saw(i64::from(id & 0x7FFF_FFFF));
     }
 
     /// A revision or comment id: one sequence for both, as `w:id`s share one space in a document.
     pub fn next_revision_id(&mut self) -> i64 {
-        let id = self.next_revision;
-        self.next_revision = self.next_revision.saturating_add(1);
-        id
+        self.revisions.issue()
     }
 
     /// A `w14:paraId` or `w16cid:durableId`: unique in the document and below 0x80000000.
     pub fn next_para_id(&mut self) -> u32 {
-        let id = self.next_para;
-        self.next_para = if id >= 0x7FFF_FFFE { 1 } else { id + 1 };
-        id
+        self.paras.issue() as u32
+    }
+}
+
+/// One space of ids, `first..=last`.
+#[derive(Clone, Debug, PartialEq)]
+struct IdSpace {
+    next: i64,
+    first: i64,
+    last: i64,
+    /// The first id issued: around the space, the ids from it on were issued.
+    start: Option<i64>,
+    /// The ids read; sorted once around.
+    read: Rc<Vec<i64>>,
+    around: bool,
+}
+
+impl IdSpace {
+    fn new(first: i64, last: i64) -> IdSpace {
+        IdSpace { next: first, first, last, start: None, read: Rc::default(), around: false }
+    }
+
+    fn saw(&mut self, id: i64) {
+        let read = Rc::make_mut(&mut self.read);
+        if !self.around {
+            read.push(id);
+            self.next = self.next.max(id.saturating_add(1));
+        } else if let Err(k) = read.binary_search(&id) {
+            read.insert(k, id);
+        }
+    }
+
+    fn issue(&mut self) -> i64 {
+        loop {
+            if self.next > self.last || self.around && Some(self.next) == self.start {
+                self.wrap();
+            }
+            let id = self.next;
+            self.next += 1;
+            if self.around && self.read.binary_search(&id).is_ok() {
+                continue;
+            }
+            self.start.get_or_insert(id);
+            return id;
+        }
+    }
+
+    fn wrap(&mut self) {
+        if self.around {
+            // Every id held or issued: 2^31 paragraphs or 2^63 revisions, more than a document holds or a session
+            // makes, so never reached; ids repeat from here.
+            (self.read, self.start) = (Rc::default(), None);
+        } else {
+            let read = Rc::make_mut(&mut self.read);
+            read.sort_unstable();
+            read.dedup();
+        }
+        (self.around, self.next) = (true, self.first);
     }
 }
 
@@ -1047,6 +1101,15 @@ mod tests {
         assert_eq!(ids.next_revision_id(), 43);
         assert_eq!(ids.next_para_id(), 0x11);
         assert!(ids.next_para_id() < 0x8000_0000);
+    }
+
+    #[test]
+    fn ids_past_the_end_of_their_range_take_those_unread() {
+        let mut ids = IdCounter::default();
+        [i64::MAX, 1, 3].into_iter().for_each(|id| ids.saw_revision(id));
+        assert_eq!([ids.next_revision_id(), ids.next_revision_id(), ids.next_revision_id()], [2, 4, 5]);
+        [0x7FFF_FFFE, 1, 3].into_iter().for_each(|id| ids.saw_para(id));
+        assert_eq!([ids.next_para_id(), ids.next_para_id(), ids.next_para_id()], [0x7FFF_FFFF, 2, 4]);
     }
 
     #[test]
