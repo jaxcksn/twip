@@ -95,6 +95,29 @@ fn typing_tracked(bencher: Bencher) {
     at_random_places(bencher, Input::Typing, true);
 }
 
+/// A row inserted below a cell's in `FX-TBL-LARGE.docx`, laid out through the caret's page; undone between samples.
+/// Budget: p95 at most 50 ms.
+#[divan::bench(ignore = cfg!(codspeed_build), sample_size = 1)]
+fn insert_row(bencher: Bencher) {
+    use twip::api::command::{InsertRows, VerticalSide};
+    let fonts = crate::fonts();
+    let e = open("editor/FX-TBL-LARGE.docx", &fonts);
+    let mut paras = Vec::new();
+    e.document().sections.iter().for_each(|s| super::paragraphs(&s.blocks, 0, &mut paras));
+    let &(para, _, _) = paras.iter().filter(|p| p.2 > 0).nth(20).expect("a cell paragraph");
+    let (e, mut inserted) = (RefCell::new(e), false);
+    bencher
+        .with_inputs(|| {
+            let mut e = e.borrow_mut();
+            if std::mem::replace(&mut inserted, true) {
+                e.execute(Command::Undo(Default::default()), &fonts);
+            }
+            caret(&mut e, para, 0);
+            while e.idle(&fonts) {}
+        })
+        .bench_local_values(|()| e.borrow_mut().execute(Command::InsertRows(InsertRows { side: VerticalSide::Below, count: Some(1) }), &fonts));
+}
+
 /// Typing at the end of a top-level paragraph and of the most deeply nested cell's (depth 7), the last keystroke
 /// undone between samples so the paragraph keeps its length: what differs is depth. Budget: depth 7 at most 1.5
 /// times depth 1.

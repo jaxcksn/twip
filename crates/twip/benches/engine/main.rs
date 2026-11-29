@@ -6,6 +6,7 @@
 mod drags;
 mod editing;
 mod frames;
+mod growth;
 mod hostile;
 mod layout;
 mod load;

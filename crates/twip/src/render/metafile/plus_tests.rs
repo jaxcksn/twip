@@ -1,8 +1,6 @@
 //! The EMF+ player: records drawn into a log and on the CPU, and hostile files.
 
-use std::time::Instant;
-
-use super::tests::{BLUE, Emf, GREEN, RED, WHITE, at, counted, drawn, le, log, pixels, stand_in, survives, within};
+use super::tests::{BLUE, Emf, GREEN, RED, WHITE, at, counted, drawn, le, log, pixels, stand_in, survives};
 
 /// `EmfPlusGraphicsVersion`.
 const V: u32 = 0xDBC0_1002;
@@ -538,7 +536,7 @@ fn a_deep_region_reads_bounded() {
     }
     let ops = survives(&plus(start(), &[object(4, 1, &region), rec(0x4034, 1, &[]), rec(0x4013, 0x8001, &u32s(&[OPAQUE_RED]))]).bytes());
     assert!(drawn(&ops).is_empty());
-    // The deepest a region within the bound nests still plays, quickly.
+    // The deepest a region within the bound nests still plays.
     let mut region = u32s(&[V, 16_000]);
     for _ in 0..8_000 {
         region.extend(u32s(&[3]));
@@ -623,15 +621,13 @@ fn nested(k: usize, levels: usize, records: usize) -> Vec<u8> {
     inner
 }
 
-/// The picture drawn at 100 × 100 pixels on the CPU, in at most `secs` seconds optimised (the renderer unoptimised,
-/// as tests build it, takes about twelve times as long).
-fn drawn_within(d: &[u8], secs: u64) {
-    drawn_at_within(d, (100, 100), secs);
+/// The picture drawn at 100 × 100 pixels on the CPU.
+fn draws(d: &[u8]) {
+    draws_at(d, (100, 100));
 }
 
-fn drawn_at_within(d: &[u8], (w, h): (u32, u32), secs: u64) {
-    let secs = if cfg!(debug_assertions) { secs * 12 } else { secs };
-    within(secs, || crate::render::graphics::Graphics::metafile_pixels(d, w, h, None)).expect("draws");
+fn draws_at(d: &[u8], (w, h): (u32, u32)) {
+    crate::render::graphics::Graphics::metafile_pixels(d, w, h, None).expect("draws");
 }
 
 #[test]
@@ -639,11 +635,10 @@ fn metafiles_nest_a_bounded_depth_on_one_budget() {
     // Each level draws the one inside it a hundred times, ten levels deep, over a picture that draws nothing: each
     // record read, and each picture placed, is work all the same.
     let d = nested(100, 10, 50);
-    let start = Instant::now();
     let c = counted(&d);
-    assert!(c.calls <= super::MAX_WORK, "{} calls in {:?}", c.calls, start.elapsed());
+    assert!(c.calls <= super::MAX_WORK, "{} calls", c.calls);
     // Four levels of 60 over an empty picture (a 7 KB file that took 6.7 s and 5.6 GB to draw).
-    drawn_within(&nested(60, 4, 0), 1);
+    draws(&nested(60, 4, 0));
 }
 
 /// A small tiled path gradient (a triangle, its brush scaled by `scale`) filling the picture `fills` times.
@@ -663,8 +658,8 @@ fn tiled_mesh(fills: usize, scale: f32) -> Vec<u8> {
 #[test]
 fn meshes_are_priced_by_what_they_draw() {
     // 10 000 fills of a tiled path gradient (a 7.9 KB file that took 30 s), and 300 of one in tiles a tenth the size.
-    drawn_within(&tiled_mesh(10_000, 1.0), 2);
-    drawn_within(&tiled_mesh(300, 0.1), 2);
+    draws(&tiled_mesh(10_000, 1.0));
+    draws(&tiled_mesh(300, 0.1));
 }
 
 #[test]
@@ -676,7 +671,7 @@ fn shown_hotkeys_lay_out_in_linear_time() {
     d.extend(f32s(&[0.0, 0.0, 0.0, 0.0]));
     d.extend(&chars);
     let e = plus(start(), &[object(6, 1, &font(20.0)), object(7, 2, &format), rec(0x401C, 0x8001, &d)]);
-    within(2, || survives(&e.bytes()));
+    survives(&e.bytes());
 }
 
 #[test]
@@ -715,9 +710,8 @@ fn a_path_gradient_with_many_points_is_bounded() {
     for _ in 0..20 {
         r.push(rec(0x400A, 2, &[u32s(&[2, 1]), f32s(&[0.0, 0.0, 100.0, 100.0])].concat()));
     }
-    let start = Instant::now();
     let c = counted(&plus(Emf::default(), &[vec![header(false)], r].concat()).bytes());
-    assert!(c.elements <= super::MAX_WORK + (1 << 20), "{} elements in {:?}", c.elements, start.elapsed());
+    assert!(c.elements <= super::MAX_WORK + (1 << 20), "{} elements", c.elements);
 }
 
 #[test]
@@ -916,9 +910,8 @@ fn dashes_corners_and_strips_stay_within_the_budget() {
     for _ in 0..20 {
         r.push(line.clone());
     }
-    let start = Instant::now();
     let c = counted(&plus(super::tests::Emf::default(), &[vec![header(false)], r].concat()).bytes());
-    assert!(c.elements <= super::MAX_WORK + (1 << 21), "{} elements in {:?}", c.elements, start.elapsed());
+    assert!(c.elements <= super::MAX_WORK + (1 << 21), "{} elements", c.elements);
 }
 
 #[test]
@@ -928,8 +921,8 @@ fn meshes_cost_their_share_of_the_picture_whatever_its_frame() {
     let mut d = tiled_mesh(20_000, 1.0);
     d[32..40].copy_from_slice(&super::tests::le(&[25, 25]));
     assert!(super::emf::Header::read(&d).is_some_and(|h| h.size.width < 1.0), "a tiny frame");
-    drawn_at_within(&d, (288, 144), 2);
-    drawn_at_within(&d, (1152, 576), 8);
+    draws_at(&d, (288, 144));
+    draws_at(&d, (1152, 576));
 }
 
 #[test]
@@ -952,9 +945,9 @@ fn saves_and_containers_nest_bounded_both_ways() {
         r.push(fill_rects(OPAQUE_RED, &[[0.0, 0.0, 10.0, 10.0]]));
     }
     let d = plus(start(), &r).bytes();
-    let c = within(5, || counted(&d));
+    let c = counted(&d);
     assert!(c.calls <= super::MAX_WORK, "{} calls", c.calls);
-    drawn_within(&d, 2);
+    draws(&d);
 }
 
 // ---------------- hostile pens ----------------
@@ -976,7 +969,7 @@ fn dashes_of_a_thousandth_of_a_width_on_a_long_line_stroke_solid() {
     let mut line = u32s(&[2]);
     line.extend(f32s(&[0.0, 0.0, 1e5, 0.0]));
     let d = plus(super::tests::Emf::default(), &[header(false), object(2, 1, &pen), rec(0x400D, 1, &line)]).bytes();
-    let c = within(2, || counted(&d));
+    let c = counted(&d);
     assert!(c.elements <= 64, "{} elements", c.elements);
 }
 
@@ -1010,7 +1003,7 @@ fn miter_corners_between_huge_curves_are_bounded() {
         let mut path = u32s(&[(1 + 3 * k) as u32]);
         path.extend(f32s(&pts));
         let d = plus(super::tests::Emf::default(), &[header(false), object(2, 1, &pen), rec(0x4019, 1, &path)]).bytes();
-        let c = within(5, || counted(&d));
+        let c = counted(&d);
         assert!(c.elements <= super::MAX_WORK + (1 << 21), "{k}: {} elements", c.elements);
     }
 }

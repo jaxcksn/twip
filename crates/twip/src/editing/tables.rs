@@ -1324,7 +1324,9 @@ impl Editor {
     }
 }
 
-pub(super) fn cuts_region(t: &Table, r0: usize, r1: usize, within: bool) -> bool {
+/// Whether rows `r0..=r1` take part of a row control's rows: with `within`, of any control not wholly theirs; without, of
+/// one that also has rows outside them.
+pub fn cuts_region(t: &Table, r0: usize, r1: usize, within: bool) -> bool {
     let all = control_rows(&t.rows);
     let picked = control_rows(t.rows.iter().take(r1.saturating_add(1)).skip(r0));
     picked.iter().any(|(c, &(_, _, n))| {

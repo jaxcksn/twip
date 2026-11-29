@@ -77,56 +77,40 @@ fn a_rich_field_result_links_only_to_addresses_to_follow() {
 }
 
 #[test]
-fn bookmarks_in_one_paragraph_are_found_in_linear_time() {
-    fn time(n: usize) -> std::time::Duration {
-        let starts: String = (0..n).map(|i| format!(r#"<w:bookmarkStart w:id="{i}" w:name="b{i}"/>"#)).collect();
-        let ends: String = (0..n).map(|i| format!(r#"<w:bookmarkEnd w:id="{i}"/>"#)).collect();
-        // A REF to the last bookmark, so bookmark texts are found.
-        let refs = format!(
-            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> REF b{} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
-            n - 1
-        );
-        let bytes = blank_body(&format!("<w:p>{starts}<w:r><w:t>x</w:t></w:r>{ends}</w:p>{refs}"));
-        let t = std::time::Instant::now();
-        let (doc, _) = crate::docx::read_editable(&bytes).expect("reads");
-        let took = t.elapsed();
-        let Some(Block::Para(p)) = doc.sections[0].blocks.get(1) else { panic!("the reference") };
-        let value = p.inlines.iter().find_map(|i| if let Inline::FieldBegin { value, .. } = i { value.clone() } else { None });
-        assert_eq!(value.as_deref(), Some("x"), "the REF shows its bookmark's text");
-        took
-    }
-    let small = (0..3).map(|_| time(1_000)).min().unwrap_or_default();
-    let large = (0..3).map(|_| time(8_000)).min().unwrap_or_default();
-    // 8x the bookmarks should cost about 8x; quadratic is about 64x.
-    assert!(large < small * 24 + std::time::Duration::from_millis(50), "{small:?} for 1000, {large:?} for 8000");
+fn a_reference_finds_the_last_of_many_bookmarks_in_one_paragraph() {
+    let n = 1_000;
+    let starts: String = (0..n).map(|i| format!(r#"<w:bookmarkStart w:id="{i}" w:name="b{i}"/>"#)).collect();
+    let ends: String = (0..n).map(|i| format!(r#"<w:bookmarkEnd w:id="{i}"/>"#)).collect();
+    // A REF to the last bookmark, so bookmark texts are found.
+    let refs = format!(
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> REF b{} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        n - 1
+    );
+    let bytes = blank_body(&format!("<w:p>{starts}<w:r><w:t>x</w:t></w:r>{ends}</w:p>{refs}"));
+    let (doc, _) = crate::docx::read_editable(&bytes).expect("reads");
+    let Some(Block::Para(p)) = doc.sections[0].blocks.get(1) else { panic!("the reference") };
+    let value = p.inlines.iter().find_map(|i| if let Inline::FieldBegin { value, .. } = i { value.clone() } else { None });
+    assert_eq!(value.as_deref(), Some("x"), "the REF shows its bookmark's text");
 }
 
 #[test]
-fn references_to_many_long_bookmarks_are_found_in_linear_time() {
-    fn time(n: usize) -> std::time::Duration {
-        // Bookmark i spans runs i.. to the end of the paragraph; each has a REF in a paragraph of its own.
-        let marked: String = (0..n).map(|i| format!(r#"<w:bookmarkStart w:id="{i}" w:name="b{i}"/><w:r><w:t>{}</w:t></w:r>"#, i % 10)).collect();
-        let ends: String = (0..n).map(|i| format!(r#"<w:bookmarkEnd w:id="{i}"/>"#)).collect();
-        let refs: String = (0..n)
-            .map(|i| {
-                format!(
-                    r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> REF b{i} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
-                )
-            })
-            .collect();
-        let bytes = blank_body(&format!("<w:p>{marked}{ends}</w:p>{refs}"));
-        let t = std::time::Instant::now();
-        let (doc, _) = crate::docx::read_editable(&bytes).expect("reads");
-        let took = t.elapsed();
-        let Some(Block::Para(p)) = doc.sections[0].blocks.get(n - 1) else { panic!("the references") };
-        let value = p.inlines.iter().find_map(|i| if let Inline::FieldBegin { value, .. } = i { value.clone() } else { None });
-        assert_eq!(value, Some(format!("{}{}", (n - 2) % 10, (n - 1) % 10)), "a REF shows its bookmark's text");
-        took
-    }
-    let small = (0..3).map(|_| time(500)).min().unwrap_or_default();
-    let large = (0..3).map(|_| time(4_000)).min().unwrap_or_default();
-    // 8x the bookmarks should cost about 8x; quadratic is about 64x.
-    assert!(large < small * 24 + std::time::Duration::from_millis(50), "{small:?} for 500, {large:?} for 4000");
+fn references_to_many_long_bookmarks_show_their_text() {
+    let n = 500;
+    // Bookmark i spans runs i.. to the end of the paragraph; each has a REF in a paragraph of its own.
+    let marked: String = (0..n).map(|i| format!(r#"<w:bookmarkStart w:id="{i}" w:name="b{i}"/><w:r><w:t>{}</w:t></w:r>"#, i % 10)).collect();
+    let ends: String = (0..n).map(|i| format!(r#"<w:bookmarkEnd w:id="{i}"/>"#)).collect();
+    let refs: String = (0..n)
+        .map(|i| {
+            format!(
+                r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> REF b{i} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
+            )
+        })
+        .collect();
+    let bytes = blank_body(&format!("<w:p>{marked}{ends}</w:p>{refs}"));
+    let (doc, _) = crate::docx::read_editable(&bytes).expect("reads");
+    let Some(Block::Para(p)) = doc.sections[0].blocks.get(n - 1) else { panic!("the references") };
+    let value = p.inlines.iter().find_map(|i| if let Inline::FieldBegin { value, .. } = i { value.clone() } else { None });
+    assert_eq!(value, Some(format!("{}{}", (n - 2) % 10, (n - 1) % 10)), "a REF shows its bookmark's text");
 }
 
 #[test]

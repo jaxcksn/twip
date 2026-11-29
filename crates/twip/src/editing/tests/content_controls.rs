@@ -609,3 +609,16 @@ fn a_date_control_without_its_xml_keeps_its_locale_when_its_calendar_is_set() {
     let s = date_settings(&again.document().controls[&k].props).expect("a date control");
     assert_eq!((s.locale.as_deref(), s.calendar.as_str()), (Some("de-DE"), "hijri"));
 }
+
+#[test]
+fn a_paragraphs_fields_and_controls_are_its_elements() {
+    let n = 500;
+    let body = format!(
+        "<w:p>{}{}</w:p>",
+        "<w:fldSimple w:instr=\" PAGEREF x \"><w:r><w:t xml:space=\"preserve\">5 </w:t></w:r></w:fldSimple>".repeat(n),
+        "<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent><w:r><w:t xml:space=\"preserve\">x </w:t></w:r></w:sdtContent></w:sdt>".repeat(n)
+    );
+    let e = Editor::open(&blank_body(&body), fonts()).expect("opens");
+    let para = para_id(&e, 0);
+    assert_eq!(crate::editing::elements::in_para(e.document(), e.index(), para).len(), 2 * n);
+}
