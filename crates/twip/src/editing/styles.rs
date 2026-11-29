@@ -326,7 +326,11 @@ pub(super) fn para_over(p: &ParaProps, q: &ParaProps) -> ParaProps {
     take("outlineLvl", p.outline_level.is_some(), &mut |r| r.outline_level = p.outline_level);
     take("collapsed", p.collapsed.is_some(), &mut |r| r.collapsed = p.collapsed);
     // What each keeps beside its children: the written ones' `p`'s
-    let Some(theirs) = foreign else { return r };
+    if foreign.is_none() && q.foreign.is_none() {
+        return r;
+    }
+    let none = crate::format::ForeignProps::default();
+    let theirs = foreign.unwrap_or(&none);
     let mut f = q.foreign.as_deref().cloned().unwrap_or_default();
     let of = |n: &crate::format::QName| written.contains(&&*n.local);
     f.attributes.retain(|a| !a.on.as_ref().is_some_and(of));
