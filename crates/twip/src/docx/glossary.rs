@@ -90,19 +90,19 @@ fn remap_xml<'a>(xml: &'a str, style: impl Fn(&str) -> String, num: impl Fn(i64)
 /// Adds the glossary's styles and lists to the document's tables and returns how their ids map.
 pub fn merge_tables(styles: &mut Styles, numbering: &mut Numbering, glossary_styles: Styles, glossary_numbering: Numbering) -> GlossaryMap {
     let mut map = GlossaryMap::default();
-    let fresh = |ids: Vec<i64>, from: i64, m: &mut IdMap<i64>| {
-        for (k, g) in ids.into_iter().enumerate() {
-            m.insert(g, from + k as i64);
+    let fresh = |ids: Vec<i64>, free: &mut dyn Iterator<Item = i64>, m: &mut IdMap<i64>| {
+        for (g, id) in ids.into_iter().zip(free) {
+            m.insert(g, id);
         }
     };
     let sorted = |mut v: Vec<i64>| {
         v.sort_unstable();
         v
     };
-    let next_abstract = numbering.abstracts.keys().max().map_or(0, |m| m + 1);
-    fresh(sorted(glossary_numbering.abstracts.keys().copied().collect()), next_abstract, &mut map.abstracts);
-    let next_num = numbering.nums.keys().max().map_or(1, |m| m + 1).max(1);
-    fresh(sorted(glossary_numbering.nums.keys().copied().collect()), next_num, &mut map.nums);
+    let mut free = crate::format::FreeIds::new(numbering.abstracts.keys().max().copied(), 0, |id| numbering.abstracts.contains_key(&id));
+    fresh(sorted(glossary_numbering.abstracts.keys().copied().collect()), &mut free, &mut map.abstracts);
+    let mut free = crate::format::FreeIds::new(numbering.nums.keys().max().copied(), 1, |id| numbering.nums.contains_key(&id));
+    fresh(sorted(glossary_numbering.nums.keys().copied().collect()), &mut free, &mut map.nums);
 
     // Style names compare as names do in the styles part: without case.
     let name = |id: &str, n: &str| if n.is_empty() { id.to_lowercase() } else { n.to_lowercase() };
@@ -156,16 +156,14 @@ pub fn merge_tables(styles: &mut Styles, numbering: &mut Numbering, glossary_sty
 /// and character style mapped; the definitions (their style links mapped) and lists join under ids past the document's.
 pub fn merge_definitions(styles: &mut StyleSheet, lists: &mut Lists, glossary_styles: &StyleSheet, glossary_lists: &Lists) -> GlossaryMap {
     let mut map = GlossaryMap::default();
-    let fresh = |mut ids: Vec<i64>, from: i64, m: &mut IdMap<i64>| {
+    let fresh = |mut ids: Vec<i64>, free: &mut dyn Iterator<Item = i64>, m: &mut IdMap<i64>| {
         ids.sort_unstable();
-        for (k, g) in ids.into_iter().enumerate() {
-            m.insert(g, from + k as i64);
+        for (g, id) in ids.into_iter().zip(free) {
+            m.insert(g, id);
         }
     };
-    let next_def = lists.defs.keys().max().map_or(0, |m| m.0 + 1);
-    fresh(glossary_lists.defs.keys().map(|k| k.0).collect(), next_def, &mut map.abstracts);
-    let next_list = lists.lists.keys().max().map_or(1, |m| m.0 + 1).max(1);
-    fresh(glossary_lists.lists.keys().map(|k| k.0).collect(), next_list, &mut map.nums);
+    fresh(glossary_lists.defs.keys().map(|k| k.0).collect(), &mut lists.free_def_ids(std::iter::empty()), &mut map.abstracts);
+    fresh(glossary_lists.lists.keys().map(|k| k.0).collect(), &mut lists.free_list_ids(std::iter::empty()), &mut map.nums);
 
     // Style names compare as names do in the styles part: without case
     let name = |s: &crate::format::Style| match s.name.as_deref().filter(|n| !n.is_empty()) {
@@ -434,5 +432,36 @@ mod tests {
         assert_eq!(sheet.get("~g~NoteChar").and_then(|s| s.link.as_deref()), Some("Note"));
         let def = lists.defs.values().next().expect("the glossary's definition");
         assert_eq!(def.style_link.as_deref(), Some("~g~Steps"));
+    }
+
+    #[test]
+    fn a_glossary_past_the_highest_list_ids_takes_the_lowest_free() {
+        use crate::document::paragraph::ListId;
+        use crate::docx::definitions::{ListHolders, StyleHolders};
+        use crate::docx::list_xml::NumberingXml;
+        use crate::docx::style_xml::StylesPart;
+        use crate::docx::styles::Styles;
+        use crate::format::ListDefId;
+        let w = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+        let max = i64::MAX;
+        let doc = format!(
+            r#"<w:numbering {w}><w:abstractNum w:abstractNumId="0"/><w:abstractNum w:abstractNumId="{max}"/><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="{max}"><w:abstractNumId w:val="{max}"/></w:num></w:numbering>"#
+        );
+        let glossary = format!(
+            r#"<w:numbering {w}><w:abstractNum w:abstractNumId="0"/><w:abstractNum w:abstractNumId="1"/><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#
+        );
+        let mut sheet = StyleHolders::parse(None).sheet;
+        let mut lists = ListHolders::parse(Some(&doc)).lists();
+        let map = super::merge_definitions(&mut sheet, &mut lists, &StyleHolders::parse(None).sheet, &ListHolders::parse(Some(&glossary)).lists());
+        assert_eq!([0, 1].map(|g| map.abstracts.view(&g)), [1, 2]);
+        assert_eq!([1, 2].map(|g| map.nums.view(&g)), [2, 3]);
+        assert_eq!(lists.defs.len(), 4);
+        assert_eq!(lists.lists.get(&ListId(max)).and_then(|l| l.def), Some(ListDefId(max)), "the document's own list stays");
+        assert_eq!(lists.lists.get(&ListId(3)).and_then(|l| l.def), Some(ListDefId(2)));
+
+        let colours = crate::docx::props::ThemeColours::default();
+        let mut numbering = super::Numbering::parse(Some(&doc), &colours);
+        let map = super::merge_tables(&mut Styles::default(), &mut numbering, Styles::default(), super::Numbering::parse(Some(&glossary), &colours));
+        assert_eq!(([0, 1].map(|g| map.abstracts.view(&g)), [1, 2].map(|g| map.nums.view(&g))), ([1, 2], [2, 3]), "the XML path's alike");
     }
 }

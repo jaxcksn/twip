@@ -653,12 +653,8 @@ impl Editor {
             return;
         }
         let mut next = (*res).clone();
-        let (ListDefId(mut free_abstract), ListId(mut free_num)) = next.cascade().lists.free_ids();
-        for l in &self.docx.added_lists {
-            free_abstract = free_abstract.max(l.abstract_id + 1);
-            free_num = free_num.max(l.num_id + 1);
-        }
-        let copy = Copied { theirs: &theirs, styles: &styles, lists: &lists, free: (free_abstract, free_num) };
+        let ours = res.cascade();
+        let copy = Copied { theirs: &theirs, styles: &styles, lists: &lists, here: &ours.lists, added: &self.docx.added_lists };
         #[cfg(test)]
         let was = (next.clone(), brought.clone());
         copy.apply(&mut next, brought);
@@ -713,13 +709,14 @@ pub(super) fn copied_list(theirs: &TypedDefs, n: i64, id: i64, def: i64, cx: &Cx
     Some(held.edited(v, set))
 }
 
-/// What a paste copies of another document's definitions: its lists and styles, by their ids there, and the
-/// definition and list ids free here from which they take theirs.
+/// What a paste copies of another document's definitions: its lists and styles, by their ids there, and this
+/// document's lists and the lists its edits added, among whose free ids they take theirs.
 struct Copied<'a> {
     theirs: &'a TypedDefs,
     styles: &'a [String],
     lists: &'a [i64],
-    free: (i64, i64),
+    here: &'a crate::format::Lists,
+    added: &'a [crate::docx::AddedList],
 }
 
 impl Copied<'_> {
@@ -729,7 +726,8 @@ impl Copied<'_> {
     /// written as read where that reads the same in this document's part, else from its definition. `brought` takes
     /// each list's and definition's id here (a list's 0 when it couldn't come).
     fn apply(&self, next: &mut Definitions, brought: &mut Lists) {
-        let (mut free_abstract, mut free_num) = self.free;
+        let (mut abstract_ids, mut num_ids) = super::lists::free_ids(self.here, self.added);
+        let (mut free_abstract, mut free_num) = (abstract_ids.next().unwrap_or(0), num_ids.next().unwrap_or(1));
         let ncx = next.typed().numbering.cx();
         let (theirs, their) = (self.theirs, &self.theirs.cascade.lists);
         let (mut defs, mut nums) = (Vec::new(), Vec::new());
@@ -749,7 +747,7 @@ impl Copied<'_> {
                     let id = v.id.0;
                     defs.push(held.edited(v, &set));
                     brought.abstracts.insert(a, id);
-                    free_abstract += 1;
+                    free_abstract = abstract_ids.next().unwrap_or(0);
                     id
                 }),
             };
@@ -760,7 +758,7 @@ impl Copied<'_> {
             let Some(held) = copied_list(theirs, n, free_num, new_a, &ncx) else { continue };
             brought.nums.insert(n, held.get().id.0);
             nums.push(held);
-            free_num += 1;
+            free_num = num_ids.next().unwrap_or(1);
         }
         // The definitions and lists, set at once
         if !defs.is_empty() || !nums.is_empty() {
@@ -966,7 +964,8 @@ pub(super) mod xml_route {
         let their_lists = &theirs.cascade.lists;
         let def_of = |n: i64| their_lists.lists.get(&ListId(n)).map(|l| l.def.map_or(-1, |d| d.0));
         let Lists { nums: num_map, abstracts: abstract_map } = brought;
-        let (mut free_abstract, mut free_num) = c.free;
+        let (mut abstract_ids, mut num_ids) = super::super::lists::free_ids(c.here, c.added);
+        let (mut free_abstract, mut free_num) = (abstract_ids.next().unwrap_or(0), num_ids.next().unwrap_or(1));
         for &n in c.lists {
             let Some(a) = def_of(n) else { continue };
             let new_a = match abstract_map.get(&a) {
@@ -983,7 +982,7 @@ pub(super) mod xml_route {
                     })?;
                     let id = next.set_abstract_xml(rebound_here(raw)?)?;
                     abstract_map.insert(a, id);
-                    free_abstract += 1;
+                    free_abstract = abstract_ids.next().unwrap_or(0);
                     Some(id)
                 }),
             };
@@ -1004,7 +1003,7 @@ pub(super) mod xml_route {
             match raw.and_then(rebound_here).and_then(|raw| next.set_num_xml(raw)) {
                 Some(id) => {
                     num_map.insert(n, id);
-                    free_num += 1;
+                    free_num = num_ids.next().unwrap_or(1);
                 }
                 None => {
                     num_map.insert(n, 0);

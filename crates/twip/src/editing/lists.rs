@@ -13,10 +13,10 @@ use crate::docx::list_xml::ListXml;
 use crate::docx::para_props::ParaXml;
 use crate::docx::props::ParaProps;
 use crate::docx::write::props::Cx;
-use crate::docx::{Block, Document, Inline, ListLabel, Paragraph};
+use crate::docx::{AddedList, Block, Document, Inline, ListLabel, Paragraph};
 use crate::font::Fonts;
 use crate::format::counters::Counters;
-use crate::format::{FontHint, FontRef, ListChoice, ListDef, ListDefId, ListLevel, Literal, MultiLevelType, NumberFormat, ParaEdit, ParaProp};
+use crate::format::{FontHint, FontRef, ListChoice, ListDef, ListDefId, ListLevel, Lists, Literal, MultiLevelType, NumberFormat, ParaEdit, ParaProp};
 use crate::layout::{ParaId, Unit};
 
 use super::commands::Outcome;
@@ -261,9 +261,11 @@ impl Editor {
     /// Adds a list of `levels`, returning its number id; 0 when it couldn't be added.
     fn add_new_list(&mut self, tx: &mut Tx, multi: MultiLevelType, levels: [Option<Rc<ListLevel>>; 9]) -> i64 {
         let Some(res) = self.doc.definitions.clone() else { return 0 };
-        let lists = res.cascade().lists.clone();
-        let abstract_id = lists.defs.keys().map(|k| k.0).chain(self.docx.added_lists.iter().map(|l| l.abstract_id)).max().unwrap_or(-1) + 1;
-        let num_id = lists.lists.keys().map(|k| k.0).chain(self.docx.added_lists.iter().map(|l| l.num_id)).max().unwrap_or(0) + 1;
+        let (abstract_id, num_id) = {
+            let ours = res.cascade();
+            let (mut abstract_ids, mut num_ids) = free_ids(&ours.lists, &self.docx.added_lists);
+            (abstract_ids.next().unwrap_or(0), num_ids.next().unwrap_or(1))
+        };
         let def = added_definition(abstract_id, multi, levels);
         let mut r = (*res).clone();
         let abstract_xml = def.xml(&r.colours(), &r.typed().numbering.cx()).into_owned();
@@ -389,6 +391,12 @@ pub(super) fn style_bullets_levels(style: &str) -> [Option<Rc<ListLevel>>; 9] {
     let mut levels: [Option<Rc<ListLevel>>; 9] = Default::default();
     levels[0] = Some(Rc::new(level));
     levels
+}
+
+/// The definition ids and list ids free in `lists` and among the lists an edit `added`, as [`Lists::free_def_ids`]
+/// and [`Lists::free_list_ids`] give them.
+pub(super) fn free_ids<'a>(lists: &'a Lists, added: &'a [AddedList]) -> (impl Iterator<Item = i64> + 'a, impl Iterator<Item = i64> + 'a) {
+    (lists.free_def_ids(added.iter().map(|l| l.abstract_id)), lists.free_list_ids(added.iter().map(|l| l.num_id)))
 }
 
 /// A new definition `id` of `levels`, related as `multi` says.

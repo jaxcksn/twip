@@ -357,14 +357,54 @@ impl Lists {
 
     /// A free definition id and list id: each past the highest, else (the highest the last there is) the lowest free.
     pub fn free_ids(&self) -> (ListDefId, ListId) {
-        let lowest = |from: i64, taken: &dyn Fn(i64) -> bool| (from..).find(|&id| !taken(id)).unwrap_or(from);
-        let def = self.defs.keys().max().map_or(0, |m| m.0.checked_add(1).unwrap_or_else(|| lowest(0, &|id| self.defs.contains_key(&ListDefId(id)))));
-        let list = self
-            .lists
-            .keys()
-            .max()
-            .map_or(1, |m| m.0.checked_add(1).map_or_else(|| lowest(1, &|id| self.lists.contains_key(&ListId(id))), |n| n.max(1)));
+        let def = self.free_def_ids(std::iter::empty()).next().unwrap_or(0);
+        let list = self.free_list_ids(std::iter::empty()).next().unwrap_or(1);
         (ListDefId(def), ListId(list))
+    }
+
+    /// The definition ids neither here nor in `also`, as [`FreeIds`] gives them from 0.
+    pub fn free_def_ids(&self, also: impl Iterator<Item = i64> + Clone) -> FreeIds<impl Fn(i64) -> bool> {
+        let highest = self.defs.keys().map(|k| k.0).chain(also.clone()).max();
+        FreeIds::new(highest, 0, move |id| self.defs.contains_key(&ListDefId(id)) || also.clone().any(|a| a == id))
+    }
+
+    /// The list ids neither here nor in `also`, as [`FreeIds`] gives them from 1.
+    pub fn free_list_ids(&self, also: impl Iterator<Item = i64> + Clone) -> FreeIds<impl Fn(i64) -> bool> {
+        let highest = self.lists.keys().map(|k| k.0).chain(also.clone()).max();
+        FreeIds::new(highest, 1, move |id| self.lists.contains_key(&ListId(id)) || also.clone().any(|a| a == id))
+    }
+}
+
+/// Ids not taken, each once: up from past a highest id, then (past `i64::MAX`) up from the lowest allowed.
+pub struct FreeIds<F> {
+    up: Option<i64>,
+    low: i64,
+    below: i64,
+    taken: F,
+}
+
+impl<F: Fn(i64) -> bool> FreeIds<F> {
+    /// The ids at least `min` that `taken` doesn't hold, from past `highest` (from `min` with none).
+    pub fn new(highest: Option<i64>, min: i64, taken: F) -> Self {
+        let up = highest.map_or(Some(min), |h| h.checked_add(1).map(|n| n.max(min)));
+        let below = up.unwrap_or(i64::MAX).max(min);
+        FreeIds { up, low: min, below, taken }
+    }
+}
+
+impl<F: Fn(i64) -> bool> Iterator for FreeIds<F> {
+    type Item = i64;
+
+    fn next(&mut self) -> Option<i64> {
+        while let Some(id) = self.up {
+            self.up = id.checked_add(1);
+            if !(self.taken)(id) {
+                return Some(id);
+            }
+        }
+        let id = (self.low..self.below).find(|&id| !(self.taken)(id))?;
+        self.low = id + 1;
+        Some(id)
     }
 }
 
@@ -575,5 +615,21 @@ pub fn list_jc(v: &str) -> ListJc {
         "lowKashida" => ListJc::LowKashida,
         "thaiDistribute" => ListJc::ThaiDistribute,
         _ => ListJc::Start,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FreeIds;
+
+    #[test]
+    fn free_ids_run_past_the_highest_then_from_the_lowest() {
+        let taken = [0, 2, 4, i64::MAX - 1];
+        let ids: Vec<i64> = FreeIds::new(Some(i64::MAX - 1), 0, |id| taken.contains(&id)).take(4).collect();
+        assert_eq!(ids, [i64::MAX, 1, 3, 5]);
+        let ids: Vec<i64> = FreeIds::new(Some(1), 0, |id| taken.contains(&id)).take(3).collect();
+        assert_eq!(ids, [3, 5, 6], "past the highest, skipping those taken");
+        assert_eq!(FreeIds::new(None, 1, |_| false).next(), Some(1));
+        assert_eq!(FreeIds::new(Some(-3), 1, |_| false).next(), Some(1));
     }
 }

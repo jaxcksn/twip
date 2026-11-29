@@ -745,15 +745,13 @@ impl Editor {
         }
         let mut next = res.clone();
         let r = Rc::make_mut(&mut next);
-        let ours = r.cascade();
-        let next_num = ours.lists.lists.keys().map(|k| k.0).chain(self.docx.added_lists.iter().map(|l| l.num_id)).max().unwrap_or(0).max(0) + 1;
-        let next_abstract =
-            ours.lists.defs.keys().map(|k| k.0).chain(self.docx.added_lists.iter().map(|l| l.abstract_id)).max().unwrap_or(-1).max(-1) + 1;
+        let ours = res.cascade();
+        let free = (&*ours.lists, &self.docx.added_lists[..]);
         #[cfg(test)]
         let was = r.clone();
-        let nums = copy_lists(r, &theirs, &used, (next_abstract, next_num));
+        let nums = copy_lists(r, &theirs, &used, free);
         #[cfg(test)]
-        xml_route::check(was, r, &theirs, &used, (next_abstract, next_num), &self.cx(), &nums);
+        xml_route::check(was, r, &theirs, &used, free, &self.cx(), &nums);
         let nums = nums.0;
         if nums.is_empty() {
             return Ok(());
@@ -1146,12 +1144,15 @@ fn own_list(r: &Definitions, n: i64, num: &str, def: &str) -> bool {
     ours.list_xml(n).is_some_and(|h| h == num) && def_of(&ours, n).and_then(|ha| ours.def_xml(ha)).is_some_and(|ha| ha == def)
 }
 
-/// Lists `used` of `theirs` (an imported document's definitions) added to `r` under the definition and list ids from
-/// `free` on, each definition once; a list `r` has as its own ([`own_list`], as `r` stands as each comes) stays. Each
+/// This document's lists and the lists its edits added, among whose free ids copied lists take theirs.
+type Free<'a> = (&'a crate::format::Lists, &'a [crate::docx::AddedList]);
+
+/// Lists `used` of `theirs` (an imported document's definitions) added to `r` under the definition and list ids free
+/// in `free`, each definition once; a list `r` has as its own ([`own_list`], as `r` stands as each comes) stays. Each
 /// is written as read where that reads the same in this document's numbering part, else from its definition. The list
 /// and definition ids they took, by their ids there.
-fn copy_lists(r: &mut Definitions, theirs: &TypedDefs, used: &[i64], free: (i64, i64)) -> (HashMap<i64, i64>, HashMap<i64, i64>) {
-    let (mut next_abstract, mut next_num) = free;
+fn copy_lists(r: &mut Definitions, theirs: &TypedDefs, used: &[i64], free: Free) -> (HashMap<i64, i64>, HashMap<i64, i64>) {
+    let (mut abstract_ids, mut num_ids) = super::lists::free_ids(free.0, free.1);
     let ncx = r.typed().numbering.cx();
     let (mut nums, mut abstracts) = (HashMap::new(), HashMap::new());
     for &n in used {
@@ -1163,8 +1164,7 @@ fn copy_lists(r: &mut Definitions, theirs: &TypedDefs, used: &[i64], free: (i64,
         let to_abstract = match abstracts.get(&num_def) {
             Some(&id) => id,
             None => {
-                let id = next_abstract;
-                next_abstract += 1;
+                let id = abstract_ids.next().unwrap_or(0);
                 if let Some((held, v)) = super::import::copied_def(theirs, num_def, id, &ncx) {
                     r.set_list_def(held.edited(v, &[]));
                 }
@@ -1172,8 +1172,7 @@ fn copy_lists(r: &mut Definitions, theirs: &TypedDefs, used: &[i64], free: (i64,
                 id
             }
         };
-        let to = next_num;
-        next_num += 1;
+        let to = num_ids.next().unwrap_or(1);
         if let Some(held) = super::import::copied_list(theirs, n, to, to_abstract, &ncx) {
             r.set_list(held);
         }
@@ -1212,19 +1211,12 @@ mod xml_route {
     /// [`copy_lists`] over the definitions' XML, the document's main part's namespaces `cx` reading it; with `rebind`,
     /// their own part's reading it, and each element declaring the namespaces it has there that this document's
     /// numbering part lacks.
-    fn apply(
-        r: &mut Definitions,
-        theirs: &TypedDefs,
-        used: &[i64],
-        free: (i64, i64),
-        cx: &Cx,
-        rebind: bool,
-    ) -> (HashMap<i64, i64>, HashMap<i64, i64>) {
+    fn apply(r: &mut Definitions, theirs: &TypedDefs, used: &[i64], free: Free, cx: &Cx, rebind: bool) -> (HashMap<i64, i64>, HashMap<i64, i64>) {
         let (there, here) = (theirs.numbering.cx(), r.typed().numbering.cx());
         let cx = if rebind { &there } else { cx };
         let w = cx.w.clone();
         let rebound = |raw: String| if rebind { super::super::import::xml_route::rebound(&raw, &there, &here).unwrap_or(raw) } else { raw };
-        let (mut next_abstract, mut next_num) = free;
+        let (mut abstract_ids, mut num_ids) = super::super::lists::free_ids(free.0, free.1);
         let (mut nums, mut abstracts) = (HashMap::new(), HashMap::new());
         for &n in used {
             let Some(num_def) = def_of(theirs, n) else { continue };
@@ -1235,8 +1227,7 @@ mod xml_route {
             let to_abstract = match abstracts.get(&num_def) {
                 Some(&id) => id,
                 None => {
-                    let id = next_abstract;
-                    next_abstract += 1;
+                    let id = abstract_ids.next().unwrap_or(0);
                     let mut el = Props::parse(Some(&a), "abstractNum", cx);
                     el.set_own("abstractNumId", &id.to_string(), cx);
                     r.set_abstract_xml(rebound(el.xml().unwrap_or_else(|| a.to_string())));
@@ -1244,8 +1235,7 @@ mod xml_route {
                     id
                 }
             };
-            let to = next_num;
-            next_num += 1;
+            let to = num_ids.next().unwrap_or(1);
             let mut el = Props::parse(Some(&num), "num", cx);
             el.set_own("numId", &to.to_string(), cx);
             el.set("abstractNumId", format!("<{w}abstractNumId {w}val=\"{to_abstract}\"/>"));
@@ -1262,7 +1252,7 @@ mod xml_route {
         r: &Definitions,
         theirs: &TypedDefs,
         used: &[i64],
-        free: (i64, i64),
+        free: Free,
         cx: &Cx,
         typed: &(HashMap<i64, i64>, HashMap<i64, i64>),
     ) {
