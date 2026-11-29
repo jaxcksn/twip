@@ -1806,4 +1806,13 @@ pub(crate) mod tests {
         assert_eq!(levels.map(|l| l.and_then(|l| l.start)), [Some(1), None, None, Some(9), None, None, None, None, None]);
         assert_eq!(lists.free_ids(), (ListDefId(2), ListId(3)));
     }
+
+    #[test]
+    fn free_ids_past_the_highest_id_are_the_lowest_free() {
+        let max = i64::MAX;
+        let x = format!(
+            r#"<w:numbering {NS}><w:abstractNum w:abstractNumId="0"/><w:abstractNum w:abstractNumId="{max}"/><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="{max}"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
+        );
+        assert_eq!(ListHolders::parse(Some(&x)).lists().free_ids(), (ListDefId(1), ListId(2)));
+    }
 }
