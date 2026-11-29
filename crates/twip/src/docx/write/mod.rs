@@ -3801,11 +3801,17 @@ fn permission_xml(w: &str, r: &RangeMark) -> String {
     format!("<{w}{el}{a}/>")
 }
 
-/// A permission marker's XML with its id `to`; `None` when it has it already, or no id.
+/// A permission marker's XML with its id `to` (its own prefix's `id`, else one with none, in either quote); `None`
+/// when it has it already, or no id.
 fn with_perm_id(x: &str, to: i64) -> Option<String> {
-    let at = x.find(":id=\"").map(|k| k + 5).or_else(|| x.find(" id=\"").map(|k| k + 5))?;
-    let end = at + x[at..].find('"')?;
-    (x[at..end].trim().parse::<i64>().ok() != Some(to)).then(|| format!("{}{to}{}", &x[..at], &x[end..]))
+    let head = &x[..crate::docx::binding::tag_end(x)?];
+    let name_end = head.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(head.len());
+    let own = head.get(1..name_end)?.split_once(':').map_or(String::from("id"), |(p, _)| format!("{p}:id"));
+    let id = |name: &str| crate::docx::binding::tag_attrs(head).find(|(n, ..)| *n == name);
+    let (_, v, r) = id(&own).or_else(|| id("id"))?;
+    let end = r.end - 1;
+    let at = end - v.len();
+    (v.trim().parse::<i64>().ok() != Some(to)).then(|| format!("{}{to}{}", &x[..at], &x[end..]))
 }
 
 /// An inline's marker (a control's, a range's, a comment reference), onto the markers waiting for the next unit.
@@ -7358,6 +7364,19 @@ pub(crate) fn control_close(w: &str, c: &Control) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_permission_markers_id_is_set_whatever_its_quotes() {
+        assert_eq!(
+            with_perm_id(r#"<w:permStart w:id='3' w:edGrp="everyone"/>"#, 5).as_deref(),
+            Some(r#"<w:permStart w:id='5' w:edGrp="everyone"/>"#)
+        );
+        assert_eq!(
+            with_perm_id(r#"<w:permEnd x:note="a>b" r:id="9" w:id = "3"/>"#, 5).as_deref(),
+            Some(r#"<w:permEnd x:note="a>b" r:id="9" w:id = "5"/>"#)
+        );
+        assert_eq!(with_perm_id(r#"<w:permEnd w:id='5'/>"#, 5), None);
+    }
 
     #[test]
     fn an_edge_prefix_is_its_runs_tag_prefix() {
