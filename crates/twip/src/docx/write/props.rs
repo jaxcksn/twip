@@ -241,6 +241,16 @@ impl Cx {
             .map(|a| format!("{}:", &a[..a.find('=').unwrap_or(0)]))
     }
 
+    /// Whether the part's root declares `prefix` (empty: the default namespace), to whatever namespace.
+    pub fn declares(&self, prefix: &str) -> bool {
+        self.prefixes().any(|p| p == prefix)
+    }
+
+    /// The prefixes the part's root declares (empty: the default namespace).
+    pub fn prefixes(&self) -> impl Iterator<Item = &str> {
+        self.ns.split_whitespace().filter_map(|a| crate::docx::binding::declared_prefix(a.split_once('=')?.0))
+    }
+
     /// An element of the Word 2010 namespace: in the part's prefix for it, else declaring its own.
     pub fn w14(&self, local: &str, attrs: &[(&str, &str)], inner: &str) -> String {
         self.ext(("w14", "http://schemas.microsoft.com/office/word/2010/wordml"), local, attrs, inner)

@@ -1562,6 +1562,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_renamed_namespace_takes_a_prefix_nothing_binds() {
+        let x = format!(r#"<w:rPr {NS} xmlns:ns0="urn:tx"><w:b ns0:weight="9"/></w:rPr>"#);
+        let doc = roxmltree::Document::parse(&x).expect("parses");
+        let to = Cx::of_xml(r#"<ns0:document xmlns:ns0="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#);
+        let (p, rev) = parse(doc.root_element());
+        let xml = serialize(&p, &rev, &ThemeColours::default(), &to);
+        assert_eq!(xml, r#"<ns0:rPr xmlns:ns1="urn:tx"><ns0:b ns1:weight="9"/></ns0:rPr>"#);
+        let names = |p: &CharProps| p.foreign.as_ref().map(|f| f.attributes.iter().map(|a| (a.on.clone(), a.name.clone())).collect::<Vec<_>>());
+        assert_eq!(to.parse(&xml, |_, el| names(&parse(el).0)).flatten(), names(&p));
+    }
+
+    #[test]
+    fn a_binding_the_root_gives_otherwise_is_declared_on_the_child_using_it() {
+        let read = |x: &str| parsed(&format!(r#"<w:rPr {NS} {x}</w:rPr>"#)).0;
+        let mine = read(r#"xmlns:tx="urn:b"><tx:glint tx:val="soft"/><w:b tx:weight="9"/>"#);
+        let theirs = read(r#"xmlns:tx="urn:a"><tx:shine tx:val="x"/>"#);
+        let to = Cx::of_xml(&format!(r#"<w:document {NS} xmlns:tx="urn:a">"#));
+        let xml = serialize(&over(&mine, &theirs), &RprRevisions::default(), &ThemeColours::default(), &to);
+        let names = to
+            .parse(&xml, |_, el| {
+                let named = |n: Node| n.tag_name().namespace().map(|ns| format!("{{{ns}}}{}", n.tag_name().name()));
+                let attrs = el.descendants().flat_map(|d| d.attributes()).map(|a| format!("{{{}}}{}", a.namespace().unwrap_or_default(), a.name()));
+                el.children().filter_map(named).chain(attrs).collect::<Vec<_>>()
+            })
+            .expect("parses");
+        assert!(names.contains(&format!("{{{W}}}b")), "{xml}");
+        for n in ["{urn:b}glint", "{urn:a}shine", "{urn:b}weight", "{urn:b}val", "{urn:a}val"] {
+            assert!(names.iter().any(|m| m == n), "{n}: {xml}");
+        }
+    }
+
+    #[test]
     fn revisions_come_beside_the_properties_and_write_first_and_last() {
         let x = format!(
             r#"<w:rPr {NS}><w:ins w:id="1" w:author="A &amp; B" w:date="2024-01-02T03:04:05Z"/><w:b/><w:rPrChange w:id="2" w:author="C"><w:rPr><w:i/><w14:ligatures w14:val="standard"/></w:rPr></w:rPrChange></w:rPr>"#

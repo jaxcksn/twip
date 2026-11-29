@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use roxmltree::Node;
 
+use super::binding::declares;
 use super::model::ThemeColourRef;
 use super::props::{ThemeColours, theme_name, theme_ref};
 use super::write::props::Cx;
@@ -386,9 +387,19 @@ impl<'a> Out<'a> {
 
     /// Whether `prefix` is one the writer itself uses, for a namespace other than `uri`.
     pub(super) fn clashes(&self, prefix: &str, uri: &str) -> bool {
-        let w = self.cx.w.strip_suffix(':').unwrap_or_default();
-        let w14 = self.w14.strip_suffix(':').unwrap_or_default();
-        (prefix == w && uri != W) || (prefix == w14 && uri != W14) || self.declared.iter().any(|(p, u)| &**p == prefix && &**u != uri)
+        let mine = |p: &str, ns: &str| p.strip_suffix(':').unwrap_or_default() == prefix && uri != ns;
+        mine(&self.cx.w, W) || mine(&self.w14, W14) || mine(&self.w15, W15) || self.declared.iter().any(|(p, u)| &**p == prefix && &**u != uri)
+    }
+
+    /// The first prefix `nsN` that none of the writer, the part's root and the properties element binds.
+    fn fresh(&self) -> String {
+        let mine = [&*self.cx.w, &*self.w14, &*self.w15].map(|p| p.strip_suffix(':').unwrap_or(p));
+        let bound = self.cx.prefixes().chain(self.declared.iter().map(|(p, _)| &**p)).chain(mine);
+        let mut taken: Vec<u64> = bound.filter_map(|p| p.strip_prefix("ns")?.parse().ok()).collect();
+        taken.sort_unstable();
+        taken.dedup();
+        let n = taken.iter().enumerate().position(|(i, t)| i as u64 != *t).unwrap_or(taken.len());
+        format!("ns{n}")
     }
 
     pub(super) fn declare(&mut self, prefix: &str, uri: &str, decls: &mut String) {
@@ -408,7 +419,7 @@ impl<'a> Out<'a> {
         let Some(f) = foreign else { return };
         for c in f.children.iter().chain(&f.kept) {
             for (p, u) in c.bindings.iter() {
-                if !self.rooted(p, u) && !declares(&c.payload, p) && !self.clashes(p, u) {
+                if !self.rooted(p, u) && !declares(&c.payload, p) && !self.clashes(p, u) && !self.cx.declares(p) {
                     self.declare(p, u, decls);
                 }
             }
@@ -423,8 +434,8 @@ impl<'a> Out<'a> {
         if u.is_empty() || u == XML_NS || u == W || u == W14 || self.rooted(p, u) || self.renamed.iter().any(|(r, _)| &**r == u) {
             return;
         }
-        if p.is_empty() || self.clashes(p, u) {
-            let fresh = format!("ns{}", self.renamed.len());
+        if p.is_empty() || self.clashes(p, u) || self.cx.declares(p) {
+            let fresh = self.fresh();
             self.declare(&fresh, u, decls);
             self.renamed.push((a.name.ns.clone(), fresh));
         } else {
@@ -575,12 +586,6 @@ pub(super) fn push_esc(s: &mut String, v: &str) {
             _ => {}
         }
     }
-}
-
-/// Whether an element as written declares `prefix` itself.
-pub(super) fn declares(payload: &str, prefix: &str) -> bool {
-    let tag = payload.split('>').next().unwrap_or_default();
-    if prefix.is_empty() { tag.contains("xmlns=") } else { tag.contains(&format!("xmlns:{prefix}=")) }
 }
 
 /// Points as twips, in a universal measure when twips can't hold them exactly.
