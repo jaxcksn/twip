@@ -47,20 +47,24 @@ pub(super) fn read<'a, 'i: 'a>(payload: Rc<str>, nodes: impl Iterator<Item = Nod
                 add(n, p);
             }
             package_bound |= a.namespace() == Some(R) || (a.namespace() == Some(O) && a.name() == "relid");
-            // Markup compatibility's prefixes, alone or in a qualified name
-            let words = match (a.namespace(), a.name()) {
-                (Some(MC), "Ignorable" | "MustUnderstand" | "ProcessContent" | "PreserveElements" | "PreserveAttributes") => true,
-                (None, "Requires") => n.tag_name().namespace() == Some(MC),
-                _ => false,
-            };
-            if words {
-                for w in a.value().split_ascii_whitespace() {
-                    add(n, w.split_once(':').map_or(w, |(p, _)| p));
-                }
+            for p in compat_prefixes(n, &a) {
+                add(n, p);
             }
         }
     }
     Foreign { format: DOCX, payload, bindings: bindings.into(), package_bound, equation }
+}
+
+/// The prefixes markup compatibility attribute `a` of `n` names in its value, alone or in a qualified name; none for
+/// another attribute.
+pub(super) fn compat_prefixes<'a>(n: Node, a: &roxmltree::Attribute<'a, '_>) -> impl Iterator<Item = &'a str> + use<'a> {
+    let words = match (a.namespace(), a.name()) {
+        (Some(MC), "Ignorable" | "MustUnderstand" | "ProcessContent" | "PreserveElements" | "PreserveAttributes") => true,
+        (None, "Requires") => n.tag_name().namespace() == Some(MC),
+        _ => false,
+    };
+    let value: &'a str = if words { a.value() } else { "" };
+    value.split_ascii_whitespace().map(|w| w.split_once(':').map_or(w, |(p, _)| p))
 }
 
 /// `f` declaring on its start tag each binding of `decls` (prefix, empty for the default namespace, and URI) whose
