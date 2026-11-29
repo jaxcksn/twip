@@ -1474,8 +1474,6 @@ fn with_bookmarks() -> Editor {
     let Block::Para(p) = &first_table(e.document()).rows[1].cells[1].blocks[0] else { panic!("a paragraph") };
     let cell = ParaId(p.id);
     e.select_range(cell, Unit(0), Unit(0), fonts);
-    // Its indent its own, as the table commands set it
-    changes(&mut e, json!({ "type": "setTableIndent", "value": 6.0 }));
     changes(&mut e, json!({ "type": "insertText", "value": "In a cell" }));
     e.select_range(cell, Unit(3), Unit(4), fonts);
     changes(&mut e, json!({ "type": "insertBookmark", "value": "_Cell" }));
@@ -1578,8 +1576,6 @@ fn with_controls() -> Editor {
     let Block::Para(p) = &first_table(e.document()).rows[1].cells[1].blocks[0] else { panic!("a paragraph") };
     let cell = ParaId(p.id);
     e.select_range(cell, Unit(0), Unit(0), fonts);
-    // Its indent its own, as the table commands set it
-    changes(&mut e, json!({ "type": "setTableIndent", "value": 6.0 }));
     changes(&mut e, json!({ "type": "insertControl", "kind": "picture", "tag": "Photo", "options": { "width": 72.0, "height": 54.0 } }));
     let photo = control_tagged(&e, "Photo");
     let png = image_fixture("square-96.png");
@@ -1678,4 +1674,47 @@ fn built_content_controls_generate_a_package_that_reads_back_the_same() {
     }
     let picture = |d: &Document| pictures(d).into_iter().map(|(i, data)| (bare_object(&i), data)).collect::<Vec<_>>();
     assert_eq!(picture(back.document()), picture(e.document()), "its picture and image");
+}
+
+// Every family at once
+
+/// The document with sections, headers and footers, given through the editor a picture in its header, then a
+/// footnote, a comment, a picture, a bookmark and a content control in its body: the generated package reads back
+/// the same and lays out alike.
+#[test]
+fn every_family_at_once_generates_a_package_that_reads_back_the_same() {
+    use serde_json::json;
+    let fonts = fonts();
+    let mut e = with_headers();
+    let picture = |e: &mut Editor, name: &str| {
+        let data = crate::api::value::Bytes(image_fixture(name));
+        assert!(matches!(e.execute(C::InsertPicture(crate::api::command::Picture { data, alt_text: None }), fonts), Outcome::Changed(_)));
+    };
+    at_end_of(&mut e, 0);
+    // Into the header the section already has
+    e.execute(serde_json::from_value(json!({ "type": "editHeader" })).expect("a command"), fonts);
+    picture(&mut e, "pixel.png");
+    e.execute(C::CloseHeaderFooter, fonts);
+    at_end_of(&mut e, 0);
+    changes(&mut e, json!({ "type": "insertFootnote" }));
+    changes(&mut e, json!({ "type": "insertText", "value": "A note" }));
+    let p = ParaId(para(e.document(), 1).id);
+    e.select_range(p, Unit(0), Unit(4), fonts);
+    assert!(matches!(e.execute(C::AddComment(crate::api::review::Body::Text("A thought".into())), fonts), Outcome::Changed(_)));
+    at_end_of(&mut e, 1);
+    picture(&mut e, "square-96.png");
+    e.select_range(p, Unit(0), Unit(4), fonts);
+    changes(&mut e, json!({ "type": "insertBookmark", "value": "Start" }));
+    at_end_of(&mut e, 0);
+    changes(&mut e, json!({ "type": "insertControl", "kind": "plainText", "tag": "Plain" }));
+    e.complete(fonts);
+    let d = e.document();
+    let in_story = |b: &Vec<Block>| all_paras(b).iter().any(|p| p.inlines.iter().any(|i| matches!(i, Inline::Picture(..))));
+    assert!(d.stories.values().any(in_story), "a picture in a header");
+    assert!(d.sections.len() == 2 && !d.footnotes.is_empty() && !d.comments.by_id.is_empty() && d.images.len() == 2);
+
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut back = Editor::open(&bytes, fonts).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    assert_eq!(back.document().images.len(), 2, "both images");
 }
