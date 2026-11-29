@@ -6,7 +6,7 @@ tasks:
   # The native library the .NET SDK loads: target/release/twip.dll, libtwip.so or libtwip.dylib.
   build:
     command: node build-native.mjs
-    inputs: ['src/**/*', 'include/**/*', 'Cargo.toml', 'build-native.mjs', '/crates/twip/src/**/*', '/crates/twip/build.rs']
+    inputs: ['src/**/*', 'include/**/*', 'Cargo.toml', 'build-native.mjs', '/crates/twip/src/**/*', '/crates/twip/build.rs', '/crates/twip-document/src/**/*', '/crates/twip-document/Cargo.toml']
   test:
     command: node build-native.mjs nextest run -p twip-capi
-    inputs: ['src/**/*', 'tests/**/*', 'include/**/*', 'Cargo.toml', 'build-native.mjs', '/crates/twip/src/**/*']
+    inputs: ['src/**/*', 'tests/**/*', 'include/**/*', 'Cargo.toml', 'build-native.mjs', '/crates/twip/src/**/*', '/crates/twip-document/src/**/*', '/crates/twip-document/Cargo.toml']
