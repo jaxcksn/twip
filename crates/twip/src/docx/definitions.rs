@@ -224,6 +224,10 @@ pub trait DefinitionsXml {
     /// styles, document defaults, numbering levels and theme slots.
     fn rename_fonts(&mut self, rename: &FontRename) -> u32;
 
+    /// Renames by `renames`, in order, the typed values of the styles set since `before` from their holders: a holder
+    /// keeps its value as read, renamed in its element when saved, while the cascade resolves with the new families.
+    fn rename_set_styles(&mut self, before: &Definitions, renames: &[FontRename]);
+
     /// The styles part's namespaces, as its elements are written.
     fn cx(&self) -> Cx;
 
@@ -310,6 +314,40 @@ impl DefinitionsXml for Definitions {
         let (typed, n) = renamed(&self.typed(), rename);
         *self = Definitions::new(typed);
         n
+    }
+
+    fn rename_set_styles(&mut self, before: &Definitions, renames: &[FontRename]) {
+        if renames.is_empty() {
+            return;
+        }
+        let (t, was) = (self.typed(), before.cascade());
+        let mut fresh: Vec<(Rc<str>, Rc<crate::format::Style>)> = Vec::new();
+        for (id, d) in &t.styles.styles {
+            let Some(e) = t.styles.sheet.styles.get(id) else { continue };
+            let kept = was.styles.styles.get(id).is_some_and(|w| Rc::ptr_eq(&w.style, &e.style));
+            if kept || !Rc::ptr_eq(&e.style, d.get()) {
+                continue;
+            }
+            let mut s = (*e.style).clone();
+            let mut k = 0;
+            for r in renames {
+                k += rename_char(&mut s.format.char, r);
+                k += s.regions.iter_mut().map(|g| rename_char(&mut g.format.char, r)).sum::<u32>();
+            }
+            if k > 0 {
+                fresh.push((id.clone(), Rc::new(s)));
+            }
+        }
+        if fresh.is_empty() {
+            return;
+        }
+        self.edit(|part, _, _| {
+            for (id, s) in fresh {
+                if let Some(e) = part.sheet.styles.get_mut(&id) {
+                    e.style = s;
+                }
+            }
+        });
     }
 
     fn cx(&self) -> Cx {

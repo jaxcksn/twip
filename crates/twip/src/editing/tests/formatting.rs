@@ -500,3 +500,31 @@ fn a_font_the_built_in_defaults_name_is_replaced_where_the_part_writes_none() {
     assert_eq!(font(&e).as_deref(), Some("Courier New"), "text over the defaults takes the new font");
     assert_eq!(part(&e), before, "the styles part writes no defaults still");
 }
+
+#[test]
+fn a_style_edited_after_its_font_is_replaced_keeps_the_new_font() {
+    use crate::api::command::StyleMetaChange;
+    let styles = concat!(
+        r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#,
+        r#"<w:style w:type="paragraph" w:customStyle="1" w:styleId="Mid"><w:name w:val="Mid"/><w:basedOn w:val="Normal"/></w:style>"#,
+        r#"<w:style w:type="paragraph" w:styleId="Body"><w:name w:val="Body"/><w:basedOn w:val="Mid"/><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr></w:style>"#,
+        r#"<w:style w:type="paragraph" w:styleId="Other"><w:name w:val="Other"/><w:basedOn w:val="Normal"/><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/></w:rPr></w:style>"#,
+    );
+    let body = r#"<w:p><w:pPr><w:pStyle w:val="Body"/></w:pPr><w:r><w:t>one</w:t></w:r></w:p>"#;
+    let mut e = Editor::open(&super::style_model::pkg(styles, body), fonts()).expect("opens");
+    e.complete(fonts());
+    let font = |e: &Editor| first_para(e).inlines.iter().find_map(|i| if let Inline::Text(_, r) = i { Some(r.ascii.clone()) } else { None });
+    // Georgia away, then Arial to Georgia: Body's font Georgia, renamed once
+    e.execute(replace_font("Georgia", "Verdana", None), fonts());
+    e.execute(replace_font("Arial", "Georgia", None), fonts());
+    assert_eq!(font(&e).as_deref(), Some("Georgia"));
+    let meta = StyleMetaChange { id: crate::api::value::StyleId("Body".into()), quick: Some(true), ..Default::default() };
+    assert!(matches!(e.execute(C::SetStyleMeta(meta), fonts()), super::super::commands::Outcome::Changed(_)));
+    assert_eq!(font(&e).as_deref(), Some("Georgia"), "the edited style keeps the replaced font");
+    let again = Editor::open(&crate::docx::write::save(e.document(), e.docx()).expect("saves"), fonts()).expect("reads");
+    assert_eq!(font(&again).as_deref(), Some("Georgia"), "as saved");
+    e.execute(Command::Undo(Default::default()), fonts());
+    assert_eq!(font(&e).as_deref(), Some("Georgia"), "undone");
+    assert!(matches!(e.execute(C::DeleteStyle(crate::api::value::StyleId("Mid".into())), fonts()), super::super::commands::Outcome::Changed(_)));
+    assert_eq!(font(&e).as_deref(), Some("Georgia"), "rebased by a deletion");
+}
