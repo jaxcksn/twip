@@ -683,3 +683,28 @@ fn a_locked_picture_control_in_a_group_shapes_text_is_undeletable() {
     doc.derive_image_sets();
     assert!(doc.undeletable.contains(&image) && doc.controlled.contains_key(&image), "{:?}", doc.undeletable);
 }
+
+/// A floating picture control inserted in design mode is the box a saved one reads back as: its drawing (a text box
+/// with no fill, line or insets) and its picture, so it lays out alike once saved and reopened.
+#[test]
+fn an_inserted_floating_picture_control_reads_back_as_it_was() {
+    let insert = |r: &mut Run, v: serde_json::Value| r.e.execute(Command::InsertControl(serde_json::from_value(v).unwrap()), fonts());
+    let mut r = design("FX-TEXT.docx", "float-box");
+    let out = insert(&mut r, json!({ "kind": "picture", "tag": "Box", "float": { "wrap": "square" } }));
+    assert!(matches!(out, super::super::Outcome::Changed(_)), "{out:?}");
+    let floating =
+        |e: &Editor| body_floats(e).into_iter().find(|f| f.picture_control(&e.document().controls).is_some()).expect("a floating picture control");
+    let bytes = crate::docx::write::save(r.e.document(), r.e.docx()).expect("saves");
+    let mut back = Editor::open(&bytes, fonts()).expect("reopens");
+    // Every field but its identity and its drawing's, which reading gives it
+    let bare = |e: &Editor| {
+        let f = floating(e);
+        let mut shape = f.shape.clone().expect("its drawing");
+        (shape.nv.id, shape.spans) = (0, crate::docx::Origin::NONE);
+        let image = f.image.and_then(|k| e.document().images.get(k)).map(<[u8]>::to_vec);
+        (crate::docx::Float { id: 0, order: 0, image: None, shape: Some(shape), text_box: None, origin: crate::docx::Origin::NONE, ..f }, image)
+    };
+    assert_eq!(bare(&r.e), bare(&back), "the box reads back");
+    let pages = |e: &mut Editor| crate::layout::dump::page_text(&crate::layout::tests::layout(e.document(), fonts()), e.document());
+    assert_eq!(pages(&mut r.e), pages(&mut back), "laid out alike");
+}

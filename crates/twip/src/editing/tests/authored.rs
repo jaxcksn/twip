@@ -882,14 +882,24 @@ fn generating_names_what_it_cannot_write() {
     let none = Document { sections: vec![section(vec![Block::Para(in_list(crate::format::ListChoice::None))])], ..built() };
     crate::docx::write::generate(&none).expect("no list generates");
 
-    // A floating picture control made in design mode: its box has no drawing of its own
+    // A floating picture control whose box has no drawing of its own
     let mut e = labelled(built(), fonts());
     e.complete(fonts());
     at_end_of(&mut e, 2);
     e.execute(C::SetMode(crate::api::state::Mode::Design), fonts());
     let float = serde_json::json!({ "wrap": "square" });
     changes(&mut e, serde_json::json!({ "type": "insertControl", "kind": "picture", "options": { "width": 48.0, "height": 36.0 }, "float": float }));
-    assert_eq!(unsupported(e.document()), GenerateError::Unsupported("a floating picture control without its drawing"));
+    let mut doc = e.document().clone();
+    for b in &mut doc.sections[0].blocks {
+        if let Block::Para(p) = b {
+            for i in &mut p.inlines {
+                if let Inline::Float(f, _) = i {
+                    f.shape = None;
+                }
+            }
+        }
+    }
+    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a floating picture control without its drawing"));
 
     // Formatting with nothing authored behind it: a centred paragraph, a bold run.
     let res = doc.definitions.clone().expect("styles");
@@ -1679,8 +1689,8 @@ fn built_content_controls_generate_a_package_that_reads_back_the_same() {
 // Every family at once
 
 /// The document with sections, headers and footers, given through the editor a picture in its header, then a
-/// footnote, a comment, a picture, a bookmark and a content control in its body: the generated package reads back
-/// the same and lays out alike.
+/// footnote, a comment, a picture, a bookmark, a content control and a floating picture control in its body: the
+/// generated package reads back the same and lays out alike.
 #[test]
 fn every_family_at_once_generates_a_package_that_reads_back_the_same() {
     use serde_json::json;
@@ -1707,14 +1717,29 @@ fn every_family_at_once_generates_a_package_that_reads_back_the_same() {
     changes(&mut e, json!({ "type": "insertBookmark", "value": "Start" }));
     at_end_of(&mut e, 0);
     changes(&mut e, json!({ "type": "insertControl", "kind": "plainText", "tag": "Plain" }));
+    at_end_of(&mut e, 1);
+    e.execute(C::SetMode(crate::api::state::Mode::Design), fonts);
+    let float = json!({ "wrap": "square" });
+    changes(
+        &mut e,
+        json!({ "type": "insertControl", "kind": "picture", "tag": "Floating", "options": { "width": 48.0, "height": 36.0 }, "float": float }),
+    );
     e.complete(fonts);
     let d = e.document();
     let in_story = |b: &Vec<Block>| all_paras(b).iter().any(|p| p.inlines.iter().any(|i| matches!(i, Inline::Picture(..))));
     assert!(d.stories.values().any(in_story), "a picture in a header");
-    assert!(d.sections.len() == 2 && !d.footnotes.is_empty() && !d.comments.by_id.is_empty() && d.images.len() == 2);
+    assert!(d.sections.len() == 2 && !d.footnotes.is_empty() && !d.comments.by_id.is_empty() && d.images.len() == 3);
 
     let bytes = crate::docx::write::generate(e.document()).expect("generates");
     let mut back = Editor::open(&bytes, fonts).expect("reads back");
     assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
-    assert_eq!(back.document().images.len(), 2, "both images");
+    assert_eq!(back.document().images.len(), 3, "the pictures' images and the control's placeholder");
+    let floating = |d: &Document| {
+        all_paras(&d.sections[0].blocks)
+            .iter()
+            .flat_map(|p| &p.inlines)
+            .filter(|i| matches!(i, Inline::Float(f, _) if f.picture_control(&d.controls).is_some()))
+            .count()
+    };
+    assert_eq!(floating(back.document()), 1, "the floating picture control");
 }
