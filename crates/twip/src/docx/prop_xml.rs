@@ -574,7 +574,8 @@ impl Sink for Attrs<'_, '_, '_> {
     }
 }
 
-/// `v` as attribute text: `& < > "` escaped, characters XML can't hold left out.
+/// `v` as attribute text: `& < > "` and the white space attribute normalization would turn to spaces escaped,
+/// characters XML can't hold left out.
 pub(super) fn push_esc(s: &mut String, v: &str) {
     for c in v.chars() {
         match c {
@@ -582,6 +583,9 @@ pub(super) fn push_esc(s: &mut String, v: &str) {
             '<' => s.push_str("&lt;"),
             '>' => s.push_str("&gt;"),
             '"' => s.push_str("&quot;"),
+            '\t' => s.push_str("&#9;"),
+            '\n' => s.push_str("&#10;"),
+            '\r' => s.push_str("&#13;"),
             c if super::xml::is_char(c) => s.push(c),
             _ => {}
         }
