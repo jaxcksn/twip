@@ -1611,7 +1611,7 @@ impl StylesPart for StyleHolders {
         refs.sort();
         for r in &refs {
             let Some(e) = self.sheet.styles.get(r) else { continue };
-            let mut s = (*e.style).clone();
+            let mut s = self.styles.get(r).map_or_else(|| (*e.style).clone(), |d| (**d.get()).clone());
             let mut set = Vec::new();
             if based(&s) {
                 s.based_on = base.clone();

@@ -1119,6 +1119,7 @@ impl Editor {
             Err(StyleEditError::Loop) => return Outcome::Refused(Error::invalid("a style can't be based on itself")),
             Err(StyleEditError::Malformed) => return Outcome::Refused(Error::invalid("not a style")),
         };
+        next.rename_set_styles(&res, &self.docx.font_renames);
         let mut tx = self.begin(label);
         let added = self.docx.added_lists.clone();
         if self.step(&mut tx, Step::Definitions { definitions: Some(Rc::new(next)), added }).is_err() {
