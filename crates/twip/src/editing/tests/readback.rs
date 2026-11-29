@@ -227,6 +227,20 @@ fn a_theme_font_follows_the_theme_and_reads_back_as_its_slot() {
     assert_eq!((state.character.font, character.font_theme), (Tri::Uniform(fonts_of.heading), Tri::Uniform(NoneOr::Value(ThemeFont::Major))));
 }
 
+/// A theme font written with its fallback family beside it is replaced by the new theme font, saved as well.
+#[test]
+fn a_theme_font_with_a_fallback_family_changes_to_another_theme_font() {
+    let themed = r#"<w:rFonts w:ascii="Calibri" w:asciiTheme="minorHAnsi" w:hAnsi="Calibri" w:hAnsiTheme="minorHAnsi"/>"#;
+    let mut e = all(&format!("<w:p><w:r><w:rPr>{themed}</w:rPr><w:t>one</w:t></w:r></w:p>"));
+    assert_eq!(e.character_readback().expect("a readback").font_theme, Tri::Uniform(NoneOr::Value(ThemeFont::Minor)));
+    assert!(matches!(e.set_theme_font(ThemeFont::Major, fonts()), Outcome::Changed(_)));
+    let xml = doc_xml(&e);
+    assert!(xml.contains(r#"w:asciiTheme="majorHAnsi""#) && xml.contains(r#"w:hAnsiTheme="majorHAnsi""#), "{xml}");
+    let mut again = reopened(&e);
+    again.execute(Command::SelectAll, fonts());
+    assert_eq!(again.character_readback().expect("a readback").font_theme, Tri::Uniform(NoneOr::Value(ThemeFont::Major)), "{xml}");
+}
+
 #[test]
 fn fit_text_fits_a_region_and_clears_from_a_caret_in_it() {
     let mut e = all(TWO);
