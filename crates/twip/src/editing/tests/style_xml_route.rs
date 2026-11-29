@@ -72,6 +72,28 @@ struct Differences {
     unlike: BTreeMap<String, (usize, Vec<String>)>,
 }
 
+/// `x`, an element as written (that may not parse), without its descendants of the local names `names` (in any
+/// prefix, none nested in one of its own name).
+fn without_children(x: &str, names: &[&str]) -> String {
+    let mut s = x.to_string();
+    let mut from = 1;
+    while let Some(i) = s.get(from..).and_then(|r| r.find('<')).map(|i| i + from) {
+        let rest = &s[i + 1..];
+        let qname = &rest[..rest.find([' ', '>', '/']).unwrap_or(rest.len())];
+        let local = qname.rsplit(':').next().unwrap_or(qname);
+        if qname.is_empty() || !names.contains(&local) {
+            from = i + 1;
+            continue;
+        }
+        let head = rest.find('>').map_or(rest.len(), |e| e + 1);
+        let close = format!("</{qname}>");
+        let end = if rest[..head].ends_with("/>") { i + 1 + head } else { rest.find(&close).map_or(s.len(), |e| i + 1 + e + close.len()) };
+        s.replace_range(i..end, "");
+        from = i;
+    }
+    s
+}
+
 /// The text `a` and `b` differ in: each without the longest start and end they share.
 fn differing<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
     let start = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
@@ -118,14 +140,14 @@ impl Differences {
         self.seen(group, what, old, new);
     }
 
-    /// [`Self::check`], but that where the XML route lost what it copied (`lost`), what reads otherwise is listed in
-    /// `lost_group`.
+    /// [`Self::check`], but that where the XML route lost what it copied (`lost`, in the `w:style` children `lost_in`),
+    /// what reads otherwise is listed in `lost_group` while the rest of each reads the same.
     #[allow(clippy::too_many_arguments)]
     fn check_or_lost<T: PartialEq + std::fmt::Debug>(
         &mut self,
         group: &str,
         lost_group: &str,
-        lost: bool,
+        (lost, lost_in): (bool, &[&str]),
         what: &str,
         old: &str,
         new: &str,
@@ -133,6 +155,11 @@ impl Differences {
     ) {
         if lost && old != new && (read(old).is_none() || read(old) != read(new)) {
             self.compared += 1;
+            let (a, b) = (without_children(old, lost_in), without_children(new, lost_in));
+            if a != b && (read(&a).is_none() || read(&a) != read(&b)) {
+                self.unlike(lost_group, format!("{what}: otherwise than in {lost_in:?}\n    xml   {old}\n    typed {new}"));
+                return;
+            }
             self.seen(lost_group, what, old, new);
             return;
         }
@@ -865,7 +892,7 @@ fn a_style_updated_to_the_selection_writes_as_its_xml_patch_did() {
                 let what = format!("{path}: paragraph {k} into {id}");
                 let old = xml_updated(&raw, ppr.clone(), rpr.clone(), character, &cx);
                 let new = updated_to(def, tp.clone(), tr.clone(), character).xml(&colours, &cx).into_owned();
-                diffs.check_or_lost("updated to the selection", LOST, lost, &what, &old, &new, read_style(&cx));
+                diffs.check_or_lost("updated to the selection", LOST, (lost, &["pPr", "rPr"]), &what, &old, &new, read_style(&cx));
                 if lost && read_style(&cx)(&old) != read_style(&cx)(&new) {
                     continue;
                 }
@@ -1481,7 +1508,7 @@ fn a_style_s_changes_write_as_their_xml_patch_did() {
                         // A region emptied, then edited again: the XML route wrote it without its type
                         let untyped = old.contains(&format!("<{}tblStylePr>", cx.w));
                         let lost = "a region emptied and edited again: its type lost by the XML route";
-                        diffs.check_or_lost("changed", lost, untyped, &what, &old, &new.xml(&colours, &cx), read_style(&cx));
+                        diffs.check_or_lost("changed", lost, (untyped, &["tblStylePr"]), &what, &old, &new.xml(&colours, &cx), read_style(&cx));
                         diffs.same_outcome("styles written with it", &what, old_also.len() == new_also.len(), true);
                         for (a, b) in old_also.iter().zip(&new_also) {
                             diffs.check("written with it", &what, a, &b.xml(&colours, &cx), read_style(&cx));
@@ -1538,7 +1565,7 @@ fn a_new_style_writes_as_its_xml_did() {
                 diffs.check_or_lost(
                     "made from formatting",
                     LOST,
-                    lost_in_styles(&ppr_copy, &rpr_copy, &cx),
+                    (lost_in_styles(&ppr_copy, &rpr_copy, &cx), &["pPr", "rPr"]),
                     &what,
                     &old,
                     &crate::docx::style_xml::serialize(&new, &colours, &cx),
@@ -1554,7 +1581,7 @@ fn a_new_style_writes_as_its_xml_did() {
                     diffs.check_or_lost(
                         "a linked style's half",
                         LOST,
-                        lost_in_styles(&None, &rpr_copy, &cx),
+                        (lost_in_styles(&None, &rpr_copy, &cx), &["rPr"]),
                         &what,
                         &half,
                         &crate::docx::style_xml::serialize(&typed_half, &colours, &cx),
@@ -1706,6 +1733,9 @@ fn the_style_dialog_writes_as_its_xml_patch_did() {
         let mut opened: Vec<StyleDialog> =
             styles_of(d, 25).iter().filter_map(|s| e.style_dialog_open(StyleOpen::Modify(StyleId(s.get().id.to_string()))).ok()).collect();
         opened.extend(e.style_dialog_open(StyleOpen::Create).ok());
+        // A built-in style the document lacks
+        let absent = crate::services::styles::builtin::BUILT_IN.iter().find(|b| !typed.cascade.styles.styles.contains_key(b.id));
+        opened.extend(absent.and_then(|b| e.style_dialog_open(StyleOpen::Modify(StyleId(b.id.into()))).ok()));
         for was in &opened {
             let start = e.style_of_xml(&was.pending).expect("the dialog's style");
             let what = |w: &str| format!("{path}: {} {w}", start.get().id);
@@ -1960,7 +1990,7 @@ fn xml_table_format(
 // Where the XML route wrote what Word reads otherwise
 
 fn fixture(dir: &str, name: &str) -> Editor {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(dir).join(name);
+    let path = crate::layout::tests::output::root().join("fixtures").join(dir).join(name);
     Editor::open(&std::fs::read(&path).expect("reads"), fonts()).expect("opens")
 }
 
