@@ -1013,9 +1013,10 @@ fn in_part(old: &str, now: &str, parts: &[Prop], w: &str) -> Option<String> {
     attr_list(old)?;
     let value = |local: &str| new.iter().find(|(q, _)| q.rsplit(':').next() == Some(local)).map(|(_, v)| v.as_str());
     let mut tag = old.to_string();
-    // A family named in part: the slot's attributes set on the element, rewritten
-    let named: Vec<ScriptClass> =
-        parts.iter().filter_map(|p| if let Prop::Font(c) = p { Some(*c) } else { None }).filter(|c| value(font_attrs(*c).0).is_some()).collect();
+    // A family named in part: the slot's attributes set on the element, rewritten. A theme font's slot can name its
+    // family too, as the fallback written beside it: that slot is the theme font's.
+    let is_named = |c: ScriptClass| value(font_attrs(c).0).is_some() && value(font_attrs(c).1).is_none();
+    let named: Vec<ScriptClass> = parts.iter().filter_map(|p| if let Prop::Font(c) = p { Some(*c) } else { None }).filter(|c| is_named(*c)).collect();
     if !named.is_empty() {
         let (_, mut attrs) = attr_list(&tag)?;
         let local = |q: &str| q.rsplit(':').next().map(str::to_string);
@@ -1032,12 +1033,14 @@ fn in_part(old: &str, now: &str, parts: &[Prop], w: &str) -> Option<String> {
     }
     for p in parts {
         match *p {
-            Prop::Font(c) if value(font_attrs(c).0).is_none() => {
+            Prop::Font(c) if !is_named(c) => {
                 let (n, t) = font_attrs(c);
                 tag = strip(&tag, &format!("{w}{n}"));
                 tag = strip(&tag, &format!("{w}{t}"));
-                if let Some(v) = value(t) {
-                    tag = with_attr_written(&tag, &format!("{w}{t}"), v);
+                for a in [n, t] {
+                    if let Some(v) = value(a) {
+                        tag = with_attr_written(&tag, &format!("{w}{a}"), v);
+                    }
                 }
             }
             Prop::UnderlineColor => {
