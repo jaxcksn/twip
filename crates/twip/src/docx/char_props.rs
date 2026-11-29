@@ -1574,6 +1574,14 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_attributes_white_space_is_written_as_read() {
+        let x = format!(r#"<w:rPr {NS} xmlns:tx="urn:tx"><w:b tx:note="a&#9;b&#10;c&#13;d e"/></w:rPr>"#);
+        let doc = roxmltree::Document::parse(&x).expect("parses");
+        let (_, _, xml) = round_trip(doc.root_element(), &ThemeColours::default(), &Cx::of_xml(&format!("<w:document {NS}>")));
+        assert!(xml.contains(r#"tx:note="a&#9;b&#10;c&#13;d e""#), "{xml}");
+    }
+
+    #[test]
     fn a_binding_the_root_gives_otherwise_is_declared_on_the_child_using_it() {
         let read = |x: &str| parsed(&format!(r#"<w:rPr {NS} {x}</w:rPr>"#)).0;
         let mine = read(r#"xmlns:tx="urn:b"><tx:glint tx:val="soft"/><w:b tx:weight="9"/>"#);
