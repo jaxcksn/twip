@@ -1169,13 +1169,19 @@ fn list_over(read: &List, now: &List, xml: &str, set: &[ListProp], colours: &The
     let mut levels: Vec<i64> = read.overrides.iter().chain(&now.overrides).map(|o| o.level).collect();
     levels.sort_unstable();
     levels.dedup();
+    // Levels whose earlier overrides went
+    let shadows = |l: &List| -> Vec<i64> {
+        l.foreign.as_deref().map_or_else(Vec::new, |f| f.children.iter().filter_map(|c| shadow_level(c, "lvlOverride")).collect())
+    };
+    let (had, has) = (shadows(read), shadows(now));
     for il in levels {
         let o_set: Vec<OverrideProp> =
             set.iter().filter_map(|p| if let ListProp::Override(i, o) = p { (*i == il).then_some(*o) } else { None }).collect();
         let (x, y) = (read.override_of(il), now.override_of(il));
-        let changed = x != y || !o_set.is_empty();
+        let unshadowed = had.contains(&il) && !has.contains(&il);
+        let changed = x != y || !o_set.is_empty() || unshadowed;
         let text = y.filter(|_| changed).map(|y| match (x, was.kid((1, il))) {
-            (Some(x), Some(t)) if !o_set.contains(&OverrideProp::Whole) => override_over(x, y, t, &o_set, colours, cx),
+            (Some(x), Some(t)) if !o_set.contains(&OverrideProp::Whole) && !unshadowed => override_over(x, y, t, &o_set, colours, cx),
             _ => serialize_override(y, colours, cx),
         });
         kids.push(Now { at: (1, il), text, changed });
@@ -1204,6 +1210,31 @@ pub trait Element: Clone + std::fmt::Debug + PartialEq + 'static {
     /// Whether the element as read from `self` stands for `o`.
     fn written_alike(&self, o: &Self) -> bool {
         self == o
+    }
+
+    /// `now`, set in place of `was`, without the unmodelled children that stood behind a level or override value it
+    /// no longer has: the earlier ones of the same level, which would count once it goes.
+    fn drop_shadowed(_was: &Self, _now: &mut Self) {}
+}
+
+/// The level a `w:lvl` or `w:lvlOverride` (`local`) kept unmodelled is of.
+fn shadow_level(c: &ForeignChild, local: &str) -> Option<i64> {
+    if &*c.name.ns != W || &*c.name.local != local {
+        return None;
+    }
+    super::prop_xml::reread(c, |x| x.first_element_child().and_then(|e| int(attr(e, "ilvl")))).flatten()
+}
+
+/// `f` without the `local` children of the levels `gone`.
+fn drop_levels(f: &mut Option<Rc<ForeignProps>>, local: &str, gone: &[i64]) {
+    let Some(rc) = f.as_mut().filter(|_| !gone.is_empty()) else { return };
+    if !rc.children.iter().any(|c| shadow_level(c, local).is_some_and(|l| gone.contains(&l))) {
+        return;
+    }
+    let p = Rc::make_mut(rc);
+    p.children.retain(|c| !shadow_level(c, local).is_some_and(|l| gone.contains(&l)));
+    if *p == ForeignProps::default() {
+        *f = None;
     }
 }
 
@@ -1234,6 +1265,11 @@ impl Element for ListDef {
             && a.levels == b.levels
             && a.foreign == b.foreign
     }
+
+    fn drop_shadowed(was: &ListDef, now: &mut ListDef) {
+        let gone: Vec<i64> = (0..9).filter(|&k| was.levels[k].is_some() && now.levels[k].is_none()).map(|k| k as i64).collect();
+        drop_levels(&mut now.foreign, "lvl", &gone);
+    }
 }
 
 impl Element for List {
@@ -1253,6 +1289,15 @@ impl Element for List {
 
     fn written_alike(&self, o: &List) -> bool {
         self.id == o.id && self.def == o.def && self.overrides == o.overrides && self.foreign == o.foreign
+    }
+
+    fn drop_shadowed(was: &List, now: &mut List) {
+        let lost = |o: &LevelOverride| match now.override_of(o.level) {
+            None => true,
+            Some(n) => (o.start.is_some() && n.start.is_none()) || (o.def.is_some() && n.def.is_none()),
+        };
+        let gone: Vec<i64> = was.overrides.iter().filter(|o| lost(o)).map(|o| o.level).collect();
+        drop_levels(&mut now.foreign, "lvlOverride", &gone);
     }
 }
 
@@ -1346,7 +1391,8 @@ impl<T: Element> ListXml for Direct<T> {
         }
     }
 
-    fn edited(&self, value: T, set: &[T::Set]) -> Direct<T> {
+    fn edited(&self, mut value: T, set: &[T::Set]) -> Direct<T> {
+        T::drop_shadowed(self.get(), &mut value);
         self.edited_with(set, |_, _| Rc::new(value))
     }
 
@@ -1814,5 +1860,35 @@ pub(crate) mod tests {
             r#"<w:numbering {NS}><w:abstractNum w:abstractNumId="0"/><w:abstractNum w:abstractNumId="{max}"/><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="{max}"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
         );
         assert_eq!(ListHolders::parse(Some(&x)).lists().free_ids(), (ListDefId(1), ListId(2)));
+    }
+
+    #[test]
+    fn a_removed_level_or_start_goes_with_the_duplicates_that_supplied_it() {
+        let (cx, colours) = (cx(), ThemeColours::default());
+        let x = r#"<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="7"/></w:lvl><w:lvl w:ilvl="0"><w:start w:val="2"/></w:lvl><w:lvl w:ilvl="1"><w:start w:val="4"/></w:lvl></w:abstractNum>"#;
+        let held = ListDefDirect::from_xml(x, &cx).expect("a definition");
+        let mut d = (**held.get()).clone();
+        d.levels[0] = None;
+        let edited = held.edited(d, &[]);
+        let again = ListDefDirect::from_xml(&edited.xml(&colours, &cx), &cx).expect("written");
+        assert!(again.get().levels[0].is_none(), "{}", edited.xml(&colours, &cx));
+        assert!(again.get().written_alike(edited.get()), "{:?}", edited.get().foreign);
+        let x = r#"<w:num w:numId="2"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="5"/></w:lvlOverride><w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:start w:val="3"/></w:lvl></w:lvlOverride></w:num>"#;
+        let held = ListDirect::from_xml(x, &cx).expect("a list");
+        let mut n = (**held.get()).clone();
+        n.overrides[0].start = None;
+        let edited = held.edited(n, &[ListProp::Override(0, OverrideProp::Start)]);
+        let again = ListDirect::from_xml(&edited.xml(&colours, &cx), &cx).expect("written");
+        let over = again.get().override_of(0).map(|o| (o.start, o.def.as_ref().and_then(|l| l.start)));
+        assert_eq!(over, Some((None, Some(3))), "{}", edited.xml(&colours, &cx));
+        assert!(again.get().written_alike(edited.get()), "{:?}", edited.get().foreign);
+        // The level gone, the start an earlier override gave kept
+        let mut n = (**held.get()).clone();
+        n.overrides[0].def = None;
+        let edited = held.edited(n, &[ListProp::Override(0, OverrideProp::Level(LevelProp::Whole))]);
+        let again = ListDirect::from_xml(&edited.xml(&colours, &cx), &cx).expect("written");
+        let over = again.get().override_of(0).map(|o| (o.start, o.def.is_some()));
+        assert_eq!(over, Some((Some(5), false)), "{}", edited.xml(&colours, &cx));
+        assert!(again.get().written_alike(edited.get()), "{:?}", edited.get().foreign);
     }
 }
