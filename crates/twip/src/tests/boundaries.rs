@@ -47,7 +47,7 @@ fn named(s: &str, prefix: &str, out: &mut Vec<String>) {
     let s = s.trim_start();
     let n = s.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':')).unwrap_or(s.len());
     let path = format!("{prefix}{}", &s[..n]);
-    let Some(group) = s[n..].strip_prefix('{').filter(|_| path.is_empty() || path.ends_with("::")) else {
+    let Some(group) = s[n..].trim_start().strip_prefix('{').filter(|_| path.is_empty() || path.ends_with("::")) else {
         if n > 0 {
             out.push(path.strip_suffix("::self").unwrap_or(&path).to_string());
         }
@@ -75,6 +75,9 @@ fn a_grouped_import_names_each_of_its_paths() {
     let mut paths = Vec::new();
     named("{docx::{binding as binder, self}, layout::Page,};", "", &mut paths);
     assert_eq!(paths, ["docx::binding", "docx", "layout::Page"]);
+    let mut spaced = Vec::new();
+    named("{docx:: {binding}, layout:: { Page, self }};", "", &mut spaced);
+    assert_eq!(spaced, ["docx::binding", "layout::Page", "layout"]);
     let mut grouped = Vec::new();
     named("{docx::{binding as binder}};", "", &mut grouped);
     let v = forbidden_of(grouped.into_iter().map(|p| ("format/x.rs".to_string(), p)), &["docx::binding"], &[]);
