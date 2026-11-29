@@ -697,3 +697,29 @@ fn latent_styles_are_set_from_one_element_alone() {
     live.set_latent_xml(one.to_string()).expect("one element");
     assert_eq!(live.latent.raw.as_deref(), Some(one));
 }
+
+/// The styles part `e` saves.
+fn saved_styles(e: &Editor) -> String {
+    use std::io::Read;
+    let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("a package");
+    let mut s = String::new();
+    z.by_name("word/styles.xml").expect("the styles part").read_to_string(&mut s).expect("reads");
+    s
+}
+
+/// Normal, in the styles `styles`, updated to the formatting at the start of `body`: the styles part saved.
+fn update_normal(styles: &str, body: &str) -> String {
+    let mut e = open_pkg(&pkg(styles, body));
+    let p = super::texts_ids(&e)[0];
+    e.select_range(p, crate::layout::Unit(1), crate::layout::Unit(1), fonts());
+    e.execute(Command::UpdateStyleToSelection(crate::api::value::StyleId("Normal".into())), fonts());
+    saved_styles(&e)
+}
+
+#[test]
+fn a_style_updated_to_the_selection_drops_what_it_held_beside_a_child_replaced() {
+    let normal = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:ind w:left="720" w:leftChars="300"/></w:pPr></w:style>"#;
+    let x = update_normal(normal, r#"<w:p><w:pPr><w:ind w:left="1440"/></w:pPr><w:r><w:t>text</w:t></w:r></w:p>"#);
+    assert!(x.contains(r#"w:left="1440""#) && !x.contains("leftChars"), "{x}");
+}
