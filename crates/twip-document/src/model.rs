@@ -2531,6 +2531,9 @@ impl Document {
                                     if let (Some(img), Some(c)) = (pic.image, pick(&open, block, controls)) {
                                         out.push((img, c));
                                     }
+                                    if let Some(t) = &pic.text {
+                                        walk(&t.text_box.blocks, controls, out);
+                                    }
                                 }
                                 Inline::Float(f, _) => {
                                     if let (Some(img), Some(c)) = (f.image, pick(&open, block, controls)) {

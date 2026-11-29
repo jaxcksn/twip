@@ -619,3 +619,28 @@ fn pasting_a_picture_over_a_picture_control_fills_it() {
         assert_eq!((image_of(&r.e, c), size_of(&r.e, c)), (was, size), "one undo step");
     }
 }
+
+/// A locked picture control in an inline shape's text is found by the image sets: its picture can't be deleted.
+#[test]
+fn a_locked_picture_control_in_an_inline_shapes_text_is_undeletable() {
+    use crate::docx::{Block, Inline, InlineText, Lock, TextBox};
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/editor/FX-PLACEHOLDER.docx");
+    let mut doc = crate::docx::read(&std::fs::read(path).expect("fixture")).expect("reads");
+    doc.controls.values_mut().for_each(|c| c.props.lock = Lock::ControlLocked);
+    let blocks = &mut doc.sections[0].blocks;
+    let held = blocks.iter().position(|b| matches!(b, Block::Para(p) if p.inlines.iter().any(|i| matches!(i, Inline::Picture(..)))));
+    let held = held.expect("the placeholder's paragraph");
+    let Block::Para(p) = blocks[held].clone() else { unreachable!() };
+    let (mut shape, run, image) = p
+        .inlines
+        .iter()
+        .find_map(|i| if let Inline::Picture(pic, r) = i { pic.image.map(|img| (pic.clone(), r.clone(), img)) } else { None })
+        .expect("its picture");
+    shape.image = None;
+    let text_box = TextBox { blocks: vec![Block::Para(p.clone())], insets: [0.0; 4], outline: 0.0, auto_fit: false, v_anchor: 0, flow: 0 };
+    shape.text = Some(Box::new(InlineText { id: crate::docx::next_para_id(), text_box }));
+    let host = crate::docx::Paragraph { inlines: vec![Inline::Picture(shape, run)], controls: Vec::new(), id: crate::docx::next_para_id(), ..p };
+    blocks[held] = Block::Para(host);
+    doc.derive_image_sets();
+    assert!(doc.undeletable.contains(&image) && doc.controlled.contains_key(&image), "{:?}", doc.undeletable);
+}
