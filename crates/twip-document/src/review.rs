@@ -46,9 +46,11 @@ impl People {
     /// names match; otherwise the name does (revisions name their author only by name), and a person found by name
     /// takes the identity given.
     pub fn author(&mut self, name: &str, identity: Option<&Identity>) -> AuthorId {
-        let found = self.persons.iter().position(|p| match (&p.identity, identity) {
-            (Some(a), Some(b)) => a == b,
-            _ => &*p.name == name,
+        let found = identity.and_then(|b| self.persons.iter().position(|p| p.identity.as_ref() == Some(b))).or_else(|| {
+            self.persons.iter().position(|p| match (&p.identity, identity) {
+                (Some(_), Some(_)) => false,
+                _ => &*p.name == name,
+            })
         });
         let i = match found {
             Some(i) => {
@@ -968,6 +970,12 @@ mod tests {
         assert_eq!(p.author("Renamed", Some(&id)), a);
         let other = Identity { provider: "AD".into(), user_id: "b@x".into() };
         assert_ne!(p.author("Author A", Some(&other)), a);
+        // An identity found later in the list is found before an earlier person of the same name without one
+        let mut p = People::default();
+        let plain = p.author("Same", None);
+        p.persons.push(Person { name: "Same".into(), initials: None, identity: Some(id.clone()) });
+        assert_eq!(p.author("Same", Some(&id)), AuthorId(1));
+        assert_eq!(p.get(plain).and_then(|x| x.identity.clone()), None, "the person without one keeps none");
     }
 
     #[test]
