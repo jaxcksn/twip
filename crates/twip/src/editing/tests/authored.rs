@@ -837,6 +837,17 @@ fn generating_names_what_it_cannot_write() {
     let borders = Rc::new(crate::docx::page_borders::parse(art.root_element()));
     doc.sections[0].page_borders_direct = crate::docx::page_borders::PageBordersDirect::typed(Some(borders));
     assert_eq!(unsupported(&doc), GenerateError::Unsupported("page borders drawn with pictures"));
+    // A relationship named inside a kept child, declared there
+    let mut doc = built();
+    let mc = crate::docx::xml::MC;
+    let art = format!(
+        r#"<w:pgBorders xmlns:w="{w}"><w:top w:val="single" w:sz="4" w:space="24"/><mc:AlternateContent xmlns:mc="{mc}"><mc:Fallback><x:art xmlns:x="urn:x" xmlns:r="{r}" r:id="rId9"/></mc:Fallback></mc:AlternateContent></w:pgBorders>"#
+    );
+    let art = roxmltree::Document::parse(&art).expect("parses");
+    let borders = Rc::new(crate::docx::page_borders::parse(art.root_element()));
+    assert!(borders.foreign.as_ref().is_some_and(|f| !f.children.is_empty()), "kept: {borders:?}");
+    doc.sections[0].page_borders_direct = crate::docx::page_borders::PageBordersDirect::typed(Some(borders));
+    assert_eq!(unsupported(&doc), GenerateError::Unsupported("page borders drawn with pictures"));
 
     // A picture bullet's image isn't written
     let mut doc = built();

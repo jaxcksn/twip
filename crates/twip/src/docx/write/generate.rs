@@ -151,9 +151,21 @@ fn page(s: &Section, blank: &Section, blocks: Vec<Block>) -> Result<Section, Gen
     }
     // Art borders name their pictures by relationship, and the new package has none of them.
     let r = crate::docx::xml::R;
-    let by_relationship = s.page_borders_direct.get().as_deref().and_then(|p| p.foreign.as_deref()).is_some_and(|f| {
-        f.attributes.iter().any(|a| &*a.name.ns == r) || f.children.iter().chain(&f.kept).any(|c| c.bindings.iter().any(|(_, u)| &**u == r))
-    });
+    let names_r = |c: &crate::format::ForeignChild| {
+        c.bindings.iter().any(|(_, u)| &**u == r)
+            || super::super::prop_xml::reread(c, |x| {
+                x.descendants()
+                    .filter(|d| d.is_element())
+                    .any(|d| d.tag_name().namespace() == Some(r) || d.attributes().any(|a| a.namespace() == Some(r)))
+            })
+            .unwrap_or(true)
+    };
+    let by_relationship = s
+        .page_borders_direct
+        .get()
+        .as_deref()
+        .and_then(|p| p.foreign.as_deref())
+        .is_some_and(|f| f.attributes.iter().any(|a| &*a.name.ns == r) || f.children.iter().chain(&f.kept).any(names_r));
     if by_relationship {
         return fail("page borders drawn with pictures");
     }
