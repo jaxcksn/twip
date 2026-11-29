@@ -1191,6 +1191,21 @@ mod tests {
     }
 
     #[test]
+    fn renamed_namespaces_take_prefixes_of_their_own() {
+        // A prefix the writer uses for another namespace, beside one the element binds to another
+        let x = r#"<w:pPr xmlns:ns0="urn:a"><w:jc w:val="left" ns0:x="1"/><w:ind w:left="0" xmlns:w14="urn:b" w14:y="2"/></w:pPr>"#;
+        let (xml, lost) = rewritten(x, |_| {});
+        assert_eq!(lost, Vec::<String>::new(), "{xml}");
+        // Word 2012's, which writes the collapsed flag
+        let x = format!(r#"<w:pPr><v:collapsed xmlns:v="{W15}" xmlns:w15="urn:c" v:val="1" w15:z="3"/></w:pPr>"#);
+        let cx = Cx::of_xml(&format!("<w:document xmlns:w=\"{W}\">"));
+        let p = cx.parse(&x, |_, el| parse(el)).expect("parses");
+        let xml = serialize(&p, Owned::default(), &ThemeColours::default(), &cx);
+        let lost = cx.parse(&x, |_, had| cx.parse(&xml, |_, has| super::super::char_props::tests::lost(had, has))).flatten().expect("parses");
+        assert_eq!(lost, Vec::<String>::new(), "{xml}");
+    }
+
+    #[test]
     fn values_written_otherwise_are_written_as_read_until_they_change() {
         let x = r#"<w:pPr><w:keepNext w:val="true"/><w:ind w:start="720" w:end="1in"/><w:jc w:val="start"/></w:pPr>"#;
         let (xml, lost) = rewritten(x, |_| {});

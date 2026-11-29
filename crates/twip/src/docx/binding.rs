@@ -348,6 +348,21 @@ pub fn tag_end(x: &str) -> Option<usize> {
     None
 }
 
+/// The prefix a namespace declaration's attribute name declares (empty: the default namespace); `None` for another
+/// attribute.
+pub(crate) fn declared_prefix(name: &str) -> Option<&str> {
+    match name.strip_prefix("xmlns")? {
+        "" => Some(""),
+        p => p.strip_prefix(':'),
+    }
+}
+
+/// Whether element `x`'s start tag declares `prefix` (empty: the default namespace).
+pub(crate) fn declares(x: &str, prefix: &str) -> bool {
+    let head = &x[..tag_end(x).unwrap_or(x.len())];
+    tag_attrs(head).any(|(name, ..)| declared_prefix(name) == Some(prefix))
+}
+
 /// Each attribute of start tag `head` (up to its `>`), in order: its qualified name, its value as written (between its
 /// quotes, still escaped) and its range, `name = "value"` whitespace and either quote included.
 pub(crate) fn tag_attrs(head: &str) -> impl Iterator<Item = (&str, &str, Range<usize>)> {
