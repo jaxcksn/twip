@@ -152,8 +152,8 @@ pub fn merge_tables(styles: &mut Styles, numbering: &mut Numbering, glossary_sty
 
 /// Adds the glossary's typed styles and list definitions to the document's, as [`merge_tables`] adds them to the XML
 /// path's tables, and returns how their ids map: a style named as one of the document's maps to it, another joins
-/// under its own id (`~g~` before it when the document has that id), its base, next style, paragraph style, list and
-/// character style mapped; the definitions and lists join under ids past the document's.
+/// under its own id (`~g~` before it when the document has that id), its base, next style, link, paragraph style, list
+/// and character style mapped; the definitions (their style links mapped) and lists join under ids past the document's.
 pub fn merge_definitions(styles: &mut StyleSheet, lists: &mut Lists, glossary_styles: &StyleSheet, glossary_lists: &Lists) -> GlossaryMap {
     let mut map = GlossaryMap::default();
     let fresh = |mut ids: Vec<i64>, from: i64, m: &mut IdMap<i64>| {
@@ -194,6 +194,7 @@ pub fn merge_definitions(styles: &mut StyleSheet, lists: &mut Lists, glossary_st
         s.id = style(&s.id);
         s.based_on = s.based_on.as_ref().map(style);
         s.next = s.next.as_ref().map(style);
+        s.link = s.link.as_ref().map(style);
         s.format.para.style = s.format.para.style.as_ref().map(style);
         if let Some(ListChoice::In(n)) = &mut s.format.para.list {
             n.0 = map.nums.view(&n.0);
@@ -214,6 +215,7 @@ pub fn merge_definitions(styles: &mut StyleSheet, lists: &mut Lists, glossary_st
             }
         }
         d.num_style_link = d.num_style_link.as_ref().map(style);
+        d.style_link = d.style_link.as_ref().map(style);
         d.origin = DefinedIn::Glossary;
         d.id = ListDefId(map.abstracts.view(&g.0));
         lists.defs.insert(d.id, Rc::new(d));
@@ -409,5 +411,28 @@ mod tests {
         assert_eq!(g.parts.len(), 5);
         assert!(g.parts.iter().all(|b| b.name != "FeeRow"));
         assert_eq!(docx.diagnostics.count(super::super::diagnostics::WarningCode::GlossaryUnreadable), 1);
+    }
+
+    #[test]
+    fn a_glossary_styles_link_and_list_style_link_follow_its_moved_ids() {
+        use crate::docx::definitions::{ListHolders, StyleHolders};
+        use crate::docx::list_xml::NumberingXml;
+        use crate::docx::style_xml::StylesPart;
+        let w = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+        let doc = format!(
+            r#"<w:styles {w}><w:style w:type="character" w:styleId="NoteChar"><w:name w:val="Doc Char"/></w:style><w:style w:type="numbering" w:styleId="Steps"><w:name w:val="Doc Steps"/></w:style></w:styles>"#
+        );
+        let glossary = format!(
+            r#"<w:styles {w}><w:style w:type="paragraph" w:styleId="Note"><w:name w:val="Note"/><w:link w:val="NoteChar"/></w:style><w:style w:type="character" w:styleId="NoteChar"><w:name w:val="Note Char"/><w:link w:val="Note"/></w:style><w:style w:type="numbering" w:styleId="Steps"><w:name w:val="Glossary Steps"/></w:style></w:styles>"#
+        );
+        let numbering = format!(r#"<w:numbering {w}><w:abstractNum w:abstractNumId="0"><w:styleLink w:val="Steps"/></w:abstractNum></w:numbering>"#);
+        let mut sheet = StyleHolders::parse(Some(&doc)).sheet;
+        let mut lists = ListHolders::parse(None).lists();
+        let g = StyleHolders::parse(Some(&glossary)).sheet;
+        super::merge_definitions(&mut sheet, &mut lists, &g, &ListHolders::parse(Some(&numbering)).lists());
+        assert_eq!(sheet.get("Note").and_then(|s| s.link.as_deref()), Some("~g~NoteChar"));
+        assert_eq!(sheet.get("~g~NoteChar").and_then(|s| s.link.as_deref()), Some("Note"));
+        let def = lists.defs.values().next().expect("the glossary's definition");
+        assert_eq!(def.style_link.as_deref(), Some("~g~Steps"));
     }
 }
