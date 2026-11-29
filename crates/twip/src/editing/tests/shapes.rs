@@ -932,6 +932,32 @@ fn boxes_editor(boxes: &[String]) -> Editor {
     editor(&format!("<w:p><w:r><w:t>Text</w:t></w:r>{anchors}</w:p>"))
 }
 
+/// A copy of a paragraph anchoring a group renews the paragraphs of the group's text boxes, as it does a float's own.
+#[test]
+fn a_fresh_copy_renews_a_groups_text_boxes() {
+    use crate::docx::{Block, Inline, Paragraph};
+    use crate::layout::tests::shapes::PT;
+    let group = format!(
+        r#"<wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{w}" cy="{h}"/><a:chOff x="0" y="0"/><a:chExt cx="{w}" cy="{h}"/></a:xfrm></wpg:grpSpPr>{}{}</wpg:wgp>"#,
+        text_box(Some("<w:p><w:r><w:t>Inside</w:t></w:r></w:p>"), None, 0),
+        sp(160, 0, 40, 40, "rect", "", "00FF00"),
+        w = 200 * PT,
+        h = 100 * PT,
+    );
+    let e = editor(&format!("<w:p><w:r><w:t>Text</w:t></w:r>{}</w:p>", anchor(72, 300, 200, 100, 1, false, 1, &group)));
+    let inside = |p: &Paragraph| -> (u64, bool) {
+        let f = p.inlines.iter().find_map(|i| if let Inline::Float(f, _) = i { Some(f) } else { None }).expect("the group");
+        let tb = f.parts.iter().find_map(|g| g.text_box.as_ref()).expect("a grouped text box");
+        let Block::Para(q) = &tb.blocks[0] else { panic!("a paragraph") };
+        (q.id, q.origin.is_some())
+    };
+    let Block::Para(p) = &e.document().sections[0].blocks[0] else { panic!("a paragraph") };
+    let (id, read) = inside(p);
+    assert!(read, "read from the package");
+    let (renewed, kept) = inside(&p.fresh_identity());
+    assert!(renewed != id && !kept, "a new id and no origin: {renewed} for {id}");
+}
+
 #[test]
 fn create_link_refuses_a_box_holding_a_bookmark_tracked_formatting_or_vertical_text() {
     let full = text_box(Some("<w:p><w:r><w:t>Story</w:t></w:r></w:p>"), None, 0);
