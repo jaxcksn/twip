@@ -383,7 +383,7 @@ impl Props {
     pub fn attrs(&mut self, local: &str, set: &[(&str, Option<String>)], cx: &Cx) -> bool {
         let w = &cx.w;
         let mut attrs: Vec<(String, String)> = self
-            .get(local)
+            .get_last(local)
             .and_then(|x| cx.parse(x, |text, el| attr_list(&text[el.range().start..el.first_child().map_or(el.range().end, |c| c.range().start)])))
             .unwrap_or_default();
         for (name, value) in set {
@@ -407,7 +407,7 @@ impl Props {
             }
         }
         let a: String = attrs.iter().map(|(q, v)| format!(" {q}={v}")).collect();
-        self.set(local, format!("<{w}{local}{a}/>"));
+        self.set_last(local, format!("<{w}{local}{a}/>"));
         !attrs.is_empty()
     }
 

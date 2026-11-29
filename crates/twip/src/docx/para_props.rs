@@ -969,7 +969,7 @@ pub fn written_over(p: &ParaProps, colours: &ThemeColours, cx: &Cx, origin: Opti
         }
         if partial && key == "numPr" {
             // The list's id alone, its level and what else the element holds as written
-            let mut num = Props::parse(props.get(key), "numPr", cx);
+            let mut num = Props::parse(props.get_last(key), "numPr", cx);
             let w = &cx.w;
             match p.list {
                 Some(c) => num.set(
@@ -985,14 +985,14 @@ pub fn written_over(p: &ParaProps, colours: &ThemeColours, cx: &Cx, origin: Opti
                 None => num.remove("numId"),
             }
             match num.xml() {
-                Some(x) => props.set(key, x),
+                Some(x) => props.set_last(key, x),
                 None => props.remove(key),
             }
             continue;
         }
         if partial && key == "pBdr" {
-            match borders_over(props.get(key), p, &parts, &mut out) {
-                Some(x) => props.set(key, x),
+            match borders_over(props.get_last(key), p, &parts, &mut out) {
+                Some(x) => props.set_last(key, x),
                 None => props.remove(key),
             }
             continue;
@@ -1004,7 +1004,12 @@ pub fn written_over(p: &ParaProps, colours: &ThemeColours, cx: &Cx, origin: Opti
             }
             continue;
         }
-        props.set(key, now);
+        // The duplicate the reader reads: the last, but the first collapsed flag
+        if key == COLLAPSED {
+            props.set(key, now);
+        } else {
+            props.set_last(key, now);
+        }
     }
     let children = |q: &ParaProps| {
         q.foreign.as_ref().map_or_else(Vec::new, |f| f.children.iter().map(|c| (props_key(&c.name), c.payload.clone())).collect::<Vec<_>>())
@@ -1322,6 +1327,22 @@ mod tests {
             e.part(ParaProp::SpaceBefore);
         });
         assert_eq!(xml, r#"<w:pPr><w:jc w:val="left"/></w:pPr>"#);
+    }
+
+    #[test]
+    fn an_edit_replaces_the_duplicate_the_reader_reads() {
+        let x = r#"<w:pPr><w:jc w:val="left"/><w:jc w:val="right"/></w:pPr>"#;
+        let xml = edited(x, |e| {
+            e.props.align = Some(Jc::Center);
+            e.whole(ParaProp::Align);
+        });
+        assert_eq!(xml, r#"<w:pPr><w:jc w:val="left"/><w:jc w:val="center"/></w:pPr>"#);
+        let x = r#"<w:pPr><w:spacing w:before="120"/><w:spacing w:before="240" w:after="60"/></w:pPr>"#;
+        let xml = edited(x, |e| {
+            e.props.space_before = Some(360.0 / 20.0);
+            e.part(ParaProp::SpaceBefore);
+        });
+        assert_eq!(xml, r#"<w:pPr><w:spacing w:before="120"/><w:spacing w:before="360" w:after="60"/></w:pPr>"#);
     }
 
     #[test]
