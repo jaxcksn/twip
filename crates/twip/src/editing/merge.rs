@@ -99,6 +99,11 @@ fn padded(code: &str) -> String {
     format!(" {} ", code.trim())
 }
 
+/// A gallery control's gallery or category filter: none for an empty one (any).
+fn any_if_empty(v: Option<String>) -> Option<String> {
+    v.filter(|v| !v.is_empty())
+}
+
 fn lock_of(l: ControlLock) -> Lock {
     match l {
         ControlLock::None => Lock::None,
@@ -2632,8 +2637,7 @@ impl Editor {
                     Some(ControlOptions::Gallery(g)) => (g.gallery.clone(), g.category.clone()),
                     _ => (None, None),
                 };
-                let some = |v: Option<String>| v.filter(|v| !v.is_empty());
-                kept = Some(crate::docx::KeptKind::Gallery { gallery: some(gallery), category: some(category) });
+                kept = Some(crate::docx::KeptKind::Gallery { gallery: any_if_empty(gallery), category: any_if_empty(category) });
                 ControlKind::Other
             }
             (KindArg::BuildingBlock | KindArg::Citation | KindArg::Bibliography | KindArg::Equation, _) => {
@@ -2885,7 +2889,7 @@ impl Editor {
 
     fn gallery_insert(&mut self, gallery: Option<String>, category: Option<String>, fonts: &Fonts) -> Result<Outcome, Refused> {
         self.editable_target()?;
-        let kept = Some(crate::docx::KeptKind::Gallery { gallery, category });
+        let kept = Some(crate::docx::KeptKind::Gallery { gallery: any_if_empty(gallery), category: any_if_empty(category) });
         let props = ControlProps { kind: ControlKind::Other, kept, showing_placeholder: true, ..Default::default() };
         let id = ControlId::next();
         self.pending_controls.push((id, Control::new(props)));
@@ -2913,7 +2917,10 @@ impl Editor {
             let ElementId::Control(c) = e else { return Err(bad("id")) };
             let mut control = self.doc.controls.get(&c).cloned().ok_or_else(no_element)?;
             let Some(crate::docx::KeptKind::Gallery { gallery: g, category: k }) = control.props.kept.clone() else { return Err(bad("id")) };
-            let kind = Some(crate::docx::KeptKind::Gallery { gallery: gallery.unwrap_or(g), category: category.unwrap_or(k) });
+            let kind = Some(crate::docx::KeptKind::Gallery {
+                gallery: gallery.map_or(g, any_if_empty),
+                category: category.map_or(k, any_if_empty),
+            });
             if control.props.kept == kind {
                 return Ok(Outcome::Unchanged("already so"));
             }
