@@ -1339,7 +1339,6 @@ fn xml_changed_style(e: &Editor, raw: String, kind: StyleKind, change: &StyleCha
             }
         }
         raw = edit_child(&raw, "pPr", &cx, |p| match l {
-            Some(StyleList { list, level: 0 }) => p.set("numPr", format!("<{w}numPr><{w}numId {w}val=\"{list}\"/></{w}numPr>")),
             Some(StyleList { list, level }) => {
                 p.set("numPr", format!("<{w}numPr><{w}ilvl {w}val=\"{level}\"/><{w}numId {w}val=\"{list}\"/></{w}numPr>"))
             }

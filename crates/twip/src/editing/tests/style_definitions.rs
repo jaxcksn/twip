@@ -214,6 +214,21 @@ fn a_paragraph_style_numbers_with_a_list() {
 }
 
 #[test]
+fn a_style_numbers_at_the_first_level_over_its_bases_level() {
+    let mut e = plain();
+    caret_in(&mut e, 0);
+    e.execute(Command::SetList(Some(ListKind::Numbered)), fonts());
+    let ListRef { list: ListId(list), level: _ } = paras(&e)[0].style.num.expect("a list");
+    let base = StyleChange { list: Some(Some(StyleList { list, level: 2 })), ..Default::default() };
+    assert!(!refused(&e.modify_style(&id("Normal"), base, fonts())));
+    let own = StyleChange { list: Some(Some(StyleList { list, level: 0 })), ..Default::default() };
+    assert!(!refused(&e.modify_style(&id("Body"), own, fonts())));
+    let d = e.style_definition(&id("Body")).expect("Body");
+    assert_eq!(d.list, Some(StyleList { list, level: 0 }));
+    assert_eq!(d.paragraph.list_level, Tri::Uniform(0));
+}
+
+#[test]
 fn a_new_base_reformats_the_styles_numbers() {
     let mut e = plain();
     caret_in(&mut e, 0);
