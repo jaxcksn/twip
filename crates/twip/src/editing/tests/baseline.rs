@@ -929,8 +929,11 @@ fn property_xml_round_trips_through_the_writer() {
         for p in authored(&d, &dx) {
             if let Some(raw) = p.1.as_deref() {
                 let again = Props::parse(Some(raw), "pPr", &cx).xml();
-                let parse = |x: Option<&str>| x.and_then(|x| cx.parse(x, |_, el| ParaProps::parse(Some(el), colours)));
-                assert_eq!(parse(Some(raw)).unwrap_or_default(), parse(again.as_deref()).unwrap_or_default(), "{}", what(raw));
+                let parse =
+                    |x: &str| cx.parse(x, |_, el| ParaProps::parse(Some(el), colours)).unwrap_or_else(|| panic!("{}: parses: {x}", what(raw)));
+                // No XML written back: the writer left out an element with nothing in it.
+                let written = again.as_deref().map_or_else(ParaProps::default, parse);
+                assert_eq!(parse(raw), written, "{}", what(raw));
                 ppr += 1;
             }
         }
