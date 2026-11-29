@@ -1576,6 +1576,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_prefix_an_unmodelled_childs_compatibility_attribute_names_is_declared() {
+        let x = format!(
+            r#"<w:rPr {NS} xmlns:mc="{}" xmlns:tx="urn:tx" xmlns:ty="urn:ty" xmlns:tz="urn:tz"><tx:glint mc:Ignorable="ty"><mc:Choice Requires="tz"/></tx:glint></w:rPr>"#,
+            super::super::xml::MC
+        );
+        let doc = roxmltree::Document::parse(&x).expect("parses");
+        let (_, _, xml) = round_trip(doc.root_element(), &ThemeColours::default(), &Cx::of_xml(&format!("<w:document {NS}>")));
+        assert!(xml.contains(r#"xmlns:ty="urn:ty""#) && xml.contains(r#"xmlns:tz="urn:tz""#), "{xml}");
+    }
+
+    #[test]
     fn a_renamed_namespace_takes_a_prefix_nothing_binds() {
         let x = format!(r#"<w:rPr {NS} xmlns:ns0="urn:tx"><w:b ns0:weight="9"/></w:rPr>"#);
         let doc = roxmltree::Document::parse(&x).expect("parses");

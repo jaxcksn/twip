@@ -86,11 +86,13 @@ pub(super) fn revision_attrs(e: Node, scratch: &mut String) -> RevisionAttrs {
     r
 }
 
-/// An element as written, with the bindings of the namespaces its names use.
+/// An element as written, with the bindings of the namespaces its names use, in markup compatibility's attribute
+/// values too.
 pub(super) fn foreign_child(e: Node) -> ForeignChild {
     let mut used: Vec<&str> = Vec::new();
     for d in e.descendants().filter(|d| d.is_element()) {
-        let names = d.tag_name().namespace().into_iter().chain(d.attributes().filter_map(|a| a.namespace()));
+        let compat = d.attributes().flat_map(|a| super::foreign::compat_prefixes(d, &a).filter_map(move |p| d.lookup_namespace_uri(Some(p))));
+        let names = d.tag_name().namespace().into_iter().chain(d.attributes().filter_map(|a| a.namespace())).chain(compat);
         for ns in names {
             if !used.contains(&ns) {
                 used.push(ns);
