@@ -355,10 +355,15 @@ impl Lists {
         self.pictures.get(&level.pic_bullet?)?.image
     }
 
-    /// A free definition id and list id.
+    /// A free definition id and list id: each past the highest, else (the highest the last there is) the lowest free.
     pub fn free_ids(&self) -> (ListDefId, ListId) {
-        let def = self.defs.keys().max().map_or(0, |m| m.0 + 1);
-        let list = self.lists.keys().max().map_or(1, |m| m.0 + 1).max(1);
+        let lowest = |from: i64, taken: &dyn Fn(i64) -> bool| (from..).find(|&id| !taken(id)).unwrap_or(from);
+        let def = self.defs.keys().max().map_or(0, |m| {
+            m.0.checked_add(1).unwrap_or_else(|| lowest(0, &|id| self.defs.contains_key(&ListDefId(id))))
+        });
+        let list = self.lists.keys().max().map_or(1, |m| {
+            m.0.checked_add(1).map_or_else(|| lowest(1, &|id| self.lists.contains_key(&ListId(id))), |n| n.max(1))
+        });
         (ListDefId(def), ListId(list))
     }
 }
