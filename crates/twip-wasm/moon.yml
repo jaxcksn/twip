@@ -7,7 +7,7 @@ tasks:
   # at twip-capi's wasm-bindgen version (build-web.mjs).
   build:
     command: node build-web.mjs
-    inputs: ['src/**/*', 'build.rs', 'build-web.mjs', 'Cargo.toml', '/crates/twip-capi/src/**/*', '/crates/twip-capi/Cargo.toml', '/crates/twip/src/**/*', '/crates/twip/build.rs']
+    inputs: ['src/**/*', 'build.rs', 'build-web.mjs', 'Cargo.toml', '/crates/twip-capi/src/**/*', '/crates/twip-capi/Cargo.toml', '/crates/twip/src/**/*', '/crates/twip/build.rs', '/crates/twip-document/src/**/*', '/crates/twip-document/Cargo.toml']
     outputs: ['/target/twip-wasm/twip-wasm.js', '/target/twip-wasm/twip_wasm.wasm']
   # The layout and render snapshot checks (crates/twip/src/layout/tests/output.rs, render/graphics/output.rs) built for
   # WebAssembly (wasm32-wasip1) and run under Node's WASI, against the same snapshots twip:test compares on Windows and
