@@ -995,9 +995,13 @@ fn written_over<K: Kind>(p: &K::Props, colours: &ThemeColours, cx: &Cx, origin: 
             continue;
         }
         changed = true;
+        // The duplicate the reader reads
+        let first = K::FIRST.contains(&key);
         if !whole && !sides.is_empty() {
-            match sides_over::<K>(props.get(key), key, p, &sides, &mut out) {
-                Some(x) => props.set(key, x),
+            let was = if first { props.get(key) } else { props.get_last(key) };
+            match sides_over::<K>(was, key, p, &sides, &mut out) {
+                Some(x) if first => props.set(key, x),
+                Some(x) => props.set_last(key, x),
                 None => props.remove(key),
             }
             continue;
@@ -1006,7 +1010,11 @@ fn written_over<K: Kind>(p: &K::Props, colours: &ThemeColours, cx: &Cx, origin: 
             props.remove(key);
             continue;
         }
-        props.set(key, now);
+        if first {
+            props.set(key, now);
+        } else {
+            props.set_last(key, now);
+        }
     }
     let children = |q: &K::Props| {
         K::foreign(q).map_or_else(Vec::new, |f| f.children.iter().map(|c| (props_key(&c.name), c.payload.clone())).collect::<Vec<_>>())
@@ -1803,6 +1811,27 @@ mod tests {
         e.border(TableSide::Top, None);
         let edited = held.edit(e);
         assert_eq!(edited.xml(&colours, &cx).as_deref(), Some(r#"<w:tcPr><w:tcBorders><x:mine/></w:tcBorders></w:tcPr>"#));
+    }
+
+    #[test]
+    fn an_edit_replaces_the_duplicate_the_reader_reads() {
+        let cx = cx();
+        let colours = ThemeColours::default();
+        let x = r#"<w:trPr><w:trHeight w:val="360"/><w:trHeight w:val="720"/></w:trPr>"#;
+        let held = RowDirect::from_xml(Some(x), &cx);
+        assert_eq!(held.get().height.map(|h| h.value), Some(36.0));
+        let mut e = RowEdit::new((**held.get()).clone());
+        e.height = Some(RowHeight { value: 24.0, rule: HeightRule::AtLeast });
+        e.whole(RowProp::Height);
+        let xml = held.edit(e).xml(&colours, &cx).expect("properties").into_owned();
+        assert_eq!(cx.parse(&xml, |_, el| RowDirect::parse(el)).and_then(|r| r.height).map(|h| h.value), Some(24.0), "{xml}");
+        let x = r#"<w:tcPr><w:tcBorders><w:top w:val="single" w:sz="4"/></w:tcBorders><w:tcBorders><w:left w:val="single" w:sz="4"/></w:tcBorders></w:tcPr>"#;
+        let held = CellDirect::from_xml(Some(x), &cx);
+        let mut e = CellEdit::new((**held.get()).clone());
+        e.border(TableSide::Top, Some(line(BorderStyle::Double, 8.0)));
+        let want = e.props.borders;
+        let xml = held.edit(e).xml(&colours, &cx).expect("properties").into_owned();
+        assert_eq!(cx.parse(&xml, |_, el| CellDirect::parse(el)).map(|c| c.borders), Some(want), "{xml}");
     }
 
     #[test]
