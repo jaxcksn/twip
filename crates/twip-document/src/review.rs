@@ -150,30 +150,68 @@ impl Timestamp {
     }
 }
 
-/// `YYYY-MM-DDTHH:MM[:SS[.fff]][Z|±HH:MM]`; no zone is read as UTC.
+/// `YYYY-MM-DD[THH:MM[:SS[.f…]]][Z|±HH[:MM]]`, the whole text; no zone is read as UTC.
 fn parse_iso(s: &str) -> Option<i64> {
-    let num = |a: usize, b: usize| s.get(a..b).filter(|t| t.bytes().all(|c| c.is_ascii_digit())).and_then(|t| t.parse::<i64>().ok());
-    let (y, mo, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
-    if s.as_bytes().get(4) != Some(&b'-') || s.as_bytes().get(7) != Some(&b'-') || !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
+    let b = s.as_bytes();
+    let digits = |at: usize, n: usize| {
+        let t = b.get(at..at + n)?;
+        t.iter().all(u8::is_ascii_digit).then(|| t.iter().fold(0, |v, c| v * 10 + i64::from(c - b'0')))
+    };
+    let is = |at: usize, c: u8| b.get(at) == Some(&c);
+    let (y, mo, d) = (digits(0, 4)?, digits(5, 2)?, digits(8, 2)?);
+    if !is(4, b'-') || !is(7, b'-') || !(1..=12).contains(&mo) || !(1..=days_in_month(y, mo)).contains(&d) {
         return None;
     }
-    let (mut secs, mut rest) = (days_from_civil(y, mo, d) * 86_400, &s[10..]);
-    if let Some(t) = rest.strip_prefix('T') {
-        let n = |a: usize, b: usize| t.get(a..b).and_then(|x| x.parse::<i64>().ok());
-        let (h, mi) = (n(0, 2)?, n(3, 5)?);
-        let sec = if t.as_bytes().get(5) == Some(&b':') { n(6, 8)? } else { 0 };
-        secs += h * 3600 + mi * 60 + sec;
-        let end = t.find(['Z', '+', '-']).unwrap_or(t.len());
-        rest = &t[end..];
-    }
-    match rest.as_bytes().first() {
-        None | Some(b'Z') => Some(secs),
-        Some(&sign @ (b'+' | b'-')) => {
-            let n = |a: usize, b: usize| rest.get(a..b).and_then(|x| x.parse::<i64>().ok());
-            let off = n(1, 3)? * 3600 + n(4, 6).unwrap_or(0) * 60;
-            Some(if sign == b'+' { secs - off } else { secs + off })
+    let (mut secs, mut i) = (days_from_civil(y, mo, d) * 86_400, 10);
+    // Time
+    if is(i, b'T') {
+        let (h, mi) = (digits(11, 2)?, digits(14, 2)?);
+        let mut sec = 0;
+        i = 16;
+        if is(i, b':') {
+            sec = digits(17, 2)?;
+            i = 19;
+            if is(i, b'.') {
+                let n = b[i + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
+                if n == 0 {
+                    return None;
+                }
+                i += 1 + n;
+            }
         }
-        _ => None,
+        if !is(13, b':') || h > 23 || mi > 59 || sec > 59 {
+            return None;
+        }
+        secs += h * 3600 + mi * 60 + sec;
+    }
+    // Zone
+    let off = match b.get(i) {
+        None => 0,
+        Some(b'Z') => {
+            i += 1;
+            0
+        }
+        Some(&sign @ (b'+' | b'-')) => {
+            let h = digits(i + 1, 2)?;
+            let m = if is(i + 3, b':') { digits(i + 4, 2)? } else { 0 };
+            if h > 23 || m > 59 {
+                return None;
+            }
+            i += if is(i + 3, b':') { 6 } else { 3 };
+            if sign == b'+' { h * 3600 + m * 60 } else { -(h * 3600 + m * 60) }
+        }
+        _ => return None,
+    };
+    (i == b.len()).then_some(secs - off)
+}
+
+/// The days in month `m` of year `y` (proleptic Gregorian).
+fn days_in_month(y: i64, m: i64) -> i64 {
+    match m {
+        2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
     }
 }
 
@@ -957,6 +995,28 @@ mod tests {
         assert_eq!(Timestamp::parse("1970-01-01").utc, Some(0));
         let bad = Timestamp::parse("yesterday");
         assert_eq!((bad.utc, bad.raw.as_ref()), (None, "yesterday"));
+        assert_eq!(Timestamp::parse("2026-10-27T10:30:15.250Z").utc, t.utc);
+        assert_eq!(Timestamp::parse("2026-10-27T05:30:15-05").utc, t.utc);
+        assert_eq!(Timestamp::parse("2024-02-29T00:00:00").utc, Some(1_709_164_800));
+        let malformed = [
+            "2026-02-29",
+            "2026-04-31",
+            "2026-13-01",
+            "2026/10/27",
+            "2026-1-27",
+            "2026-10-27T10-30",
+            "2026-10-27T24:00Z",
+            "2026-10-27T10:60Z",
+            "2026-10-27T10:30:15.Z",
+            "2026-10-27T10:30:15garbage",
+            "2026-10-27T10:30+0x:00",
+            "2026-10-27T10:30+02:00:00",
+            "2026-10-27T10:30Z!",
+            "2026-10-27X",
+        ];
+        for s in malformed {
+            assert_eq!(Timestamp::parse(s).utc, None, "{s}");
+        }
     }
 
     #[test]
