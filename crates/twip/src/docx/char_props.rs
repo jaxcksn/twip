@@ -904,11 +904,18 @@ pub fn written_over(
             props.remove(key);
             continue;
         }
-        let written = match props.get(key) {
+        // The duplicate the reader reads
+        let first = is_revision(key);
+        let written = match if first { props.get(key) } else { props.get_last(key) } {
             Some(old) if whole.is_empty() && !parts.is_empty() => in_part(old, &now, &parts, cx),
             _ => None,
         };
-        props.set(key, written.unwrap_or_else(|| in_order(&now, &whole)));
+        let written = written.unwrap_or_else(|| in_order(&now, &whole));
+        if first {
+            props.set(key, written);
+        } else {
+            props.set_last(key, written);
+        }
     }
     let children = |q: &CharProps| {
         q.foreign.as_ref().map_or_else(Vec::new, |f| f.children.iter().map(|c| (props_key(&c.name), c.payload.clone())).collect::<Vec<_>>())
@@ -1820,6 +1827,18 @@ pub(crate) mod tests {
         let want = r#"<w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsi="Calibri"/><w:b w:val="true"/><w:i/><w:u w:val="single" tx:x="1"/><w:sz w:val="24"/></w:rPr>"#;
         assert_eq!(write(e).as_deref(), Some(want));
         assert_eq!(write(CharEdit::default()), None);
+    }
+
+    #[test]
+    fn an_edit_replaces_the_duplicate_the_reader_reads() {
+        let cx = Cx::of_xml(&format!("<w:document {NS}>"));
+        let x = r#"<w:rPr><w:b/><w:b w:val="0"/></w:rPr>"#;
+        let d = RunDirect::from_xml(Some(x), &cx);
+        let mut e = CharEdit::new((**d.props().expect("properties")).clone());
+        e.toggle(Toggle::BOLD, true);
+        let xml = d.edit(e).xml(&ThemeColours::default(), &cx).expect("properties").into_owned();
+        assert_eq!(xml, r#"<w:rPr><w:b/><w:b/></w:rPr>"#);
+        assert_eq!(cx.parse(&xml, |_, el| parse(el).0.toggles.get(Toggle::BOLD)), Some(Some(true)), "{xml}");
     }
 
     /// An unmodelled flag put on reads as written, in the part's prefix, and taken off leaves nothing.
