@@ -106,6 +106,16 @@ fn indents_drop_the_character_unit_ones_they_replace() {
 }
 
 #[test]
+fn a_style_clearing_its_last_border_side_keeps_the_bar() {
+    let style = r#"<w:style w:type="paragraph" w:styleId="Box"><w:name w:val="Box"/><w:pPr><w:pBdr><w:left w:val="single" w:sz="4" w:space="4" w:color="auto"/><w:bar w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:pBdr></w:pPr></w:style>"#;
+    let mut e = super::style_model::open_pkg(&super::style_model::pkg(style, "<w:p><w:r><w:t>x</w:t></w:r></w:p>"));
+    let raw = e.document().definitions.as_ref().expect("styles").style_xml("Box").expect("Box");
+    let lines = crate::api::command::ParagraphBorderLines { left: Some(None), ..Default::default() };
+    let xml = e.format_style_xml(&raw, vec![C::SetParagraphBorderLines(lines)], fonts()).expect("formats it");
+    assert!(xml.contains("<w:bar ") && !xml.contains("<w:left "), "{xml}");
+}
+
+#[test]
 fn a_range_to_the_next_paragraphs_start_formats_the_mark_it_passes() {
     let mut e = edit("<w:p><w:r><w:t>ab</w:t></w:r></w:p><w:p><w:r><w:t>cd</w:t></w:r></w:p>");
     let ids = texts_ids(&e);
