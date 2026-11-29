@@ -955,11 +955,12 @@ pub fn written_over(p: &ParaProps, colours: &ThemeColours, cx: &Cx, origin: Opti
         if was == now && !whole && parts.is_empty() {
             continue;
         }
-        if now.is_empty() {
+        let partial = !whole && !parts.is_empty();
+        if now.is_empty() && !partial {
             props.remove(key);
             continue;
         }
-        if !whole && !parts.is_empty() && key == "numPr" {
+        if partial && key == "numPr" {
             // The list's id alone, its level and what else the element holds as written
             let mut num = Props::parse(props.get(key), "numPr", cx);
             let w = &cx.w;
@@ -982,16 +983,18 @@ pub fn written_over(p: &ParaProps, colours: &ThemeColours, cx: &Cx, origin: Opti
             }
             continue;
         }
-        if !whole && !parts.is_empty() && key == "pBdr" {
+        if partial && key == "pBdr" {
             match borders_over(props.get(key), p, &parts, &mut out) {
                 Some(x) => props.set(key, x),
                 None => props.remove(key),
             }
             continue;
         }
-        if !whole && !parts.is_empty() {
+        if partial {
             let attrs: Vec<(&str, Option<String>)> = parts.iter().flat_map(|q| part_attrs(*q, p)).collect();
-            props.attrs(key, &attrs, cx);
+            if !props.attrs(key, &attrs, cx) {
+                props.remove(key);
+            }
             continue;
         }
         props.set(key, now);
@@ -1264,5 +1267,40 @@ mod tests {
         let mut props = super::super::write::props::Props::parse(Some(x), "pPr", &cx);
         props.attrs("ind", &[("left", Some("1440".into())), ("start", None)], &cx);
         assert_eq!(Some(xml), props.xml(), "as the XML patch writes it");
+    }
+
+    /// `x` with `edit` made, written over it.
+    fn edited(x: &str, edit: impl FnOnce(&mut ParaEdit)) -> String {
+        let cx = cx();
+        let d = ParaDirect::from_xml(Some(x), &cx);
+        let mut e = ParaEdit::new((**d.get()).clone());
+        edit(&mut e);
+        d.edit(e).xml(&ThemeColours::default(), &cx).expect("properties").into_owned()
+    }
+
+    #[test]
+    fn a_value_cleared_in_part_keeps_what_its_child_holds_beside_it() {
+        let x = r#"<w:pPr><w:spacing w:before="240" x:x="1"/></w:pPr>"#;
+        let xml = edited(x, |e| {
+            e.props.space_before = None;
+            e.part(ParaProp::SpaceBefore);
+        });
+        assert_eq!(xml, r#"<w:pPr><w:spacing x:x="1"/></w:pPr>"#);
+        let x = r#"<w:pPr><w:jc w:val="left"/><w:spacing w:before="240"/></w:pPr>"#;
+        let xml = edited(x, |e| {
+            e.props.space_before = None;
+            e.part(ParaProp::SpaceBefore);
+        });
+        assert_eq!(xml, r#"<w:pPr><w:jc w:val="left"/></w:pPr>"#);
+    }
+
+    #[test]
+    fn the_last_side_cleared_keeps_the_bar() {
+        let x = r#"<w:pPr><w:pBdr><w:left w:val="single" w:sz="4"/><w:bar w:val="single" w:sz="4"/></w:pBdr></w:pPr>"#;
+        let xml = edited(x, |e| {
+            e.props.borders.left = None;
+            e.part(ParaProp::Border(BorderSide::Left));
+        });
+        assert_eq!(xml, r#"<w:pPr><w:pBdr><w:bar w:val="single" w:sz="4"/></w:pBdr></w:pPr>"#);
     }
 }

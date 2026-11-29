@@ -378,8 +378,9 @@ impl Props {
         self.kids.retain(|(n, _)| n != local);
     }
 
-    /// Sets attributes of the child `local` (creating it), keeping its others; `None` removes one.
-    pub fn attrs(&mut self, local: &str, set: &[(&str, Option<String>)], cx: &Cx) {
+    /// Sets attributes of the child `local` (creating it), keeping its others; `None` removes one. Whether it is left
+    /// with any.
+    pub fn attrs(&mut self, local: &str, set: &[(&str, Option<String>)], cx: &Cx) -> bool {
         let w = &cx.w;
         let mut attrs: Vec<(String, String)> = self
             .get(local)
@@ -407,6 +408,7 @@ impl Props {
         }
         let a: String = attrs.iter().map(|(q, v)| format!(" {q}={v}")).collect();
         self.set(local, format!("<{w}{local}{a}/>"));
+        !attrs.is_empty()
     }
 
     /// Sets WordprocessingML attribute `local` of the element itself (in whatever prefix the part gives it), its other
