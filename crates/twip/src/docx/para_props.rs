@@ -245,9 +245,9 @@ impl ParaXml for ParaDirect {
                 fresh.push(*s);
             }
         }
-        self.edited_with(&fresh, |was, all| {
+        self.edited_with(&fresh, |was, _| {
             if props.foreign.is_some() {
-                drop_replaced(was, &mut props, all);
+                drop_replaced(was, &mut props, set);
             }
             Rc::new(props)
         })
@@ -951,6 +951,7 @@ pub fn written_over(p: &ParaProps, colours: &ThemeColours, cx: &Cx, origin: Opti
     let (read, xml) = origin.unwrap_or((&empty, ""));
     let mut props = Props::parse(origin.map(|_| xml), "pPr", cx);
     let mut out = Out::new(cx, colours);
+    let mut removed: Vec<&str> = Vec::new();
     for &key in ORDER.iter().filter(|k| !OWNED.contains(k)) {
         let mut render = |q: &ParaProps| {
             modelled_child(&mut out, q, key);
@@ -965,6 +966,7 @@ pub fn written_over(p: &ParaProps, colours: &ThemeColours, cx: &Cx, origin: Opti
         let partial = !whole && !parts.is_empty();
         if now.is_empty() && !partial {
             props.remove(key);
+            removed.push(key);
             continue;
         }
         if partial && key == "numPr" {
@@ -1015,12 +1017,13 @@ pub fn written_over(p: &ParaProps, colours: &ThemeColours, cx: &Cx, origin: Opti
         q.foreign.as_ref().map_or_else(Vec::new, |f| f.children.iter().map(|c| (props_key(&c.name), c.payload.clone())).collect::<Vec<_>>())
     };
     let (had, mut want) = (children(read), children(p));
-    if had != want {
+    if had != want || !removed.is_empty() {
         for (key, text) in had {
             match want.iter().position(|w| w.0 == key && w.1 == text) {
-                Some(k) => {
+                Some(k) if !removed.contains(&&*key) => {
                     want.remove(k);
                 }
+                Some(_) => {}
                 None => {
                     if let Some(k) = props.kids.iter().position(|(n, x)| *n == key && **x == *text) {
                         props.kids.remove(k);
@@ -1133,17 +1136,20 @@ pub(super) fn drop_replaced(was: &ParaProps, p: &mut ParaProps, set: &[ParaSet])
         modelled_child(&mut out, q, key);
         std::mem::take(&mut out.s)
     };
-    let replaced: Vec<(&str, &str)> = ORDER
+    let keys: Vec<&'static str> = ORDER
         .iter()
         .filter(|k| {
             let by = |whole: bool| set.iter().any(|s| s.whole == whole && key_of(s.prop) == **k);
             !OWNED.contains(k) && (by(true) || !by(false) && render(was, k) != render(p, k))
         })
-        .map(|k| if *k == COLLAPSED { (W15, "collapsed") } else { (W, *k) })
+        .copied()
         .collect();
-    if replaced.is_empty() {
+    if keys.is_empty() {
         return;
     }
+    let name = |k: &'static str| if k == COLLAPSED { (W15, "collapsed") } else { (W, k) };
+    let replaced: Vec<(&str, &str)> = keys.iter().copied().map(name).collect();
+    let emptied: Vec<(&str, &str)> = keys.iter().copied().filter(|k| render(p, k).is_empty()).map(name).collect();
     let Some(f) = p.foreign.as_mut() else { return };
     let f = Rc::make_mut(f);
     let of = |q: &QName| replaced.contains(&(&*q.ns, &*q.local));
@@ -1154,6 +1160,8 @@ pub(super) fn drop_replaced(was: &ParaProps, p: &mut ParaProps, set: &[ParaSet])
     f.attributes
         .retain(|a| !a.on.as_ref().is_some_and(|q| of(q) || in_part(q) && a.stands_for.is_some()) || !had.is_some_and(|h| h.attributes.contains(a)));
     f.kept.retain(|c| !of(&c.name) || !had.is_some_and(|h| h.kept.contains(c)));
+    // Unmodelled children of the ones it empties
+    f.children.retain(|c| !emptied.contains(&(&*c.name.ns, &*c.name.local)) || !had.is_some_and(|h| h.children.contains(c)));
     if *f == ForeignProps::default() {
         p.foreign = None;
     }

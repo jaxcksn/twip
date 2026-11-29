@@ -836,6 +836,36 @@ fn a_later_autoformat_undo_keeps_what_the_property_held_beside_it() {
     assert!(x.contains("<w:bar "), "{x}");
 }
 
+#[test]
+fn an_autoformat_undo_keeps_the_indent_held_beside_it_through_later_edits() {
+    let saved = |e: &Editor| {
+        use std::io::Read;
+        let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("a package");
+        let mut s = String::new();
+        z.by_name("word/document.xml").expect("the main part").read_to_string(&mut s).expect("reads");
+        s
+    };
+    let centre = C::SetAlignment(crate::api::value::Alignment::Center);
+    for ind in [r#"<w:ind w:leftChars="300"/>"#, r#"<w:ind w:left="720" w:leftChars="300"/>"#] {
+        for before in [false, true] {
+            let mut e = edit(&format!("<w:p><w:pPr>{ind}</w:pPr><w:r><w:t>text</w:t></w:r></w:p>"));
+            if before {
+                e.execute(centre.clone(), fonts());
+            }
+            caret(&mut e, 0, 0);
+            type_in(&mut e, "\t");
+            type_in(&mut e, "z");
+            e.revert_correction(fonts());
+            if !before {
+                e.execute(centre.clone(), fonts());
+            }
+            let x = saved(&e);
+            assert!(x.contains(ind) && x.contains(r#"<w:jc w:val="center"/>"#), "centred before: {before}\n{x}");
+        }
+    }
+}
+
 /// Document coordinates of unit `u` of paragraph `para` (its line's middle), `dx` to its right.
 fn at(e: &mut Editor, para: usize, u: u32, dx: f64) -> (f64, f64) {
     let id = texts_ids(e)[para];
