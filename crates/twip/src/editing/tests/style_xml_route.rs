@@ -1730,13 +1730,17 @@ fn the_style_dialog_writes_as_its_xml_patch_did() {
                 let new = dialog_fields(&new, was, &now);
                 diffs.check("updated", &what(&format!("{now:?}")), &old, &new.xml(&colours, &cx), read_style(&cx));
             }
+            let based = typed.cascade.chain_para(start.get().based_on.as_deref()).list;
+            let based_numbered = matches!(based, Some(crate::format::ListChoice::In(n)) if n.0 != 0);
             for num in [None, typed.cascade.lists.lists.keys().map(|l| l.0).find(|n| *n != 0)] {
                 let w = cx.w.clone();
                 let old = edit_child(&was.pending, "pPr", &cx, |p| match num {
                     Some(n) => p.set("numPr", format!("<{w}numPr><{w}numId {w}val=\"{n}\"/></{w}numPr>")),
+                    None if based_numbered => p.set("numPr", format!("<{w}numPr><{w}numId {w}val=\"0\"/></{w}numPr>")),
                     None => p.remove("numPr"),
                 });
-                diffs.check("numbering", &what(&format!("{num:?}")), &old, &numbered(&start, num).xml(&colours, &cx), read_style(&cx));
+                let new = numbered(&start, num, based_numbered).xml(&colours, &cx).into_owned();
+                diffs.check("numbering", &what(&format!("{num:?}")), &old, &new, read_style(&cx));
             }
             if was.open == StyleOpen::Create {
                 for kind in [StyleDialogType::Character, StyleDialogType::Table, StyleDialogType::List, StyleDialogType::Linked] {
@@ -1758,7 +1762,7 @@ fn the_style_dialog_writes_as_its_xml_patch_did() {
 fn table_formats(e: &Editor, v: &StyleDialog, start: &StyleDef, cx: &Cx, colours: &ThemeColours, path: &str, diffs: &mut Differences) {
     use crate::api::services::DialogValues;
     let Some(bs) = e.borders_shading_values(Some(&v.pending), false) else { return };
-    let Some(tp) = e.style_table_properties(&v.pending) else { return };
+    let Some(tp) = e.style_table_properties(&v.pending, v.table_part) else { return };
     let Some(band) = e.style_banding(&v.pending) else { return };
     let rgb = crate::api::value::Color;
     let changes = [

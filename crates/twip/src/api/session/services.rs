@@ -561,7 +561,7 @@ impl Session {
             DialogKind::BordersShading => {
                 DialogValues::BordersShading(Box::new(self.editor.table_part_borders(&style.pending, style.table_part.region()).ok_or_else(not)?))
             }
-            DialogKind::TableProperties => DialogValues::TableProperties(self.editor.style_table_properties(&style.pending).ok_or_else(not)?),
+            DialogKind::TableProperties => DialogValues::TableProperties(self.editor.style_table_properties(&style.pending, style.table_part).ok_or_else(not)?),
             _ => DialogValues::Banding(self.editor.style_banding(&style.pending).ok_or_else(not)?),
         })
     }

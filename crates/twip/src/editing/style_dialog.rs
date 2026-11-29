@@ -184,11 +184,15 @@ pub(super) fn retyped(def: &StyleDef, kind: StyleDialogType) -> StyleDef {
     })
 }
 
-/// A style with its paragraphs in list `num`, or in none.
-pub(super) fn numbered(def: &StyleDef, num: Option<i64>) -> StyleDef {
+/// A style with its paragraphs in list `num`, or in none: none over a base's list when `based_numbered`.
+pub(super) fn numbered(def: &StyleDef, num: Option<i64>, based_numbered: bool) -> StyleDef {
+    let list = match num {
+        Some(n) => Some(ListChoice::In(crate::document::paragraph::ListId(n))),
+        None => based_numbered.then_some(ListChoice::None),
+    };
     edit_style(def, |s, set| {
         edit_paras(s, set, None, |e| {
-            (e.list, e.list_level) = (num.map(|n| ListChoice::In(crate::document::paragraph::ListId(n))), None);
+            (e.list, e.list_level) = (list, None);
             e.whole(ParaProp::List);
         })
     })
@@ -597,8 +601,10 @@ impl Editor {
 
     /// The style dialog with its style's paragraphs in list `num`, or in none.
     pub fn style_dialog_numbering(&mut self, v: &StyleDialog, num: Option<i64>) -> Result<StyleDialog, Error> {
-        self.doc.definitions.as_ref().ok_or_else(|| Error::unavailable("no styles"))?;
-        let pending = numbered(&self.pending(v)?, num);
+        let c = self.doc.definitions.as_ref().ok_or_else(|| Error::unavailable("no styles"))?.cascade();
+        let def = self.pending(v)?;
+        let based_numbered = matches!(c.chain_para(def.get().based_on.as_deref()).list, Some(ListChoice::In(n)) if n.0 != 0);
+        let pending = numbered(&def, num, based_numbered);
         let mut out = self.style_values(&pending, v.open.clone(), v.table_part)?;
         (out.short_form, out.kind, out.name) = (v.short_form, v.kind, v.name.clone());
         Ok(out)
@@ -620,10 +626,14 @@ impl Editor {
     }
 
     /// Table Properties' values for a table style (its XML, as the style dialog carries it): its alignment, indent,
-    /// cell margins, row breaking and cell alignment (what a style holds; the rest unavailable).
-    pub fn style_table_properties(&self, raw: &str) -> Option<crate::api::services::TablePropertiesDialog> {
+    /// cell margins, row breaking and cell alignment (what a style holds; the rest unavailable). The cell alignment is
+    /// table part `part`'s, which the dialog sets.
+    pub fn style_table_properties(&self, raw: &str, part: TableStylePart) -> Option<crate::api::services::TablePropertiesDialog> {
         use crate::api::value::{HorizontalAlignment, Points, TableWidth};
-        let (tbl, tc, tr) = self.table_region_of(raw, None)?;
+        let (tbl, mut tc, tr) = self.table_region_of(raw, None)?;
+        if let Some(r) = region(part) {
+            tc = self.table_region_of(raw, Some(r))?.1;
+        }
         let m = &tbl.margins;
         Some(crate::api::services::TablePropertiesDialog {
             width: match tbl.width {
@@ -781,7 +791,7 @@ pub(super) fn table_format_edits(
                 let breaks = *y;
                 def = edit_style(&def, |s, set| {
                     edit_rows(s, set, None, |e| {
-                        e.cant_split = (!breaks).then_some(true);
+                        e.cant_split = Some(!breaks);
                         e.whole(RowProp::CantSplit);
                     })
                 });

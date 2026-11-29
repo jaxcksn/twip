@@ -580,7 +580,7 @@ fn a_table_style_dialog_refuses_an_indent_or_cell_margin_out_of_range() {
     use crate::api::services::{DialogValues, StyleOpen};
     let mut e = open_pkg(&pkg(GRID, "<w:p/>"));
     let v = dialog(&e, StyleOpen::Modify(crate::api::value::StyleId("TableGrid".into())));
-    let start = e.style_table_properties(&v.pending).expect("table properties");
+    let start = e.style_table_properties(&v.pending, v.table_part).expect("table properties");
     for (indent, margin) in [(1e300, 0.0), (0.0, 1e300), (0.0, -1.0)] {
         let mut now = start.clone();
         now.indent = crate::api::value::Points(indent);
@@ -588,6 +588,47 @@ fn a_table_style_dialog_refuses_an_indent_or_cell_margin_out_of_range() {
         let got = e.style_dialog_table_format(&v, &DialogValues::TableProperties(start.clone()), &DialogValues::TableProperties(now));
         assert!(got.is_err(), "indent {indent}, margin {margin}");
     }
+}
+
+#[test]
+fn a_table_style_dialogs_table_properties_are_its_parts_and_let_rows_break() {
+    use crate::api::services::{DialogValues, StyleOpen, TableStylePart};
+    use crate::api::state::Tri;
+    use crate::api::value::CellAlignment;
+    // Rows of the base don't break
+    let base = r#"<w:style w:type="table" w:customStyle="1" w:styleId="Strict"><w:name w:val="Strict"/><w:basedOn w:val="TableNormal"/><w:trPr><w:cantSplit/></w:trPr></w:style>"#;
+    let grid = GRID
+        .replace(r#"<w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/>"#, r#"<w:name w:val="Table Grid"/><w:basedOn w:val="Strict"/>"#)
+        .replace("</w:tblPr></w:style>", r#"</w:tblPr><w:tblStylePr w:type="firstRow"><w:tcPr><w:vAlign w:val="center"/></w:tcPr></w:tblStylePr></w:style>"#);
+    let grid = grid.replace(r#"<w:style w:type="table" w:styleId="TableGrid">"#, &format!(r#"{base}<w:style w:type="table" w:styleId="TableGrid">"#));
+    let mut e = open_pkg(&pkg(&grid, "<w:p/>"));
+    let mut v = dialog(&e, StyleOpen::Modify(crate::api::value::StyleId("TableGrid".into())));
+    v.table_part = TableStylePart::HeaderRow;
+    let start = e.style_table_properties(&v.pending, v.table_part).expect("table properties");
+    assert_eq!(start.cell_alignment, Tri::Uniform(CellAlignment::Center), "the header row's");
+    assert_eq!(start.row_can_break, Tri::Uniform(false), "the base's");
+    let mut now = start.clone();
+    now.row_can_break = Tri::Uniform(true);
+    let after = e.style_dialog_table_format(&v, &DialogValues::TableProperties(start), &DialogValues::TableProperties(now)).expect("applies");
+    assert_eq!(e.style_table_properties(&after.pending, after.table_part).expect("again").row_can_break, Tri::Uniform(true));
+}
+
+#[test]
+fn no_bullets_or_numbering_in_the_style_dialog_is_none_over_a_numbered_base() {
+    use crate::api::services::StyleOpen;
+    let styles = concat!(
+        r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#,
+        r#"<w:style w:type="paragraph" w:customStyle="1" w:styleId="Steps"><w:name w:val="Steps"/><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style>"#,
+        r#"<w:style w:type="paragraph" w:customStyle="1" w:styleId="Step"><w:name w:val="Step"/><w:basedOn w:val="Steps"/></w:style>"#,
+        r#"<w:style w:type="paragraph" w:customStyle="1" w:styleId="Plain"><w:name w:val="Plain"/><w:basedOn w:val="Normal"/></w:style>"#,
+    );
+    let mut e = open_pkg(&pkg(styles, "<w:p/>"));
+    let v = dialog(&e, StyleOpen::Modify(crate::api::value::StyleId("Step".into())));
+    let none = e.style_dialog_numbering(&v, None).expect("numbers");
+    assert!(none.pending.contains(r#"<w:numId w:val="0"/>"#), "{}", none.pending);
+    let v = dialog(&e, StyleOpen::Modify(crate::api::value::StyleId("Plain".into())));
+    let none = e.style_dialog_numbering(&v, None).expect("numbers");
+    assert!(!none.pending.contains("numPr"), "{}", none.pending);
 }
 
 #[test]
