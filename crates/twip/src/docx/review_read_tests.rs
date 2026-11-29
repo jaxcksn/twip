@@ -150,6 +150,8 @@ fn table_rows_and_grid_changes() {
     assert_eq!(row(3), (None, Some((MarkKind::Delete, B.into()))));
     let change = t.rows[2].rev.change.as_ref().expect("a row property change");
     assert!(change.previous_direct.as_read().is_some_and(|x| x.contains("w:val=\"360\"")));
+    let crate::docx::table_props::PreviousDirect::Row(was) = &change.previous_direct else { panic!("a row's earlier properties") };
+    assert_eq!(was.get().height.as_ref().map(|h| h.value), Some(18.0), "the earlier height, typed");
     assert_eq!(t.rows[2].height.as_ref().map(|h| h.0), Some(36.0));
     let cell = t.rows[4].cells[0].rev.change.as_ref().expect("a cell property change");
     assert!(cell.previous_direct.as_read().is_some_and(|x| x.starts_with("<w:tcPr")));
