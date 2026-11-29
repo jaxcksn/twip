@@ -4223,7 +4223,7 @@ fn control_props(pr: Option<Node>, xml: &str) -> ControlProps {
             "tag" => p.tag = attr(c, "val").map(str::to_string),
             "alias" => p.alias = attr(c, "val").map(str::to_string),
             "lock" => p.lock = attr(c, "val").map_or(Lock::None, lock),
-            "showingPlcHdr" => p.showing_placeholder = attr(c, "val").is_none_or(|v| v != "0" && v != "false"),
+            "showingPlcHdr" => p.showing_placeholder = on_off(c),
             // The last of each, typed and written as read.
             "placeholder" => {
                 let part = c.children().find(|d| d.is_element() && d.tag_name().name() == "docPart");
@@ -4292,7 +4292,7 @@ fn control_props(pr: Option<Node>, xml: &str) -> ControlProps {
                 kind = Some((ControlKind::Other, raw()));
             }
             "temporary" => {
-                p.temporary = attr(c, "val").is_none_or(|v| v != "0" && v != "false");
+                p.temporary = on_off(c);
                 p.rest.push((name.to_string(), raw()));
             }
             // The first of each, typed; all kept as read.
@@ -4657,5 +4657,21 @@ mod tests {
         assert_eq!(read(format!("{checkbox}{list}")), (vec![drop_down], false), "a drop-down, its text kept");
         let (kinds, sym) = read(format!("{list}{checkbox}"));
         assert!(sym && kinds.len() == 1 && kinds[0] != drop_down, "a checkbox");
+    }
+
+    #[test]
+    fn a_controls_flags_read_as_on_off_values() {
+        let read = |val: &str| {
+            let flags = format!(r#"<w:showingPlcHdr{val}/><w:temporary{val}/>"#);
+            let body = format!(r#"<w:p><w:sdt><w:sdtPr>{flags}<w:text/></w:sdtPr><w:sdtContent><w:r><w:t>A</w:t></w:r></w:sdtContent></w:sdt></w:p>"#);
+            let doc = crate::docx::read(&crate::layout::tests::shapes::bytes(&body).expect("a package")).expect("reads");
+            let c = doc.controls.values().next().expect("the control");
+            (c.props.showing_placeholder, c.props.temporary)
+        };
+        assert_eq!(read(""), (true, true));
+        assert_eq!(read(r#" w:val="on""#), (true, true));
+        for off in ["0", "false", "off"] {
+            assert_eq!(read(&format!(r#" w:val="{off}""#)), (false, false), "{off}");
+        }
     }
 }
