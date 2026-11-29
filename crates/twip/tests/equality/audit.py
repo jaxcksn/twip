@@ -188,8 +188,10 @@ def check():
     env = dict(os.environ, CARGO_TARGET_DIR=str(WORK / "target"))
     found = []
     derived = set()
+    sites = set()
     for target in (["--lib"], ["--tests"]):
         run = subprocess.run(["cargo", "check", "-p", "twip", *target, "--message-format=json"], cwd=COPY, env=env, capture_output=True, text=True)
+        comparisons = 0
         for line in run.stdout.splitlines():
             msg = json.loads(line)
             if msg.get("reason") != "compiler-message":
@@ -199,6 +201,7 @@ def check():
                 continue
             if not COMPARISON.search(m["message"]) and not COMPARISON.search(m.get("rendered") or ""):
                 sys.exit(f"the scratch build failed for another reason; fix it first:\n{m.get('rendered') or m['message']}")
+            comparisons += 1
             primary = next((s for s in m["spans"] if s["is_primary"]), None)
             if primary is None:
                 continue
@@ -215,11 +218,14 @@ def check():
             func = "-" if item else enclosing_fn(lines, at)
             site = (path, func, ty, " ".join(lines[at - 1].split()), "derive" if item else None)
             # The model's own tests are its crate's, not twip's: only its library sites count
-            if target == ["--tests"] and path.startswith(MODEL + "/") and site not in found:
+            if target == ["--tests"] and path.startswith(MODEL + "/") and site not in sites:
                 continue
             if item:
                 derived.add(item)
-            found.append(site)
+            sites.add(site)
+            found.append((site, (span["line_start"], span["column_start"])))
+        if run.returncode != 0 and comparisons == 0:
+            sys.exit(f"the scratch build of {' '.join(target)} failed with no comparison to report:\n{run.stderr}")
     return found, derived
 
 
@@ -239,9 +245,20 @@ def audit():
             break
         types |= new
         strip(new)
-    # Library and test builds report the same library site twice; a key counts once.
-    keys = {f[:4] for f in found}
-    derives = {f[:4] for f in found if f[4]}
+    # Library and test builds report the same library site twice: a source position counts once. Two comparisons with
+    # the same key are numbered in source order so neither hides the other; a derive's fields share its key.
+    at = {}
+    for site, pos in found:
+        at.setdefault((site[0], pos), site)
+    keys, derives, seen = set(), set(), {}
+    for (_, _), site in sorted(at.items()):
+        key = site[:4]
+        seen[key] = seen.get(key, 0) + 1
+        if seen[key] > 1 and not site[4]:
+            key = (*key[:3], f"{key[3]} ({seen[key]})")
+        keys.add(key)
+        if site[4]:
+            derives.add(key)
     for path, ty in containing:
         key = (path, "-", ty, "#[derive(PartialEq)]")
         keys.add(key)
