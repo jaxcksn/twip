@@ -91,7 +91,8 @@ impl Compared {
 }
 
 /// Whether two elements in the part `cx` describes hold the same elements and attributes (by namespace and name),
-/// values and text: elements in the same order but where `unlike` lets their order differ.
+/// values and text: elements in the same order but where `unlike` lets elements of different names come in another
+/// order (those of one name keep theirs).
 fn same_xml(a: &str, b: &str, unlike: Unlike, cx: &Cx) -> bool {
     fn canon(n: roxmltree::Node, ordered: bool) -> String {
         if n.is_text() {
@@ -103,7 +104,8 @@ fn same_xml(a: &str, b: &str, unlike: Unlike, cx: &Cx) -> bool {
         let mut kids: Vec<String> =
             n.children().filter(|c| c.is_element() || c.text().is_some_and(|t| !t.trim().is_empty())).map(|c| canon(c, ordered)).collect();
         if !ordered {
-            kids.sort();
+            // By name: children of one name in their order
+            kids.sort_by(|a, b| a.split(' ').next().cmp(&b.split(' ').next()));
         }
         let name = n.tag_name();
         format!("<{{{}}}{} {}>{}</>", name.namespace().unwrap_or_default(), name.name(), attrs.join(" "), kids.concat())
