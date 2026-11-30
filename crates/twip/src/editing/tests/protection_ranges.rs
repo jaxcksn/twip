@@ -109,10 +109,9 @@ fn typing_where_an_empty_range_follows_a_ranges_end_stays_in_a_range() {
     });
 }
 
-/// An editable range opened and closed between paragraphs holds them: typed into while protected, saved with one
-/// start and one end.
+/// Permission markers between paragraphs are kept as read: no exception to protection, saved once each.
 #[test]
-fn an_editable_range_between_paragraphs_holds_them() {
+fn permission_markers_between_paragraphs_are_kept_as_read() {
     let read_only = DocumentProtection { kind: Some(ProtectionKind::ReadOnly), enforce: Some(true), ..Default::default() };
     let body =
         r#"<w:permStart w:id="1" w:edGrp="everyone"/><w:p><w:r><w:t>abc</w:t></w:r></w:p><w:permEnd w:id="1"/><w:p><w:r><w:t>out</w:t></w:r></w:p>"#;
@@ -120,25 +119,21 @@ fn an_editable_range_between_paragraphs_holds_them() {
         s.run(Command::SetDocumentProtection(read_only)).expect("protects");
         s.with_editor(|e| {
             let paras = e.document().sections[0].blocks.iter().filter_map(|b| if let Block::Para(p) = b { Some(p) } else { None });
-            let marks: Vec<_> = paras.flat_map(|p| p.inlines.iter().filter_map(Inline::permission)).collect();
-            assert_eq!(marks, [(true, 1), (false, 1)]);
+            assert_eq!(paras.flat_map(|p| p.inlines.iter().filter_map(Inline::permission)).count(), 0);
             e.selection = Selection::Caret(at(e, 0, 1));
         });
-        s.run(Command::InsertText("x".into())).expect("types in the range");
-        s.with_editor(|e| {
-            assert_eq!(texts(e), vec!["axbc".to_string(), "out".to_string()]);
-            let xml = main_part(&crate::docx::write::save(e.document(), e.docx()).expect("saves"));
-            assert_eq!((xml.matches("<w:permStart").count(), xml.matches("<w:permEnd").count()), (1, 1), "{xml}");
-        });
+        assert!(s.run(Command::InsertText("x".into())).is_err(), "protected");
     });
-    with_session(Some(blank_body(body)), |s| {
-        s.with_editor(|e| e.selection = Selection::Caret(at(e, 1, 0)));
-        s.run(Command::InsertText("y".into())).expect("types after the range");
-        s.with_editor(|e| {
-            let xml = main_part(&crate::docx::write::save(e.document(), e.docx()).expect("saves"));
-            assert_eq!((xml.matches("<w:permStart").count(), xml.matches("<w:permEnd").count()), (1, 1), "{xml}");
+    for para in [0, 1] {
+        with_session(Some(blank_body(body)), |s| {
+            s.with_editor(|e| e.selection = Selection::Caret(at(e, para, 0)));
+            s.run(Command::InsertText("y".into())).expect("types");
+            s.with_editor(|e| {
+                let xml = main_part(&crate::docx::write::save(e.document(), e.docx()).expect("saves"));
+                assert_eq!((xml.matches("<w:permStart").count(), xml.matches("<w:permEnd").count()), (1, 1), "{xml}");
+            });
         });
-    });
+    }
 }
 
 fn main_part(docx: &[u8]) -> String {
