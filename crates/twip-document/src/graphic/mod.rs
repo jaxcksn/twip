@@ -90,8 +90,9 @@ pub struct SpShape {
     pub text_box: bool,
     /// A connector: a line between shapes.
     pub connector: bool,
-    /// It has 3-D properties, kept but not drawn.
-    pub kept_3d: bool,
+    /// What its properties hold that isn't drawn (an effect graph, a 3-D scene and shape), kept as the adapter that
+    /// read it read it, for that adapter to write after its effects.
+    pub kept: Rc<[crate::foreign::Foreign]>,
     /// A VML text path (`v:textpath`): the shape draws this text in place of its geometry.
     pub text_path: Option<Box<TextPath>>,
 }
@@ -129,8 +130,9 @@ pub struct PicShape {
     pub line: Option<Line>,
     /// Its effects.
     pub effects: Option<EffectList>,
-    /// It has 3-D properties, kept but not drawn.
-    pub kept_3d: bool,
+    /// What its properties hold that isn't drawn (an effect graph, a 3-D scene and shape), kept as the adapter that
+    /// read it read it, for that adapter to write after its effects.
+    pub kept: Rc<[crate::foreign::Foreign]>,
 }
 
 /// A group of shapes or a drawing canvas, its children placed in coordinates of its own.
@@ -278,7 +280,7 @@ impl<S: Default> Shape<S> {
                 blip,
                 line: None,
                 effects: None,
-                kept_3d: false,
+                kept: Rc::default(),
             })),
             spans: S::default(),
         }

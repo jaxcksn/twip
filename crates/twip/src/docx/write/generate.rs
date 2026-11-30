@@ -939,8 +939,8 @@ fn drawn(s: Option<&Shape>, image: Option<ResourceId>, w: f64, h: f64, alt: &Rc<
     let fail = |what| Err(GenerateError::Unsupported(what));
     let Some(s) = s else { return fail(if image.is_some() { "a VML picture" } else { "a shape" }) };
     let Some(pic) = s.pic().filter(|q| q.blip.image.is_some() && q.blip.image == image) else { return fail("a shape") };
-    if pic.kept_3d {
-        return fail("a picture's 3-D effects");
+    if pic.kept.iter().any(|k| k.package_bound) {
+        return fail("a picture's 3-D effects naming the package");
     }
     if s.nv.decorative {
         return fail("a decorative picture");
