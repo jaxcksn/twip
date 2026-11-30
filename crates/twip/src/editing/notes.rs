@@ -242,7 +242,10 @@ impl Editor {
         use crate::docx::NoteSeparator as S;
         let key = part.key(kind);
         let defaults = self.docx.source.as_ref().map(|s| &s.separator_defaults);
-        let builtin = |k: &str| defaults.and_then(|d| d.get(k)).map(|b| b.to_vec());
+        let builtin = |k: &str| match defaults {
+            Some(d) => d.get(k).map(|b| b.to_vec()),
+            None => [S::Separator, S::Continuation].into_iter().find(|p| p.key(kind) == k).and_then(|p| self.doc.built_in_separator(kind, p)),
+        };
         let blocks = match text {
             None if part == S::Notice => None,
             None => match builtin(&key) {
