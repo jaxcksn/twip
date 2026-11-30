@@ -2,23 +2,30 @@
 
 use std::rc::Rc;
 
-use crate::document::format::{Jc, Leader, LineRule, TabKind, VertAlign};
-use crate::document::line::{BorderStyle, Underline};
-use crate::format::StyleKind;
-use crate::format::{
+use super::StyleKind;
+use super::{
     CharProps, Color, FontRef, ListChoice, ParaBorders, ParaFlag, ParaProps, ScriptClass, ScriptFonts, Style, StyleFormat, StyleMeta, TabStop,
     TableBorders, TableProps, TextBorder, ThemeFace, Toggle, UnderlineProps,
 };
+use super::{Jc, Leader, LineRule, TabKind, VertAlign};
+use crate::line::{BorderStyle, Underline};
 
 /// A built-in style.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuiltIn {
+    /// Its name.
     pub name: &'static str,
+    /// Its id.
     pub id: &'static str,
+    /// What it formats.
     pub kind: StyleKind,
+    /// Its place in the style lists.
     pub priority: u32,
+    /// Hidden from the style lists.
     pub semi_hidden: bool,
+    /// Shown in the style lists once it is used.
     pub unhide_when_used: bool,
+    /// In the style gallery.
     pub quick: bool,
 }
 

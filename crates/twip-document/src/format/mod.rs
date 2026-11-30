@@ -3,6 +3,7 @@
 //! [`resolve`] folds levels into the effective [`crate::model::RunStyle`] and [`crate::model::ParaStyle`], [`cascade`]
 //! follows style chains, table style regions and list levels, [`counters`] numbers lists.
 
+pub mod builtin;
 pub mod cascade;
 pub mod counters;
 pub mod resolve;
