@@ -1836,7 +1836,7 @@ impl Reader {
             style: Rc::new(r.style),
             mark,
             list: None,
-            inlines: std::mem::take(&mut self.pending_marks),
+            inlines: Vec::new(),
             origin,
             id: next_para_id(),
             div: None,

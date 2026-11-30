@@ -230,35 +230,28 @@ fn deleting_an_editable_ranges_end_shrinks_it() {
 }
 
 #[test]
-fn an_editable_range_ending_after_a_final_table_keeps_its_end() {
+fn markers_after_a_final_table_are_saved_once() {
     let cell = r#"<w:tc><w:tcPr><w:tcW w:w="1440" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>in</w:t></w:r></w:p></w:tc>"#;
     let table = format!(
         r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="1440"/></w:tblGrid><w:tr>{cell}</w:tr></w:tbl>"#
     );
-    let body = format!(r#"<w:p><w:r><w:t>out</w:t></w:r></w:p><w:permStart w:id="1" w:edGrp="everyone"/>{table}<w:permEnd w:id="1"/>"#);
-    let marks = |e: &Editor| {
-        let mut out = Vec::new();
-        for b in &e.document().sections[0].blocks {
-            match b {
-                Block::Para(p) => out.extend(p.inlines.iter().filter_map(Inline::permission)),
-                Block::Table(t) => {
-                    for c in t.rows.iter().flat_map(|r| &r.cells) {
-                        let paras = c.blocks.iter().filter_map(|b| if let Block::Para(p) = b { Some(p) } else { None });
-                        out.extend(paras.flat_map(|p| p.inlines.iter().filter_map(Inline::permission)));
-                    }
-                }
-            }
+    let body = format!(
+        r#"<w:p><w:r><w:t>out</w:t></w:r></w:p><w:bookmarkStart w:id="7" w:name="b"/><w:permStart w:id="1" w:edGrp="everyone"/>{table}<w:permEnd w:id="1"/><w:bookmarkEnd w:id="7"/>"#
+    );
+    let counts = |xml: &str| ["<w:bookmarkStart", "<w:bookmarkEnd", "<w:permStart", "<w:permEnd"].map(|t| xml.matches(t).count());
+    for typed in [None, Some(0), Some(2)] {
+        let mut e = Editor::open(&blank_body(&body), fonts()).expect("opens");
+        if let Some(para) = typed {
+            e.selection = Selection::Caret(at(&e, para, 0));
+            e.execute(Command::InsertText("x".into()), fonts());
         }
-        out
-    };
-    let mut e = Editor::open(&blank_body(&body), fonts()).expect("opens");
-    assert_eq!(marks(&e), [(true, 1), (false, 1)]);
-    e.selection = Selection::Caret(at(&e, 0, 1));
-    e.execute(Command::InsertText("x".into()), fonts());
-    let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
-    let xml = main_part(&bytes);
-    assert_eq!((xml.matches("<w:permStart").count(), xml.matches("<w:permEnd").count()), (1, 1), "{xml}");
-    assert_eq!(marks(&Editor::open(&bytes, fonts()).expect("reopens")), [(true, 1), (false, 1)], "{xml}");
+        let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
+        let xml = main_part(&bytes);
+        assert_eq!(counts(&xml), [1; 4], "{typed:?}: {xml}");
+        let again = Editor::open(&bytes, fonts()).expect("reopens");
+        let x = if typed == Some(2) { "x" } else { "" };
+        assert_eq!(texts(&again).last().map(String::as_str), Some(x), "{xml}");
+    }
 }
 
 fn perm(id: u32, text: &str) -> String {
