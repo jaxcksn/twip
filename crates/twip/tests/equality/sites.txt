@@ -17,6 +17,8 @@ L	crates/twip/src/docx/resolve.rs	check	RunStyle	assert_eq!(**run, *res.rerun(&r
 L	crates/twip/src/docx/resolve.rs	check	RunStyle	assert_eq!(*p.mark, mark, "{what}: the mark of {:?}", p.id);
 L	crates/twip/src/docx/resolve.rs	para_again	ParaStyle	if previous == *c.previous { c.clone() } else { Rc::new(ParaChange { previous: Rc::new(previous), ..(**c).clone() }) }
 L	crates/twip/src/docx/resolve.rs	rerun_xml	Rc<RunStyle>	if previous == f.previous { f.clone() } else { Rc::new(FormatChange { previous, ..(**f).clone() }) }
+derive	crates/twip/src/docx/write/generate.rs	-	Held	#[derive(PartialEq)]
+L	crates/twip/src/docx/write/generate.rs	fields_read_back	Vec<Vec<Held>>	if listed(out) != listed(back) {
 L	crates/twip/src/docx/write/generate.rs	objects_read_back	Float	(s.text_box.is_some() || image(out, s.image) == image(back, t.image)) && bare_float(s) == bare_float(t)
 L	crates/twip/src/docx/write/generate.rs	objects_read_back	Picture	(Inline::Picture(s, _), Inline::Picture(t, _)) => image(out, s.image) == image(back, t.image) && bare_picture(s) == bare_picture(t),
 L	crates/twip/src/docx/write/generate.rs	same_tables	Table	bare(x) == bare(y)

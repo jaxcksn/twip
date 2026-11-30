@@ -46,7 +46,7 @@ use super::anchor;
 use super::props::{Border, Jc, ThemeColours, Width};
 use props::{Cx, Props};
 
-pub use generate::{GenerateError, generate};
+pub use generate::{GenerateError, generate, generate_reporting};
 
 /// The edited document as package bytes: the original package when nothing changed; a document read from no package,
 /// every part written from the model ([`generate`]).
@@ -6098,7 +6098,40 @@ impl Saver<'_, '_> {
         if let Inline::Picture(p, _) = i {
             return self.new_picture_xml(p);
         }
+        if let Inline::Ruby(r, _) = i
+            && r.origin_xml().is_none()
+        {
+            return Some(self.new_ruby_xml(r));
+        }
         object_xml(&self.w, i)
+    }
+
+    /// A ruby written from the model: its alignment, annotation size and raise, the base text's size and East Asian
+    /// language (Japanese for none), and its annotation's and base text's runs.
+    fn new_ruby_xml(&self, r: &super::model::Ruby) -> String {
+        let w = &self.w;
+        const ALIGN: [&str; 6] = ["center", "distributeLetter", "distributeSpace", "left", "right", "rightVertical"];
+        let half = |pt: f64| (pt * 2.0).round() as i64;
+        let mut pr = format!("<{w}rubyAlign {w}val=\"{}\"/>", ALIGN[usize::from(r.align.min(5))]);
+        if let Some(size) = r.size {
+            pr += &format!("<{w}hps {w}val=\"{}\"/>", half(size));
+        }
+        pr += &format!("<{w}hpsRaise {w}val=\"{}\"/>", half(r.raise));
+        let first = r.base.first().map(|(_, run)| run);
+        if let Some(run) = first {
+            pr += &format!("<{w}hpsBaseText {w}val=\"{}\"/>", half(run.size));
+        }
+        let lid = first.map(|run| run.lang_east_asia.as_str()).filter(|l| !l.is_empty()).unwrap_or("ja-JP");
+        pr += &format!("<{w}lid {w}val=\"{}\"/>", props::esc(lid));
+        let runs = |v: &[(String, Run)]| -> String {
+            v.iter()
+                .map(|(t, run)| {
+                    let rpr = run.direct.xml(&self.colours, &self.cx).unwrap_or_default();
+                    format!("<{w}r>{rpr}<{w}t xml:space=\"preserve\">{}</{w}t></{w}r>", props::esc_text(t))
+                })
+                .collect()
+        };
+        format!("<{w}ruby><{w}rubyPr>{pr}</{w}rubyPr><{w}rt>{}</{w}rt><{w}rubyBase>{}</{w}rubyBase></{w}ruby>", runs(&r.text), runs(&r.base))
     }
 }
 

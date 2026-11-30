@@ -2314,3 +2314,169 @@ fn review_fixtures_generate_packages_with_their_tracked_changes() {
     }
     assert_eq!(generated, 8);
 }
+
+// Fields and text objects
+
+/// The built document with fields and text objects inserted through the editor, with no XML behind them: a formula
+/// with its result, a locked author field, a text form field, a check box and a drop-down, a hyperlink, a symbol in a
+/// symbol font, an alignment tab with a leader, a page number in the footer, and a table of contents (a field across
+/// paragraphs, kept as its edges).
+fn with_fields() -> Editor {
+    use serde_json::json;
+    let fonts = fonts();
+    let mut e = labelled(built(), fonts);
+    e.complete(fonts);
+    at_end_of(&mut e, 1);
+    changes(&mut e, json!({ "type": "insertField", "code": "= 2 + 3 \\# \"0.0\"", "display": "5.0" }));
+    at_end_of(&mut e, 1);
+    changes(&mut e, json!({ "type": "insertField", "code": "AUTHOR", "display": "Ada" }));
+    let p = ParaId(para(e.document(), 1).id);
+    let end = Unit(para(e.document(), 1).inlines.iter().map(|i| i.units()).sum::<usize>() as u32);
+    e.select_range(p, Unit(end.0 - 3), end, fonts);
+    assert!(matches!(e.execute(C::SetFieldsLocked(crate::api::command::FieldsLocked { locked: true, ids: None }), fonts), Outcome::Changed(_)));
+    for kind in ["text", "checkBox", "dropDown"] {
+        at_end_of(&mut e, 2);
+        changes(&mut e, json!({ "type": "insertFormField", "value": kind }));
+    }
+    at_end_of(&mut e, 3);
+    changes(&mut e, json!({ "type": "insertHyperlink", "address": "https://example.com/", "text": "a link" }));
+    at_end_of(&mut e, 3);
+    changes(&mut e, json!({ "type": "insertSymbol", "char": "\u{F0E0}", "font": "Wingdings" }));
+    at_end_of(&mut e, 4);
+    changes(&mut e, json!({ "type": "insertAlignmentTab", "alignment": "right", "relativeTo": "margin", "leader": "dots" }));
+    at_end_of(&mut e, 4);
+    changes(&mut e, json!({ "type": "insertText", "value": "right" }));
+    at_end_of(&mut e, 0);
+    changes(&mut e, json!({ "type": "insertPageNumber", "format": "page", "where": "footer" }));
+    let p = ParaId(para(e.document(), 0).id);
+    e.select_range(p, Unit(0), Unit(0), fonts);
+    changes(&mut e, json!({ "type": "insertTableOfContents" }));
+    e.complete(fonts);
+    e
+}
+
+/// The built document with fields and text objects, generated: the schema check validates it.
+pub(crate) fn generated_fields_package() -> Vec<u8> {
+    crate::docx::write::generate(with_fields().document()).expect("generates")
+}
+
+/// A run's formatting as layout draws it, in brief.
+fn look_of(r: &Run) -> String {
+    format!("{} {} {} {} {:?} {:?} {:?}", r.ascii, r.size, r.bold, r.italic, r.underline, r.color, r.style_id)
+}
+
+/// Every field marker, code and edge, symbol, absolute tab, date block, ruby and foreign content in `d`'s stories, by
+/// paragraph in document order, each with its settings and formatting; fields by the order they begin in, a locked one
+/// with no kind to evaluate.
+fn text_objects(d: &Document) -> Vec<String> {
+    let mut stories: Vec<&[Block]> = d.sections.iter().map(|s| s.blocks.as_slice()).collect();
+    let mut ids: Vec<_> = d.stories.keys().collect();
+    ids.sort_by_key(|id| id.0);
+    stories.extend(ids.into_iter().map(|id| d.stories[id].as_slice()));
+    let mut fields: Vec<crate::docx::model::FieldId> = Vec::new();
+    let mut out = Vec::new();
+    for p in stories.into_iter().flat_map(all_paras) {
+        let mut n = |id| match fields.iter().position(|f| *f == id) {
+            Some(k) => k,
+            None => {
+                fields.push(id);
+                fields.len() - 1
+            }
+        };
+        let mut code: Option<String> = None;
+        for i in &p.inlines {
+            out.push(match i {
+                Inline::FieldBegin { id, kind, lock, dirty, form, run, .. } => {
+                    code = Some(String::new());
+                    // A locked field shows its result
+                    let kind = kind.as_ref().filter(|_| !*lock || form.is_some());
+                    format!("begin {} {kind:?} {lock} {dirty} {:?} {}", n(*id), form.as_ref().map(|f| &f.data), look_of(run))
+                }
+                Inline::Text(t, _) => {
+                    if let Some(c) = &mut code {
+                        c.push_str(t);
+                    }
+                    continue;
+                }
+                Inline::FieldSep { id, run } => format!("code {:?} sep {} {}", code.take(), n(*id), look_of(run)),
+                Inline::FieldEnd { id, run } => format!("end {} {}", n(*id), look_of(run)),
+                Inline::FieldEdge { edge, run } => format!("edge {:?} {}", edge.kind, look_of(run)),
+                Inline::Sym { ch, font, run, control: None } => format!("symbol {ch:?} {font} {}", look_of(run)),
+                Inline::PTab(t, run) => format!("tab {t:?} {}", look_of(run)),
+                Inline::DateBlock(name, _, run) => format!("date {name} {}", look_of(run)),
+                Inline::Ruby(r, run) => {
+                    let runs = |v: &[(String, Run)]| v.iter().map(|(t, r)| format!("{t} {}", look_of(r))).collect::<Vec<_>>();
+                    format!("ruby {:?} {:?} {} {} {:?} {}", runs(&r.base), runs(&r.text), r.align, r.raise, r.size, look_of(run))
+                }
+                Inline::Foreign(f) => format!("foreign {}", f.payload),
+                _ => continue,
+            });
+        }
+    }
+    out
+}
+
+#[test]
+fn built_fields_generate_a_package_that_reads_back_the_same() {
+    let fonts = fonts();
+    let mut e = with_fields();
+    let objects = text_objects(e.document());
+    for what in
+        ["begin 0", "Some(Formula", "None true false", "FORMTEXT", "CheckBox", "DropDown", "HYPERLINK", "tab PTab", "PAGE", "edge Start", "edge End"]
+    {
+        assert!(objects.iter().any(|o| o.contains(what)), "{what}: {objects:#?}");
+    }
+    let (bytes, dropped) = crate::docx::write::generate_reporting(e.document()).expect("generates");
+    assert!(dropped.is_empty(), "{dropped:?}");
+    let mut back = Editor::open(&bytes, fonts).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    assert_eq!(text_objects(back.document()), objects, "the same fields and text objects");
+    crate::docx::write::generate(back.document()).expect("generates again");
+}
+
+/// A document read with what no command makes: date blocks, a page number element, a symbol, a ruby with formatted base text
+/// and annotation, an equation, and a subdocument, which names its part by relationship. Generated, all but the
+/// subdocument read back, which is reported as left out.
+#[test]
+fn read_text_objects_generate_a_package_that_reads_back_the_same() {
+    let fonts = fonts();
+    let m = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+    let body = concat!(
+        r#"<w:p><w:r><w:t xml:space="preserve">Today is </w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:dayLong/></w:r><w:r><w:monthShort/></w:r>"#,
+        r#"<w:r><w:t xml:space="preserve">, page </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:pgNum/></w:r><w:r><w:rPr><w:color w:val="C00000"/></w:rPr><w:sym w:font="Wingdings" w:char="F0E0"/></w:r></w:p>"#,
+        r#"<w:p><w:r><w:ruby><w:rubyPr><w:rubyAlign w:val="distributeSpace"/><w:hps w:val="10"/><w:hpsRaise w:val="18"/><w:hpsBaseText w:val="20"/><w:lid w:val="ja-JP"/></w:rubyPr>"#,
+        r#"<w:rt><w:r><w:rPr><w:sz w:val="10"/></w:rPr><w:t>かん</w:t></w:r></w:rt><w:rubyBase><w:r><w:rPr><w:b/></w:rPr><w:t>漢</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t xml:space="preserve">So </w:t></w:r><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath><w:subDoc r:id="rId99"/></w:p>"#,
+    );
+    // The main part's root binds the equation's namespace
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(with_strong_style(body))).expect("a package");
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for k in 0..z.len() {
+        let mut f = z.by_index(k).expect("an entry");
+        let name = f.name().expect("a name").to_string();
+        let mut data = String::new();
+        f.read_to_string(&mut data).expect("text");
+        if name == "word/document.xml" {
+            data = data.replacen("<w:document ", &format!("<w:document xmlns:m=\"{m}\" "), 1);
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default()).expect("writes");
+        out.write_all(data.as_bytes()).expect("writes");
+    }
+    let mut e = Editor::open(&out.finish().expect("writes").into_inner(), fonts).expect("reads");
+    let objects = text_objects(e.document());
+    for what in ["date dayLong", "date monthShort", "Some(PgNum)", "symbol '\\u{f0e0}' Wingdings", "ruby", "foreign <m:oMath", "foreign <w:subDoc"] {
+        assert!(objects.iter().any(|o| o.contains(what)), "{what}: {objects:#?}");
+    }
+    let (bytes, dropped) = crate::docx::write::generate_reporting(e.document()).expect("generates");
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert!(dropped[0].0 == crate::docx::diagnostics::WarningCode::UnsupportedElement && dropped[0].1.contains("subDoc"), "{dropped:?}");
+    let mut back = Editor::open(&bytes, fonts).expect("reads back");
+    let kept: Vec<String> = objects.iter().filter(|o| !o.contains("subDoc")).cloned().collect();
+    let read: Vec<String> = text_objects(back.document());
+    assert_eq!(read.len(), kept.len(), "{read:#?}");
+    // The equation declares the namespace it uses, which the new package's main part doesn't bind
+    let kept: Vec<String> = kept.iter().map(|o| o.replacen("<m:oMath", &format!("<m:oMath xmlns:m=\"{m}\""), 1)).collect();
+    assert_eq!(read, kept);
+    let text = |e: &mut Editor| crate::layout::dump::page_text(&crate::layout::tests::layout(e.document(), fonts), e.document());
+    assert_eq!(text(&mut e), text(&mut back), "laid out alike");
+}

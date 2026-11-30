@@ -421,7 +421,7 @@ fn a_made_edge_saves_in_its_formatting() {
     e.execute(Command::InsertText("x".into()), fonts());
     let end = |e: &Editor| {
         paras(body(e)).iter().flat_map(|p| &p.inlines).find_map(|i| match i {
-            Inline::FieldEdge { edge, run } if edge.kind == FieldEdge::End => Some(run.clone()),
+            Inline::FieldEdge { edge, run } if matches!(edge.kind, FieldEdge::End) => Some(run.clone()),
             _ => None,
         })
     };
