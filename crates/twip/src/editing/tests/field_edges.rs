@@ -405,3 +405,28 @@ fn a_shown_code_saves_the_runs_beside_its_start_in_its_insertion() {
     assert_eq!(xml.matches("<w:movie/>").count(), 1, "{xml}");
     assert_eq!(xml.matches("fldCharType=\"begin\"").count(), 1, "{xml}");
 }
+
+#[test]
+fn a_made_edge_saves_in_its_formatting() {
+    // The end's run holds text too: reading makes its edge, which has no runs of its own as read.
+    let doc = format!(
+        r#"<w:p>{}{}</w:p><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Two</w:t><w:fldChar w:fldCharType="end"/></w:r></w:p>{}"#,
+        begin(CODE),
+        run("One"),
+        para("Heading1", "After")
+    );
+    let mut e = Editor::open(&doc_with(&doc, HEADINGS), fonts()).unwrap();
+    let ps = texts_ids(&e);
+    e.select_between((ps[1], Unit(1)), (ps[1], Unit(1)), fonts());
+    e.execute(Command::InsertText("x".into()), fonts());
+    let end = |e: &Editor| {
+        paras(body(e)).iter().flat_map(|p| &p.inlines).find_map(|i| match i {
+            Inline::FieldEdge { edge, run } if edge.kind == FieldEdge::End => Some(run.clone()),
+            _ => None,
+        })
+    };
+    assert!(end(&e).is_some_and(|r| r.bold), "a bold end");
+    let saved = crate::docx::write::save(e.document(), e.docx()).unwrap();
+    let again = Editor::open(&saved, fonts()).unwrap();
+    assert!(end(&again).is_some_and(|r| r.bold), "still bold");
+}

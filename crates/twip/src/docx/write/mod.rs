@@ -3466,7 +3466,7 @@ impl<'a, 'i> Saver<'a, 'i> {
                 srcs.iter().flat_map(|x| x.ranges.iter()).find_map(|r| self.xml[r.clone()].find(raw).map(|k| r.start + k..r.start + k + raw.len()))
             }
             Marker::Edge(e, _) => {
-                let raw = edge_xml(&self.w, e);
+                let raw = edge_xml(&self.w, e, "");
                 srcs.iter().flat_map(|x| x.ranges.iter()).find_map(|r| self.xml[r.clone()].find(&*raw).map(|k| r.start + k..r.start + k + raw.len()))
             }
             Marker::Permission(p) => {
@@ -4288,8 +4288,9 @@ fn edge_prefix(xml: &str) -> &str {
         .unwrap_or("w:")
 }
 
-/// A field edge's markers' runs: as read, else written from the edge in the main namespace's prefix `w` (`w:`).
-fn edge_xml<'e>(w: &str, e: &'e super::model::Edge) -> std::borrow::Cow<'e, str> {
+/// A field edge's markers' runs: as read, else written from the edge in the main namespace's prefix `w` (`w:`), each
+/// run with properties `rpr` (its `w:rPr`, empty for none).
+fn edge_xml<'e>(w: &str, e: &'e super::model::Edge, rpr: &str) -> std::borrow::Cow<'e, str> {
     use super::model::FieldEdge;
     if let Some(s) = e.src() {
         return std::borrow::Cow::Borrowed(&s.xml);
@@ -4300,10 +4301,10 @@ fn edge_xml<'e>(w: &str, e: &'e super::model::Edge) -> std::borrow::Cow<'e, str>
             let dirty = if *dirty { format!(" {w}dirty=\"1\"") } else { String::new() };
             let code = code.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
             format!(
-                "<{w}r><{w}fldChar {w}fldCharType=\"begin\"{lock}{dirty}/></{w}r><{w}r><{w}instrText xml:space=\"preserve\">{code}</{w}instrText></{w}r><{w}r><{w}fldChar {w}fldCharType=\"separate\"/></{w}r>"
+                "<{w}r>{rpr}<{w}fldChar {w}fldCharType=\"begin\"{lock}{dirty}/></{w}r><{w}r>{rpr}<{w}instrText xml:space=\"preserve\">{code}</{w}instrText></{w}r><{w}r>{rpr}<{w}fldChar {w}fldCharType=\"separate\"/></{w}r>"
             )
         }
-        FieldEdge::End => format!("<{w}r><{w}fldChar {w}fldCharType=\"end\"/></{w}r>"),
+        FieldEdge::End => format!("<{w}r>{rpr}<{w}fldChar {w}fldCharType=\"end\"/></{w}r>"),
         FieldEdge::Code | FieldEdge::Fold => String::new(),
     })
 }
@@ -5253,7 +5254,8 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
                     self.open_to(level);
                     let (open, close) = revisions::wrappers(&self.s.w, ins.as_deref(), del.as_deref(), self.s.people);
                     let deleted = run.rev.del.as_ref().is_some_and(|m| m.kind != crate::docx::review::MarkKind::MoveFrom);
-                    let x = edge_runs(&edge_xml(&self.s.w, &e), deleted);
+                    let rpr = run.direct.xml(&self.s.colours, &self.s.cx).unwrap_or_default();
+                    let x = edge_runs(&edge_xml(&self.s.w, &e, &rpr), deleted);
                     self.out.push_str(&open);
                     self.out.push_str(&x);
                     self.out.push_str(&close);
