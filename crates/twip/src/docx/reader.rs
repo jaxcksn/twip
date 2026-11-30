@@ -539,6 +539,7 @@ fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth
         note_id: 0,
         in_endnotes: false,
         record: false,
+        ruby_runs: false,
         interned: HashMap::new(),
         interned_ppr: HashMap::new(),
         interned_tr: HashMap::new(),
@@ -1367,6 +1368,8 @@ struct Reader {
     in_endnotes: bool,
     /// Reading the main body for editing: paragraphs and tables get their sources, runs their direct formatting.
     record: bool,
+    /// Reading a ruby's runs for editing: not mapped, but with their direct formatting.
+    ruby_runs: bool,
     /// The authored run properties read so far, by the `w:rPr` written: runs written alike share them.
     interned: HashMap<Rc<str>, RunDirect>,
     /// The authored paragraph properties read so far, by the `w:pPr` written, likewise.
@@ -2345,7 +2348,7 @@ impl Reader {
     /// revisions; its authored properties kept for editable reads.
     fn typed_run(&self, base: &Base, direct: RunDirect, toc: bool) -> Run {
         let mut s = run_xml::resolve(&self.res, &base.typed, direct, toc);
-        if !self.record {
+        if !self.record && !self.ruby_runs {
             s.direct = RunDirect::default();
         }
         Rc::new(s)
@@ -2870,6 +2873,7 @@ impl Reader {
     /// A ruby's base and annotation text with their runs, its alignment and raise.
     fn read_ruby(&mut self, ruby: Node, base: &Base, pkg: &mut Package) -> Ruby {
         let record = std::mem::replace(&mut self.record, false);
+        self.ruby_runs = record;
         let mut text = |name: &str| {
             let mut tmp = Vec::new();
             if let Some(n) = child(ruby, name) {
@@ -2878,7 +2882,7 @@ impl Reader {
             tmp.into_iter().filter_map(|i| if let Inline::Text(t, r) = i { Some((t, r)) } else { None }).collect()
         };
         let (base_text, annotation) = (text("rubyBase"), text("rt"));
-        self.record = record;
+        (self.record, self.ruby_runs) = (record, false);
         let pr = child(ruby, "rubyPr");
         let align = match pr.and_then(|p| child(p, "rubyAlign")).and_then(val) {
             Some("distributeLetter") => 1,

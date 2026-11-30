@@ -90,7 +90,7 @@ fn first_difference(before: &str, after: &str) -> Option<String> {
 fn documents_generated_with_no_source_read_back_as_they_were() {
     let mut paths = Vec::new();
     crate::layout::tests::output::fixtures(&crate::layout::tests::output::root().join("fixtures"), &mut paths);
-    let (mut same, mut report) = (0, String::new());
+    let (mut same, mut with_dropped, mut report) = (0, 0, String::new());
     let mut refused: std::collections::BTreeMap<String, usize> = Default::default();
     for path in &paths {
         let name = path.strip_prefix(crate::layout::tests::output::root()).unwrap_or(path).display().to_string();
@@ -102,8 +102,14 @@ fn documents_generated_with_no_source_read_back_as_they_were() {
             }
         };
         let before = dump(&mut e);
-        let bytes = match crate::docx::write::generate(e.document()) {
-            Ok(b) => b,
+        let bytes = match crate::docx::write::generate_reporting(e.document()) {
+            Ok((_, dropped)) if !dropped.is_empty() => {
+                let what: Vec<&str> = dropped.iter().map(|(_, m)| m.as_str()).collect();
+                writeln!(report, "{name}: generated with {} dropped: {}", dropped.len(), what.join("; ")).unwrap();
+                with_dropped += 1;
+                continue;
+            }
+            Ok((b, _)) => b,
             Err(err) => {
                 *refused.entry(err.to_string()).or_default() += 1;
                 writeln!(report, "{name}: not generated: {err}").unwrap();
@@ -125,6 +131,7 @@ fn documents_generated_with_no_source_read_back_as_they_were() {
     for (why, n) in &refused {
         writeln!(report, "{n} not generated: {why}").unwrap();
     }
+    writeln!(report, "{with_dropped} generated with content dropped").unwrap();
     writeln!(report, "{same} of {} fixtures generated read back as they were", paths.len()).unwrap();
     if let Some(out) = std::env::var_os("TWIP_GENERATED_OUT") {
         std::fs::write(out, &report).expect("writes the report");

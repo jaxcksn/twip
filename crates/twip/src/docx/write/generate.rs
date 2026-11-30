@@ -3,6 +3,7 @@
 use crate::docx::char_props::RunXml;
 use crate::docx::definitions::Definitions;
 use crate::docx::definitions::DefinitionsXml;
+use crate::docx::diagnostics::WarningCode;
 use crate::docx::list_xml::NumberingXml;
 use crate::docx::origin::SectionOrigin;
 use crate::docx::style_xml::StylesPart;
@@ -14,8 +15,9 @@ use std::rc::Rc;
 
 use super::super::Session;
 use super::super::model::{
-    Block, Cell, Columns, Control, ControlId, ControlKind, ControlProps, ControlRun, DataPart, Document, Float, HeaderFooterId, Inline, KeptKind,
-    NoteKind, Origin, ParaStyle, Paragraph, Picture, Raw, ResourceId, Row, Run, RunStyle, Section, SectionPage, Table, VMerge,
+    Block, Cell, Columns, Control, ControlId, ControlKind, ControlProps, ControlRun, DataPart, Document, Float, Foreign, FormField, HeaderFooterId,
+    Inline, KeptKind, NoteKind, Origin, ParaStyle, Paragraph, Picture, Raw, ResourceId, Row, Ruby, Run, RunStyle, Section, SectionPage, Table,
+    VMerge,
 };
 use super::super::para_props::ParaDirect;
 use super::super::review::run_in;
@@ -58,10 +60,21 @@ impl std::error::Error for GenerateError {}
 /// and floating, with their images; bookmarks, editable ranges and the document's protection; content controls; tracked
 /// changes (insertions, deletions and moves of text, paragraph marks, rows and cells, merges, and changes of
 /// character, paragraph, list numbering, section, table, grid, row and cell properties, with their authors, dates and
-/// earlier properties); the styles, document defaults, latent styles, list definitions and lists, each written from
-/// its definition; the settings (compatibility mode and options among them), the theme and its colour map, the page
-/// background and the custom XML parts. Anything else is an error that names it; nothing is left out.
+/// earlier properties); fields (simple and complex: their codes, results, lock, dirty state, form field data and
+/// formatting, those across paragraphs by their edges), symbols, absolute tabs, date blocks, rubies and foreign
+/// content (an equation, with the namespaces it uses); the styles, document defaults, latent styles, list definitions
+/// and lists, each written from its definition; the settings (compatibility mode and options among them), the theme
+/// and its colour map, the page background and the custom XML parts. Anything else is an error that names it; nothing
+/// is left out but foreign content that names something in the package it was read from ([`generate_reporting`]
+/// reports it).
 pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
+    generate_reporting(doc).map(|(bytes, _)| bytes)
+}
+
+/// [`generate`], with what it leaves out reported: foreign content that names something in the package it was read
+/// from (a relationship, a package-scoped id), which means nothing in the new one, each as an
+/// [`WarningCode::UnsupportedElement`] warning naming its element, as pasting it into another document leaves it out.
+pub fn generate_reporting(doc: &Document) -> Result<(Vec<u8>, Vec<(WarningCode, String)>), GenerateError> {
     let (blank, blank_session) = super::super::read_editable(&super::super::blank::blank_docx()).map_err(GenerateError::Write)?;
     let (Some(src), Some(new_res)) = (blank_session.source, blank.definitions.as_deref()) else {
         return Err(GenerateError::Write("the blank package reads without its source".into()));
@@ -137,7 +150,8 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     background_read_back(&out, &back)?;
     data_read_back(&out, &back)?;
     revisions_read_back(&out, &back)?;
-    Ok(bytes)
+    fields_read_back(&out, &back)?;
+    Ok((bytes, dropped(doc)?))
 }
 
 /// Body or header and footer content unanchored: paragraphs (in `region` when they are in a cell) and tables.
@@ -768,9 +782,11 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
     if !style.layout_eq(&again) {
         return fail("paragraph formatting that is not its own");
     }
+    // Foreign content naming its package goes (counted by [`dropped`]).
     let inlines = p
         .inlines
         .iter()
+        .filter(|i| !matches!(i, Inline::Foreign(f) if f.package_bound))
         .map(|i| match i {
             Inline::Text(t, r) => Ok(Inline::Text(t.clone(), run(r, res, &base, cx)?)),
             Inline::Tab(r) => Ok(Inline::Tab(run(r, res, &base, cx)?)),
@@ -789,9 +805,27 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
             Inline::Range(r) if r.bookmark().is_some() || r.permission().is_some() => Ok(Inline::Range(range(r))),
             Inline::Range(m) if is_move(m.kind) => Ok(i.clone()),
             Inline::ControlStart(_) | Inline::ControlEnd(_) => Ok(i.clone()),
-            Inline::Sym { ch, font, run: r, control: Some(c) } => {
-                Ok(Inline::Sym { ch: *ch, font: font.clone(), run: run(r, res, &base, cx)?, control: Some(*c) })
+            Inline::Sym { ch, font, run: r, control } => {
+                Ok(Inline::Sym { ch: *ch, font: font.clone(), run: run(r, res, &base, cx)?, control: *control })
             }
+            Inline::PTab(t, r) => Ok(Inline::PTab(*t, run(r, res, &base, cx)?)),
+            Inline::DateBlock(name, shown, r) => Ok(Inline::DateBlock(name, shown.clone(), run(r, res, &base, cx)?)),
+            Inline::FieldBegin { id, kind, lock, dirty, view, label, value, form, run: r } => Ok(Inline::FieldBegin {
+                id: *id,
+                kind: kind.clone(),
+                lock: *lock,
+                dirty: *dirty,
+                view: *view,
+                label: label.clone(),
+                value: value.clone(),
+                form: form.as_ref().map(|f| Rc::new(FormField { data: f.data.clone(), origin: Origin::NONE })),
+                run: run(r, res, &base, cx)?,
+            }),
+            Inline::FieldSep { id, run: r } => Ok(Inline::FieldSep { id: *id, run: run(r, res, &base, cx)? }),
+            Inline::FieldEnd { id, run: r } => Ok(Inline::FieldEnd { id: *id, run: run(r, res, &base, cx)? }),
+            Inline::FieldEdge { edge, run: r } => Ok(edge.kind.clone().inline(run(r, res, &base, cx)?)),
+            Inline::Ruby(r, rr) => Ok(Inline::Ruby(Rc::new(ruby(r, res, &base, cx)?), run(rr, res, &base, cx)?)),
+            Inline::Foreign(f) => Ok(Inline::Foreign(Rc::new(foreign(f)))),
             other => Err(GenerateError::Unsupported(unsupported(other))),
         })
         .collect::<Result<_, _>>()?;
@@ -962,6 +996,46 @@ fn range(r: &RangeMark) -> RangeMark {
     let permission =
         r.permission.as_ref().map(|p| if p.origin.is_some() { Rc::new(Permission { origin: Origin::NONE, ..(**p).clone() }) } else { p.clone() });
     RangeMark { permission, ..r.clone() }
+}
+
+/// `r` unanchored, a ruby: its base text and annotation, each run written as the paragraph's runs are over `base`, with
+/// its alignment, raise and annotation size, written from them.
+fn ruby(r: &Ruby, res: &Definitions, base: &crate::format::CharProps, cx: &Cx) -> Result<Ruby, GenerateError> {
+    let runs = |v: &[(String, Run)]| v.iter().map(|(t, x)| Ok((t.clone(), run(x, res, base, cx)?))).collect::<Result<Vec<_>, GenerateError>>();
+    Ok(Ruby { base: runs(&r.base)?, text: runs(&r.text)?, origin: Origin::NONE, ..r.clone() })
+}
+
+/// `f`, foreign content, declaring on itself each binding it uses but the main namespace's in `w:`, which every part's
+/// root binds: the only binding it then needs.
+fn foreign(f: &Foreign) -> Foreign {
+    let main = |(p, u): &(Rc<str>, Rc<str>)| &**p == "w" && &**u == crate::docx::xml::W;
+    let decls: Vec<(String, String)> = f
+        .bindings
+        .iter()
+        .filter(|b| !main(b) && !crate::docx::binding::declares(&f.payload, &b.0))
+        .map(|(p, u)| (p.to_string(), u.to_string()))
+        .collect();
+    let declared = crate::docx::foreign::declaring(f, &decls).unwrap_or_else(|| f.clone());
+    Foreign { bindings: f.bindings.iter().filter(|b| main(b)).cloned().collect(), ..declared }
+}
+
+/// What generating `d` leaves out, each as a warning: the foreign content in its stories that names something in the
+/// package it was read from (a relationship, a package-scoped id), by its element's name.
+fn dropped(d: &Document) -> Result<Vec<(WarningCode, String)>, GenerateError> {
+    let mut out = Vec::new();
+    each_block(d, &mut |b| {
+        if let Block::Para(p) = b {
+            for i in &p.inlines {
+                if let Inline::Foreign(f) = i
+                    && f.package_bound
+                {
+                    let name = f.payload.get(1..).unwrap_or("").split(|c: char| c.is_whitespace() || c == '/' || c == '>').next().unwrap_or("");
+                    out.push((WarningCode::UnsupportedElement, format!("{name} refers to the package it was read from: left out")));
+                }
+            }
+        }
+    })?;
+    Ok(out)
 }
 
 /// The objects in `back`, the package written, are `out`'s, paragraph by paragraph in every story: its pictures (their
@@ -1410,6 +1484,118 @@ fn revisions_read_back(out: &Document, back: &Document) -> Result<(), GenerateEr
         if in_view(out, view)? != in_view(back, view)? {
             return fail;
         }
+    }
+    Ok(())
+}
+
+/// A field's marker or code, a symbol, an absolute tab, a date block, a ruby or foreign content as it reads back in
+/// another package: what it is, and its formatting as layout draws it. Fields are known by their order in the story.
+#[derive(Debug, PartialEq)]
+enum Held {
+    /// A field's start: whether it is locked and dirty, the kind layout evaluates (none when locked) and its form
+    /// field's data.
+    Begin(usize, bool, bool, Option<crate::docx::model::FieldKind>, Option<Box<crate::docx::forms::FormData>>, Look<Run>),
+    /// A field's code, up to its separator or end.
+    Code(usize, String),
+    /// A field's separator.
+    Sep(usize, Look<Run>),
+    /// A field's end.
+    End(usize, Look<Run>),
+    /// A field edge (its view aside, which isn't saved).
+    Edge(crate::docx::model::FieldEdge, Look<Run>),
+    /// A symbol: its character and font.
+    Sym(char, String, Look<Run>),
+    /// An absolute tab.
+    PTab(crate::docx::model::PTab, Look<Run>),
+    /// A date block, by its element's name.
+    Date(&'static str, Look<Run>),
+    /// A ruby: its base text and annotation in their runs, alignment, raise and annotation size.
+    Ruby(Vec<(String, Look<Run>)>, Vec<(String, Look<Run>)>, u8, f64, Option<f64>, Look<Run>),
+    /// Foreign content: its payload and the bindings it uses undeclared.
+    Foreign(Rc<str>, Vec<(Rc<str>, Rc<str>)>),
+}
+
+/// What [`Held`] lists of `p`'s inlines, in order: its fields numbered from `fields`, each by the order it begins in.
+fn held(p: &Paragraph, fields: &mut HashMap<crate::docx::model::FieldId, usize>, out: &mut Vec<Held>) {
+    use crate::docx::model::{FieldEdge, FieldView};
+    // The generic families of its fonts aside, which the font table gives, and whether it is in a table of contents'
+    // result, which reading finds: its formatting resolved is compared
+    let look = |r: &Run| Look(Rc::new(RunStyle { categories: Default::default(), toc: false, ..(**r).clone() }));
+    let number = |id, fields: &mut HashMap<_, usize>| {
+        let n = fields.len();
+        *fields.entry(id).or_insert(n)
+    };
+    // The fields whose code is open, innermost last, with their code so far
+    let mut open: Vec<(usize, String)> = Vec::new();
+    let close = |open: &mut Vec<(usize, String)>, n: usize, out: &mut Vec<Held>| {
+        if let Some(k) = open.iter().rposition(|(m, _)| *m == n) {
+            let (m, code) = open.remove(k);
+            out.push(Held::Code(m, code));
+        }
+    };
+    for i in &p.inlines {
+        match i {
+            Inline::FieldBegin { id, kind, lock, dirty, form, run, .. } => {
+                let n = number(*id, fields);
+                // A locked field shows its result, as reading has it (a form field shows its data)
+                let kind = kind.clone().filter(|_| !*lock || form.is_some());
+                out.push(Held::Begin(n, *lock, *dirty, kind, form.as_ref().map(|f| Box::new(f.data.clone())), look(run)));
+                open.push((n, String::new()));
+            }
+            Inline::Text(t, _) => {
+                if let Some((_, code)) = open.last_mut() {
+                    code.push_str(t);
+                }
+            }
+            Inline::FieldSep { id, run } => {
+                let n = number(*id, fields);
+                close(&mut open, n, out);
+                out.push(Held::Sep(n, look(run)));
+            }
+            Inline::FieldEnd { id, run } => {
+                let n = number(*id, fields);
+                close(&mut open, n, out);
+                out.push(Held::End(n, look(run)));
+            }
+            Inline::FieldEdge { edge, run } => {
+                let kind = match &edge.kind {
+                    FieldEdge::Start { code, lock, dirty, .. } => {
+                        FieldEdge::Start { code: code.clone(), lock: *lock, dirty: *dirty, view: FieldView::Result }
+                    }
+                    k => k.clone(),
+                };
+                out.push(Held::Edge(kind, look(run)));
+            }
+            Inline::Sym { ch, font, run, control: None } => out.push(Held::Sym(*ch, font.clone(), look(run))),
+            Inline::PTab(t, run) => out.push(Held::PTab(*t, look(run))),
+            Inline::DateBlock(name, _, run) => out.push(Held::Date(name, look(run))),
+            Inline::Ruby(r, run) => {
+                let runs = |v: &[(String, Run)]| v.iter().map(|(t, x)| (t.clone(), look(x))).collect();
+                out.push(Held::Ruby(runs(&r.base), runs(&r.text), r.align, r.raise, r.size, look(run)));
+            }
+            Inline::Foreign(f) => out.push(Held::Foreign(f.payload.clone(), f.bindings.to_vec())),
+            _ => {}
+        }
+    }
+    out.extend(open.into_iter().map(|(n, code)| Held::Code(n, code)));
+}
+
+/// The fields in `back`, the package written, are `out`'s, paragraph by paragraph in every story: each marker with its
+/// lock, dirty state, kind, form field data and formatting, each code, each edge of a field across paragraphs; and its
+/// symbols, absolute tabs, date blocks, rubies and foreign content.
+fn fields_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
+    let listed = |d: &Document| {
+        let (mut paras, mut fields, mut list) = (Vec::new(), HashMap::new(), Vec::new());
+        every_story(d).into_iter().for_each(|s| paras_and_boxes(s, &mut paras));
+        for p in paras {
+            let mut here = Vec::new();
+            held(p, &mut fields, &mut here);
+            list.push(here);
+        }
+        list
+    };
+    if listed(out) != listed(back) {
+        return Err(GenerateError::Unsupported("a field or text object that reads back otherwise"));
     }
     Ok(())
 }
