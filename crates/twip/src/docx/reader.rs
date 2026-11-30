@@ -1120,7 +1120,7 @@ fn fold_divs(blocks: &mut [Block], divs: &HashMap<i64, Division>, in_cell: bool)
 
 /// What the document shows when it opens: its Show Markup (`w:revisionView`) and whether the white space between
 /// pages is hidden (`w:doNotDisplayPageBoundaries`).
-fn opening_view(root: Node) -> (ShowMarkup, bool) {
+pub(crate) fn opening_view(root: Node) -> (ShowMarkup, bool) {
     let mut show = ShowMarkup::default();
     if let Some(v) = child(root, "revisionView") {
         let on = |name| on_off_str(attr(v, name));

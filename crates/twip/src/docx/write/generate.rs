@@ -52,15 +52,15 @@ impl std::error::Error for GenerateError {}
 /// new part; footnotes and endnotes of the same content (their references, numbers, note properties and separator
 /// stories); comments (their ranges and references, authors, dates, threads, done state and bodies); pictures, inline
 /// and floating, with their images; bookmarks, editable ranges and the document's protection; content controls; the
-/// styles, document defaults, latent styles, list definitions and lists, each written from its definition. Anything
-/// else is an error that names it; nothing is left out.
+/// styles, document defaults, latent styles, list definitions and lists, each written from its definition; the settings
+/// (compatibility mode and options among them). Anything else is an error that names it; nothing is left out.
 pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     let (blank, blank_session) = super::super::read_editable(&super::super::blank::blank_docx()).map_err(GenerateError::Write)?;
     let (Some(src), Some(new_res)) = (blank_session.source, blank.definitions.as_deref()) else {
         return Err(GenerateError::Write("the blank package reads without its source".into()));
     };
     let res = doc.definitions.as_deref().ok_or(GenerateError::Unsupported("a document without styles"))?;
-    covered(doc, &blank, res, new_res)?;
+    covered(doc, res, new_res)?;
     let cx = Cx::of(&src);
     let controls = controls(doc, &cx)?;
     for s in every_story(doc) {
@@ -116,6 +116,7 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     comments_read_back(&out, &back)?;
     objects_read_back(&out, &back)?;
     controls_read_back(&out, &back)?;
+    settings_read_back(&out, &back)?;
     Ok(bytes)
 }
 
@@ -430,8 +431,8 @@ const SEPARATORS: [&str; 6] = [
 ];
 
 /// The document-wide state generating writes, or keeps as a new document has it: sections, the headers and footers
-/// they show, and nothing else outside the body but its notes and comments.
-fn covered(doc: &Document, blank: &Document, res: &Definitions, new_res: &Definitions) -> Result<(), GenerateError> {
+/// they show, and nothing else outside the body but its notes and comments and its settings.
+fn covered(doc: &Document, res: &Definitions, new_res: &Definitions) -> Result<(), GenerateError> {
     let fail = |what| Err(GenerateError::Unsupported(what));
     if doc.sections.is_empty() {
         return fail("a document without sections");
@@ -474,21 +475,139 @@ fn covered(doc: &Document, blank: &Document, res: &Definitions, new_res: &Defini
     if c.colours != new.colours || c.theme != new.theme {
         return fail("a theme");
     }
-    // Settings by their debug form, which shows every field, but different odd and even headers, where endnotes go and
-    // the separator stories' listing, which are written; the styles' rules that follow from them. Document protection
-    // is written from its settings.
-    let settings = super::super::model::Settings {
-        even_and_odd: blank.settings.even_and_odd,
-        endnotes_sect_end: blank.settings.endnotes_sect_end,
-        listed_notes: blank.settings.listed_notes.clone(),
-        protection: blank.settings.protection.clone(),
-        ..doc.settings.clone()
-    };
-    if format!("{settings:?}") != format!("{:?}", blank.settings) || c.rules != new.rules {
-        return fail("document settings");
+    // Options the reader knows only as being on, by no name
+    if doc.settings.policy.other {
+        return fail("a compatibility option");
+    }
+    if doc.settings.revision_view_raw.0.as_deref().is_some_and(|x| !bare_revision_view(x)) {
+        return fail("an opening view kept as read");
     }
     if doc.settings.protection.as_ref().is_some_and(|p| p.raw.0.as_deref().is_some_and(|x| x != super::super::review::protection_xml(p, "w:"))) {
         return fail("document protection kept as read");
+    }
+    Ok(())
+}
+
+/// Whether a `w:revisionView` element as read holds only what the model holds: which markup shows, and the markup and
+/// ink annotations shown.
+fn bare_revision_view(raw: &str) -> bool {
+    let name = raw.get(1..).unwrap_or("").split(|c: char| c.is_whitespace() || c == '/' || c == '>').next().unwrap_or("");
+    let declared = match name.rsplit_once(':') {
+        Some((p, _)) => format!(" xmlns:{p}=\"{}\"", crate::docx::xml::W),
+        None => format!(" xmlns=\"{}\"", crate::docx::xml::W),
+    };
+    let wrapped = format!("<r{declared}>{raw}</r>");
+    let Ok(dom) = roxmltree::Document::parse(&wrapped) else { return false };
+    let mut els = dom.root_element().children().filter(roxmltree::Node::is_element);
+    let typed = |a: &roxmltree::Attribute| match a.name() {
+        "insDel" | "formatting" | "comments" => true,
+        "markup" | "inkAnnotations" => crate::docx::xml::on_off_str(Some(a.value())),
+        _ => false,
+    };
+    els.next().is_some_and(|e| !e.has_children() && e.attributes().all(|a| typed(&a))) && els.next().is_none()
+}
+
+/// `back`, the package written, reads back with `out`'s settings, field by field: the notes listed as the writer lists
+/// the separator stories it writes, document protection by its settings (checked with the objects), the opening view
+/// by the markup it shows; and the styles' rules, which follow from them.
+fn settings_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
+    let fail = |what| Err(GenerateError::Unsupported(what));
+    let super::super::model::Settings {
+        policy,
+        default_tab,
+        compress_punctuation,
+        even_and_odd,
+        mirror_margins,
+        gutter_at_top,
+        default_table_style,
+        no_form_shading,
+        auto_format_override,
+        style_lock_theme,
+        style_lock_style_set,
+        variables,
+        decimal_symbol,
+        list_separator,
+        book_fold,
+        strict_kinsoku,
+        auto_hyphenation,
+        hyphenation_zone,
+        consecutive_hyphen_limit,
+        do_not_hyphenate_caps,
+        borders_do_not_surround_header,
+        borders_do_not_surround_footer,
+        track_revisions,
+        do_not_track_moves,
+        do_not_track_formatting,
+        endnotes_sect_end,
+        listed_notes: _,
+        protection: _,
+        revision_view_raw: _,
+        revision_view,
+        hides_page_boundaries,
+        display_background_shape,
+    } = &out.settings;
+    let b = &back.settings;
+    if *policy != b.policy {
+        return fail("a compatibility mode or option that reads back otherwise");
+    }
+    let flags = [
+        (*compress_punctuation, b.compress_punctuation),
+        (*even_and_odd, b.even_and_odd),
+        (*mirror_margins, b.mirror_margins),
+        (*gutter_at_top, b.gutter_at_top),
+        (*no_form_shading, b.no_form_shading),
+        (*auto_format_override, b.auto_format_override),
+        (*style_lock_theme, b.style_lock_theme),
+        (*style_lock_style_set, b.style_lock_style_set),
+        (*strict_kinsoku, b.strict_kinsoku),
+        (*auto_hyphenation, b.auto_hyphenation),
+        (*do_not_hyphenate_caps, b.do_not_hyphenate_caps),
+        (*borders_do_not_surround_header, b.borders_do_not_surround_header),
+        (*borders_do_not_surround_footer, b.borders_do_not_surround_footer),
+        (*track_revisions, b.track_revisions),
+        (*do_not_track_moves, b.do_not_track_moves),
+        (*do_not_track_formatting, b.do_not_track_formatting),
+        (*endnotes_sect_end, b.endnotes_sect_end),
+        (*hides_page_boundaries, b.hides_page_boundaries),
+        (*display_background_shape, b.display_background_shape),
+    ];
+    let values =
+        (*default_tab, *hyphenation_zone, *consecutive_hyphen_limit, default_table_style, variables, *decimal_symbol, *list_separator, *book_fold)
+            == (
+                b.default_tab,
+                b.hyphenation_zone,
+                b.consecutive_hyphen_limit,
+                &b.default_table_style,
+                &b.variables,
+                b.decimal_symbol,
+                b.list_separator,
+                b.book_fold,
+            );
+    if flags.iter().any(|(x, y)| x != y) || !values || *revision_view != b.revision_view {
+        return fail("document settings that read back otherwise");
+    }
+    // Each separator story written is listed, by the number its kind is written with.
+    let listing = |d: &Document| {
+        let mut l: Vec<String> = ["footnote", "endnote"]
+            .into_iter()
+            .flat_map(|tag| {
+                [(-1, "separator"), (0, "continuationSeparator"), (-2, "continuationNotice")]
+                    .into_iter()
+                    .filter(move |(_, t)| d.separators.contains_key(&format!("{tag}:{t}")))
+                    .map(move |(id, _)| format!("{tag}:{id}"))
+            })
+            .collect();
+        l.sort();
+        l
+    };
+    let mut listed = b.listed_notes.clone();
+    listed.sort();
+    if listed != listing(out) {
+        return fail("note separators listed otherwise");
+    }
+    let rules = |d: &Document| d.definitions.as_deref().map(|r| r.cascade().rules);
+    if rules(out) != rules(back) {
+        return fail("styles' rules that don't follow from the settings");
     }
     Ok(())
 }
