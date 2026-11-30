@@ -85,9 +85,6 @@ pub fn generate_reporting(doc: &Document) -> Result<(Vec<u8>, Vec<(WarningCode, 
     covered(doc, res)?;
     let cx = Cx::of(&src);
     let controls = controls(doc, &cx)?;
-    for s in every_story(doc) {
-        picture_boxes(s, &controls)?;
-    }
     let sections = doc.sections.iter().map(|s| page(s, &blank.sections[0], blocks(&s.blocks, res, &cx, None)?)).collect::<Result<Vec<_>, _>>()?;
     let (footnotes, endnotes, separators) =
         (stories(&doc.footnotes, res, &cx)?, stories(&doc.endnotes, res, &cx)?, stories(&doc.separators, res, &cx)?);
@@ -95,6 +92,7 @@ pub fn generate_reporting(doc: &Document) -> Result<(Vec<u8>, Vec<(WarningCode, 
     let headers_footers = doc.stories.iter().map(|(id, b)| Ok((*id, blocks(b, res, &story_cx, None)?))).collect::<Result<_, GenerateError>>()?;
     let comments = comments(doc, res, &cx)?;
     let mut res = res.clone();
+    picture_bullets(&mut res)?;
     // Application defaults: empty written ones.
     if res.typed().styles.defaults.is_none() {
         let empty = super::super::style_xml::DefaultsDef::typed(Rc::default());
@@ -143,6 +141,7 @@ pub fn generate_reporting(doc: &Document) -> Result<(Vec<u8>, Vec<(WarningCode, 
     reads_back(&out, &back)?;
     stories_read_back(&out, &back)?;
     definitions_read_back(out.definitions.as_deref(), back.definitions.as_deref())?;
+    bullets_read_back(&out, &back)?;
     notes_read_back(&out, &back)?;
     comments_read_back(&out, &back)?;
     objects_read_back(&out, &back)?;
@@ -275,34 +274,60 @@ fn page(s: &Section, blank: &Section, blocks: Vec<Block>) -> Result<Section, Gen
     if off_grid(s.line_grid) || s.change.as_deref().is_some_and(|c| off_grid(c.previous_grid.0)) {
         return fail("a line grid");
     }
-    // Art borders name their pictures by relationship, and the new package has none of them.
-    let r = crate::docx::xml::R;
-    let names_r = |c: &crate::format::ForeignChild| {
-        c.bindings.iter().any(|(_, u)| &**u == r)
-            || super::super::prop_xml::reread(c, |x| {
-                x.descendants()
-                    .filter(|d| d.is_element())
-                    .any(|d| d.tag_name().namespace() == Some(r) || d.attributes().any(|a| a.namespace() == Some(r)))
-            })
-            .unwrap_or(true)
+    // Art borders name their pictures by relationship: the model holds no image for them, so they are left out.
+    let typed = |d: &super::super::page_borders::PageBordersDirect| {
+        let b = d.get().clone().map(|b| match b.foreign.as_deref() {
+            Some(f) if drawn_borders(f) => Rc::new(crate::format::PageBorderProps { foreign: unpictured(f).map(Rc::new), ..(*b).clone() }),
+            _ => b,
+        });
+        super::super::page_borders::PageBordersDirect::typed(b)
     };
-    let by_relationship = s
-        .page_borders_direct
-        .get()
-        .as_deref()
-        .and_then(|p| p.foreign.as_deref())
-        .is_some_and(|f| f.attributes.iter().any(|a| &*a.name.ns == r) || f.children.iter().chain(&f.kept).any(names_r));
-    if by_relationship {
-        return fail("page borders drawn with pictures");
-    }
-    let borders = super::super::page_borders::PageBordersDirect::typed(s.page_borders_direct.get().clone());
+    let borders = typed(&s.page_borders_direct);
     let kept = |k: &[Foreign]| -> Rc<[Foreign]> { k.iter().filter(|f| !f.package_bound).map(foreign).collect() };
     let change = s.change.as_deref().map(|c| {
-        let page = super::super::page_borders::PageBordersDirect::typed(c.previous.page_borders_direct.get().clone());
+        let page = typed(&c.previous.page_borders_direct);
         let previous = super::super::SectionPage { page_borders_direct: page, ..c.previous.clone() };
         Rc::new(SectionChange { previous, previous_kept: kept(&c.previous_kept), previous_raw: Raw::default(), ..c.clone() })
     });
     Ok(Section { blocks, page_borders_direct: borders, kept: kept(&s.kept), change, origin: Origin::new(blank.page()), ..s.clone() })
+}
+
+/// Whether foreign content `c` names something in its package by relationship.
+fn names_relationship(c: &crate::format::ForeignChild) -> bool {
+    let r = crate::docx::xml::R;
+    c.bindings.iter().any(|(_, u)| &**u == r)
+        || super::super::prop_xml::reread(c, |x| {
+            x.descendants()
+                .filter(|d| d.is_element())
+                .any(|d| d.tag_name().namespace() == Some(r) || d.attributes().any(|a| a.namespace() == Some(r)))
+        })
+        .unwrap_or(true)
+}
+
+/// Whether page borders' foreign content `f` draws them with pictures, named by relationship.
+fn drawn_borders(f: &crate::format::ForeignProps) -> bool {
+    f.attributes.iter().any(|a| &*a.name.ns == crate::docx::xml::R) || f.children.iter().chain(&f.kept).any(names_relationship)
+}
+
+/// Page borders' foreign content `f` without the pictures it names by relationship: their attributes and the elements
+/// naming them; `None` when nothing else is left.
+fn unpictured(f: &crate::format::ForeignProps) -> Option<crate::format::ForeignProps> {
+    let mut f = f.clone();
+    f.attributes.retain(|a| &*a.name.ns != crate::docx::xml::R);
+    f.children.retain(|c| !names_relationship(c));
+    f.kept.retain(|c| !names_relationship(c));
+    (!f.attributes.is_empty() || !f.children.is_empty() || !f.kept.is_empty()).then_some(f)
+}
+
+/// The page borders' pictures generating `doc` leaves out, each as a warning: they name pictures in the package it was
+/// read from that the model holds nothing for.
+fn dropped_borders(doc: &Document) -> Vec<(crate::docx::diagnostics::WarningCode, String)> {
+    doc.sections
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.page_borders_direct.get().as_deref().and_then(|b| b.foreign.as_deref()).is_some_and(drawn_borders))
+        .map(|(k, _)| (crate::docx::diagnostics::WarningCode::UnsupportedElement, format!("section {}: page borders' pictures left out", k + 1)))
+        .collect()
 }
 
 /// `back`, the package written, reads back with `out`'s sections, each with its page setup and its tables as they are.
@@ -376,8 +401,29 @@ fn definitions_read_back(ours: Option<&Definitions>, back: Option<&Definitions>)
     if !styles || !sheet {
         return Err(GenerateError::Unsupported("styles that read back otherwise"));
     }
-    if *a.lists != *b.lists || a.style_links != b.style_links {
+    // Picture bullets apart: their pictures name their images by relationships of their own
+    let lists = |l: &crate::format::Lists| crate::format::Lists { pictures: Default::default(), ..l.clone() };
+    if lists(&a.lists) != lists(&b.lists) || a.style_links != b.style_links {
         return Err(GenerateError::Unsupported("lists that read back otherwise"));
+    }
+    Ok(())
+}
+
+/// `back`, the package written, reads back with `out`'s picture bullets: each by its id, with its image and its
+/// picture as written but the relationship it names it by.
+fn bullets_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
+    let bullets = |d: &Document| d.definitions.as_deref().map(|r| r.cascade().lists.pictures.clone()).unwrap_or_default();
+    let (a, b) = (bullets(out), bullets(back));
+    fn bare<'d>(d: &'d Document, p: &crate::format::PictureBullet) -> impl PartialEq + use<'d> {
+        let rel = p.rel.as_deref().unwrap_or("");
+        let foreign = p.foreign.as_deref().map(|f| {
+            let kids = |v: &[crate::format::ForeignChild]| v.iter().map(|c| rebound(c, rel, "").map(|c| c.payload)).collect::<Vec<_>>();
+            (kids(&f.children), kids(&f.kept), f.attributes.clone())
+        });
+        (p.id, image(d, p.image), foreign)
+    }
+    if a.len() != b.len() || !a.iter().zip(&b).all(|((_, x), (_, y))| bare(out, x) == bare(back, y)) {
+        return Err(GenerateError::Unsupported("a picture bullet that reads back otherwise"));
     }
     Ok(())
 }
@@ -508,7 +554,7 @@ const SEPARATORS: [&str; 6] = [
 /// The document-wide state generating writes, or keeps as a new document has it: sections, the headers and footers
 /// they show, and nothing else outside the body but its notes and comments, its settings, theme, page background and
 /// custom XML parts.
-fn covered(doc: &Document, res: &Definitions) -> Result<(), GenerateError> {
+fn covered(doc: &Document, _: &Definitions) -> Result<(), GenerateError> {
     let fail = |what| Err(GenerateError::Unsupported(what));
     if doc.sections.is_empty() {
         return fail("a document without sections");
@@ -535,9 +581,6 @@ fn covered(doc: &Document, res: &Definitions) -> Result<(), GenerateError> {
     if !doc.alt_chunks.is_empty() {
         return fail("imported content");
     }
-    if !res.cascade().lists.pictures.is_empty() {
-        return fail("a picture bullet");
-    }
     // Options the reader knows only as being on, by no name
     if doc.settings.policy.other {
         return fail("a compatibility option");
@@ -549,6 +592,53 @@ fn covered(doc: &Document, res: &Definitions) -> Result<(), GenerateError> {
         return fail("document protection kept as read");
     }
     Ok(())
+}
+
+/// Each of `res`'s picture bullets written from its typed value, its picture naming its image by a new relationship.
+fn picture_bullets(res: &mut Definitions) -> Result<(), GenerateError> {
+    let pictures = res.cascade().lists.pictures.clone();
+    for (id, b) in pictures {
+        let (Some(image), Some(rel)) = (b.image, b.rel.as_deref()) else {
+            return Err(GenerateError::Unsupported("a picture bullet without its image"));
+        };
+        let to = format!("{}{}", super::NEW_IMAGE, image.0);
+        let mut foreign = b.foreign.as_deref().cloned().unwrap_or_default();
+        for c in foreign.children.iter_mut().chain(&mut foreign.kept) {
+            *c = rebound(c, rel, &to).ok_or(GenerateError::Unsupported("a picture bullet naming more of its package"))?;
+        }
+        let bullet = crate::format::PictureBullet { rel: Some(to.as_str().into()), foreign: Some(Rc::new(foreign)), ..(*b).clone() };
+        let cx = res.typed().numbering.cx();
+        let xml = crate::docx::list_xml::serialize_picture(&bullet, &Default::default(), &cx);
+        res.add_picture(id, xml, to, image);
+    }
+    Ok(())
+}
+
+/// `c` with each attribute of the relationships namespace naming `rel` naming `to`; `None` when it names something else
+/// in its package (another relationship, a VML `o:relid`).
+fn rebound(c: &crate::format::ForeignChild, rel: &str, to: &str) -> Option<crate::format::ForeignChild> {
+    const O: &str = "urn:schemas-microsoft-com:office:office";
+    let ranges = super::super::prop_xml::reread(c, |x| {
+        let text = x.document().input_text();
+        let at = text.len() - "</x>".len() - c.payload.len();
+        let mut out = Vec::new();
+        for d in x.descendants().filter(roxmltree::Node::is_element) {
+            for a in d.attributes() {
+                match a.namespace() {
+                    Some(crate::docx::xml::R) if a.value() == rel => out.push(a.range_value().start - at..a.range_value().end - at),
+                    Some(crate::docx::xml::R) => return None,
+                    Some(O) if a.name() == "relid" => return None,
+                    _ => {}
+                }
+            }
+        }
+        Some(out)
+    })??;
+    let mut payload = c.payload.to_string();
+    for r in ranges.into_iter().rev() {
+        payload.replace_range(r, &super::props::esc(to));
+    }
+    Some(crate::format::ForeignChild { payload: payload.into(), ..c.clone() })
 }
 
 /// Whether a `w:revisionView` element as read holds only what the model holds: which markup shows, and the markup and
@@ -758,7 +848,7 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
             Inline::Separator { continuation, full, run: r } => {
                 Ok(Inline::Separator { continuation: *continuation, full: *full, run: run(r, res, &base, cx)? })
             }
-            Inline::Picture(pic, r) => Ok(Inline::Picture(picture(pic)?, run(r, res, &base, cx)?)),
+            Inline::Picture(pic, r) => Ok(Inline::Picture(picture(pic, res, cx)?, run(r, res, &base, cx)?)),
             Inline::Float(f, r) => Ok(Inline::Float(Box::new(float(f, res, cx)?), run(r, res, &base, cx)?)),
             Inline::Range(r) if r.bookmark().is_some() || r.permission().is_some() => Ok(Inline::Range(range(r))),
             Inline::Range(m) if is_move(m.kind) => Ok(i.clone()),
@@ -867,90 +957,168 @@ fn unsupported(i: &Inline) -> &'static str {
     }
 }
 
-/// `p` unanchored, a picture: its image, size, alternative text and drawing, written as a new picture's.
-fn picture(p: &Picture) -> Result<Picture, GenerateError> {
-    if p.text.is_some() {
-        return Err(GenerateError::Unsupported("a shape"));
-    }
-    Ok(Picture { shape: Some(Box::new(drawn(p.shape.as_deref(), p.image, p.w, p.h, &p.alt)?)), origin: Origin::NONE, ..p.clone() })
+/// `p` unanchored, a picture or a shape in line with text: its image, size, alternative text and drawing, written as a
+/// new one's, its story unanchored as the body is; a picture without a drawing (VML's) as the picture it draws.
+fn picture(p: &Picture, res: &Definitions, cx: &Cx) -> Result<Picture, GenerateError> {
+    let text = match &p.text {
+        Some(t) => {
+            let text_box = super::super::model::TextBox { blocks: blocks(&t.text_box.blocks, res, cx, None)?, ..t.text_box.clone() };
+            Some(Box::new(super::super::model::InlineText { id: t.id, text_box }))
+        }
+        None => None,
+    };
+    let shape = match (p.shape.as_deref(), p.image) {
+        (Some(s), _) => drawn(s, p.image, p.w, p.h, &p.alt)?,
+        (None, Some(image)) => pictured(image, p.w, p.h, &p.alt, p.lock_aspect),
+        (None, None) => return Err(GenerateError::Unsupported("a shape")),
+    };
+    Ok(Picture { shape: Some(Box::new(shape)), text, origin: Origin::NONE, ..p.clone() })
 }
 
-/// `f` unanchored, a floating picture: its image, size, place, wrap and drawing, written as a new float's; or a
-/// floating picture control's box, its story unanchored as the body is ([`picture_boxes`] checks it is one).
+/// `f` unanchored, a floating picture or shape: its image, size, place, wrap and drawing, written as a new float's;
+/// its story and its group's text boxes' unanchored as the body is; a picture without a drawing as the picture it
+/// draws.
 fn float(f: &Float, res: &Definitions, cx: &Cx) -> Result<Float, GenerateError> {
     let fail = |what| Err(GenerateError::Unsupported(what));
-    if !f.parts.is_empty() || super::super::watermark::of(f).is_some() {
-        return fail("a floating object");
+    if crate::docx::origin::FloatOrigin::is_frame(f) {
+        return fail("a frame");
+    }
+    // A watermark is written as Word writes one; another VML float from its markup, with its story's content.
+    if super::super::watermark::of(f).is_some() {
+        let shape = f.shape.as_deref().map(|s| Box::new(Shape { spans: Origin::NONE, ..s.clone() }));
+        return Ok(Float { shape, origin: Origin::NONE, ..f.clone() });
     }
     if f.vml {
-        return fail("a VML picture");
+        if f.markup.is_none() {
+            return fail("a VML picture");
+        }
+        let text_box = f
+            .text_box
+            .as_ref()
+            .map(|tb| Ok::<_, GenerateError>(super::super::model::TextBox { blocks: blocks(&tb.blocks, res, cx, None)?, ..tb.clone() }));
+        return Ok(Float { text_box: text_box.transpose()?, origin: Origin::NONE, ..f.clone() });
     }
     // Its drawing's frame is its box as written: a quarter-turned one's turned back.
     let (w, h) = if f.rot_swap { (f.h, f.w) } else { (f.w, f.h) };
-    if let Some(tb) = &f.text_box {
-        let shape = match f.shape.as_deref() {
-            Some(s) if s.sp().is_none() => return fail("a floating object"),
-            Some(s) => {
-                let mut s = Shape { spans: Origin::NONE, ..s.clone() };
-                s.xfrm.ext = [w, h].map(crate::drawing::units::Emu::from_pt);
-                Some(Box::new(s))
-            }
-            None => return fail("a floating picture control without its drawing"),
-        };
-        let text_box = Some(super::super::model::TextBox { blocks: blocks(&tb.blocks, res, cx, None)?, ..tb.clone() });
-        return Ok(Float { text_box, shape, origin: Origin::NONE, ..f.clone() });
-    }
-    if f.image.is_none() {
-        return fail("a floating object");
-    }
-    Ok(Float { shape: Some(Box::new(drawn(f.shape.as_deref(), f.image, w, h, &f.alt)?)), origin: Origin::NONE, ..f.clone() })
-}
-
-/// Whether every float with a story among `blocks` is a picture control's box, as [`float`] covers them.
-fn picture_boxes(blocks: &[Block], controls: &HashMap<ControlId, Control>) -> Result<(), GenerateError> {
-    let mut paras = Vec::new();
-    super::all_paras(blocks, &mut paras);
-    let boxed = paras
+    let story = |tb: &super::super::model::TextBox| -> Result<_, GenerateError> {
+        Ok(super::super::model::TextBox { blocks: blocks(&tb.blocks, res, cx, None)?, ..tb.clone() })
+    };
+    let text_box = f.text_box.as_ref().map(story).transpose()?;
+    let parts = f
+        .parts
         .iter()
-        .flat_map(|p| &p.inlines)
-        .any(|i| matches!(i, Inline::Float(f, _) if f.text_box.is_some() && f.picture_control(controls).is_none()));
-    if boxed { Err(GenerateError::Unsupported("a floating object")) } else { Ok(()) }
+        .map(|p| Ok(super::super::model::GroupPart { text_box: p.text_box.as_ref().map(story).transpose()?, ..p.clone() }))
+        .collect::<Result<Vec<_>, GenerateError>>()?;
+    let shape = match (f.shape.as_deref(), f.image) {
+        (Some(s), _) => {
+            if f.text_box.is_some() && s.sp().is_none() {
+                return fail("a text box without its shape");
+            }
+            Some(Box::new(drawn(s, f.image, w, h, &f.alt)?))
+        }
+        // A text box with none is written as the writer makes one.
+        (None, _) if f.text_box.is_some() => None,
+        (None, Some(image)) => Some(Box::new(pictured(image, w, h, &f.alt, f.lock_aspect))),
+        (None, None) => return fail("a floating object"),
+    };
+    Ok(Float { text_box, parts, shape, origin: Origin::NONE, ..f.clone() })
 }
 
-/// The paragraphs of `blocks`, those in tables too, each followed by those of its floats' stories.
+/// A picture of `image` with no drawing of its own, `w` by `h` points and described by `alt`, as the drawing written
+/// for it reads back.
+fn pictured(image: ResourceId, w: f64, h: f64, alt: &Rc<str>, lock_aspect: bool) -> Shape {
+    let [w, h] = [w, h].map(crate::drawing::units::Emu::from_pt);
+    let mut s = Shape::picture(image, w, h);
+    s.nv = crate::drawing::NonVisual { descr: alt.clone(), lock_aspect, ..Default::default() };
+    s
+}
+
+/// The paragraphs of `blocks`, those in tables too, each followed by those of its objects' stories and its floats'
+/// group's text boxes.
 fn paras_and_boxes<'b>(blocks: &'b [Block], out: &mut Vec<&'b Paragraph>) {
     let mut paras = Vec::new();
     super::all_paras(blocks, &mut paras);
     for p in paras {
         out.push(p);
         for i in &p.inlines {
-            if let Inline::Float(f, _) = i
-                && let Some(tb) = &f.text_box
-            {
+            if let Some((_, tb)) = i.story() {
                 paras_and_boxes(&tb.blocks, out);
+            }
+            if let Inline::Float(f, _) = i {
+                f.parts.iter().filter_map(|g| g.text_box.as_ref()).for_each(|tb| paras_and_boxes(&tb.blocks, out));
             }
         }
     }
 }
 
-/// A picture's drawing `s` showing `image` unanchored: its picture shape (crop, adjustments, outline, effects, frame)
-/// with nothing kept as read, `w` by `h` points and described by `alt`, as the drawing around it is written.
-fn drawn(s: Option<&Shape>, image: Option<ResourceId>, w: f64, h: f64, alt: &Rc<str>) -> Result<Shape, GenerateError> {
-    let fail = |what| Err(GenerateError::Unsupported(what));
-    let Some(s) = s else { return fail(if image.is_some() { "a VML picture" } else { "a shape" }) };
-    let Some(pic) = s.pic().filter(|q| q.blip.image.is_some() && q.blip.image == image) else { return fail("a shape") };
-    if pic.kept.iter().any(|k| k.package_bound) {
-        return fail("a picture's 3-D effects naming the package");
+/// A drawing `s` showing `image` unanchored: every shape in its tree with nothing kept as read, `w` by `h` points and,
+/// a picture, described by `alt`, as the drawing around it is written.
+fn drawn(s: &Shape, image: Option<ResourceId>, w: f64, h: f64, alt: &Rc<str>) -> Result<Shape, GenerateError> {
+    if s.pic().is_some_and(|q| q.blip.image != image) {
+        return Err(GenerateError::Unsupported("a picture showing another image"));
     }
-    if s.nv.decorative {
-        return fail("a decorative picture");
-    }
-    let mut s = Shape { spans: Origin::NONE, ..s.clone() };
+    let mut s = s.clone();
+    unanchored_shape(&mut s, 0)?;
     s.xfrm.ext = [w, h].map(crate::drawing::units::Emu::from_pt);
-    s.nv.descr = alt.clone();
+    if s.pic().is_some() {
+        s.nv.descr = alt.clone();
+    }
     Ok(s)
 }
 
+/// `s` and every shape in its tree with nothing kept as read (`depth` groups down), once the writer writes all each
+/// holds.
+fn unanchored_shape(s: &mut Shape, depth: usize) -> Result<(), GenerateError> {
+    use crate::drawing::ShapeKind;
+    let fail = |what| Err(GenerateError::Unsupported(what));
+    if depth > MAX_STORY_DEPTH {
+        return fail("shapes nested too deep");
+    }
+    if depth > 0 && s.nv.decorative {
+        return fail("a decorative shape in a group");
+    }
+    s.spans = Origin::NONE;
+    let kept = |k: &[crate::docx::model::Foreign], e: &Option<crate::drawing::paint::EffectList>| {
+        if k.iter().any(|k| k.package_bound) {
+            return fail("3-D effects naming the package");
+        }
+        if e.as_ref().is_some_and(|e| e.kept) {
+            return fail("effects the model doesn't draw");
+        }
+        Ok(())
+    };
+    match &mut s.kind {
+        ShapeKind::Raw(_) => fail("a chart, diagram or graphic frame"),
+        ShapeKind::Sp(sp) => {
+            if sp.text_path.is_some() {
+                return fail("WordArt");
+            }
+            if let crate::drawing::geom::Geometry::Custom(g) = &sp.geom
+                && super::drawing::custom_xml(g).is_none()
+            {
+                return fail("a custom geometry");
+            }
+            if sp.body.kept {
+                return fail("a text warp or 3-D text");
+            }
+            kept(&sp.kept, &sp.effects)
+        }
+        ShapeKind::Pic(p) => {
+            if let crate::drawing::geom::Geometry::Custom(g) = &p.geom
+                && super::drawing::custom_xml(g).is_none()
+            {
+                return fail("a custom geometry");
+            }
+            kept(&p.kept, &p.effects)
+        }
+        ShapeKind::Group(g) => {
+            if g.canvas && (depth > 0 || g.children.iter().any(|c| c.group().is_some())) {
+                return fail("a group in a drawing canvas");
+            }
+            g.children.iter_mut().try_for_each(|c| unanchored_shape(c, depth + 1))
+        }
+    }
+}
 /// `r` unanchored, a bookmark's or an editing permission's marker: a permission's settings written from their typed
 /// value.
 fn range(r: &RangeMark) -> RangeMark {
@@ -980,11 +1148,11 @@ fn foreign(f: &Foreign) -> Foreign {
     Foreign { bindings: f.bindings.iter().filter(|b| main(b)).cloned().collect(), ..declared }
 }
 
-/// What generating `d` leaves out, each as a warning: the foreign content in its sections' settings (and theirs before
+/// What generating `d` leaves out, each as a warning: its page borders' pictures ([`dropped_borders`]), the foreign content in its sections' settings (and theirs before
 /// a tracked change) and in its stories that names something in the package it was read from (a relationship, a
 /// package-scoped id), by its element's name.
 fn dropped(d: &Document) -> Result<Vec<(WarningCode, String)>, GenerateError> {
-    let mut out = Vec::new();
+    let mut out = dropped_borders(d);
     let mut add = |f: &Foreign| {
         if f.package_bound {
             let name = f.payload.get(1..).unwrap_or("").split(|c: char| c.is_whitespace() || c == '/' || c == '>').next().unwrap_or("");
@@ -1026,10 +1194,18 @@ fn objects_read_back(out: &Document, back: &Document) -> Result<(), GenerateErro
         let (x, y) = (objects(p), objects(q));
         let same = x.len() == y.len()
             && x.iter().zip(&y).all(|pair| match pair {
-                (Inline::Picture(s, _), Inline::Picture(t, _)) => image(out, s.image) == image(back, t.image) && bare_picture(s) == bare_picture(t),
-                // A box reads back with its story's picture as its image.
+                (Inline::Picture(s, _), Inline::Picture(t, _)) => {
+                    image(out, s.image) == image(back, t.image)
+                        && drawn_images(out, s.shape.as_deref()) == drawn_images(back, t.shape.as_deref())
+                        && bare_picture(s) == bare_picture(t)
+                }
+                // A box reads back with its story's picture as its image, one without a drawing with the writer's.
                 (Inline::Float(s, _), Inline::Float(t, _)) => {
-                    (s.text_box.is_some() || image(out, s.image) == image(back, t.image)) && bare_float(s) == bare_float(t)
+                    let t = if s.shape.is_none() && s.text_box.is_some() { &Float { shape: None, ..(**t).clone() } } else { &**t };
+                    (s.text_box.is_some() || image(out, s.image) == image(back, t.image))
+                        && drawn_images(out, s.shape.as_deref()) == drawn_images(back, t.shape.as_deref())
+                        && s.parts.iter().map(|p| image(out, p.image)).eq(t.parts.iter().map(|p| image(back, p.image)))
+                        && bare_float(s) == bare_float(t)
                 }
                 (Inline::Range(s), Inline::Range(t)) => s == t,
                 _ => false,
@@ -1060,15 +1236,42 @@ fn image(d: &Document, k: Option<ResourceId>) -> Option<Option<&[u8]>> {
     k.map(|k| d.images.get(k))
 }
 
-/// A picture but its image's id and the drawing id it is given.
-fn bare_picture(p: &Picture) -> Picture {
-    Picture { image: None, shape: p.shape.as_deref().map(|s| Box::new(bare_shape(s))), ..p.clone() }
+/// The images drawing `s` shows, in its tree's order: its pictures' and its picture fills'.
+fn drawn_images<'d>(d: &'d Document, s: Option<&Shape>) -> Vec<Option<Option<&'d [u8]>>> {
+    use crate::drawing::ShapeKind;
+    use crate::drawing::paint::Fill;
+    let fill = |f: &Option<Fill>| if let Some(Fill::Blip(b)) = f { Some(b.image) } else { None };
+    let mut out = Vec::new();
+    for (_, s) in s.map(Shape::walk).unwrap_or_default() {
+        match &s.kind {
+            ShapeKind::Pic(p) => out.push(image(d, p.blip.image)),
+            ShapeKind::Sp(sp) => {
+                out.extend([fill(&sp.fill), sp.line.as_ref().and_then(|l| fill(&l.fill))].into_iter().flatten().map(|k| image(d, k)))
+            }
+            ShapeKind::Group(g) => out.extend(fill(&g.fill).map(|k| image(d, k))),
+            ShapeKind::Raw(_) => {}
+        }
+    }
+    out
 }
 
-/// A float but its identity, its image's id and the drawing id it is given, its place in document order (which
-/// reading gives it), an offset its alignment places it without, and its story's content (compared as the body's).
+/// A picture but its image's id, its drawing's ids and its story's content (compared as the body's).
+fn bare_picture(p: &Picture) -> Picture {
+    let text = p.text.as_ref().map(|t| {
+        Box::new(super::super::model::InlineText {
+            text_box: super::super::model::TextBox { blocks: Vec::new(), ..t.text_box.clone() },
+            ..(**t).clone()
+        })
+    });
+    Picture { image: None, shape: p.shape.as_deref().map(|s| Box::new(bare_shape(s))), text, ..p.clone() }
+}
+
+/// A float but its identity, its image's id and its drawing's ids, its place in document order (which reading gives
+/// it), an offset its alignment places it without, its story's and its group's text boxes' content (compared as the
+/// body's) and images, and a VML float's markup as written.
 fn bare_float(f: &Float) -> Float {
     let off = |align: bool, v: f64| if align { 0.0 } else { v };
+    let story = |tb: &super::super::model::TextBox| super::super::model::TextBox { blocks: Vec::new(), ..tb.clone() };
     Float {
         id: 0,
         image: None,
@@ -1076,18 +1279,45 @@ fn bare_float(f: &Float) -> Float {
         h_offset: off(f.h_align.is_some(), f.h_offset),
         v_offset: off(f.v_align.is_some(), f.v_offset),
         shape: f.shape.as_deref().map(|s| Box::new(bare_shape(s))),
-        text_box: f.text_box.as_ref().map(|tb| super::super::model::TextBox { blocks: Vec::new(), ..tb.clone() }),
+        text_box: f.text_box.as_ref().map(story),
+        parts: f
+            .parts
+            .iter()
+            .map(|p| super::super::model::GroupPart { image: None, text_box: p.text_box.as_ref().map(story), ..p.clone() })
+            .collect(),
+        markup: None,
         ..f.clone()
     }
 }
 
-/// A picture's drawing but its image's id and the drawing id it is given.
+/// A drawing but its images' ids and the drawing id it is given.
 fn bare_shape(s: &Shape) -> Shape {
+    fn unimaged(s: &mut Shape) {
+        use crate::drawing::ShapeKind;
+        use crate::drawing::paint::Fill;
+        let fill = |f: &mut Option<Fill>| {
+            if let Some(Fill::Blip(b)) = f {
+                b.image = None;
+            }
+        };
+        match &mut s.kind {
+            ShapeKind::Pic(p) => p.blip.image = None,
+            ShapeKind::Sp(sp) => {
+                fill(&mut sp.fill);
+                if let Some(l) = &mut sp.line {
+                    fill(&mut l.fill);
+                }
+            }
+            ShapeKind::Group(g) => {
+                fill(&mut g.fill);
+                g.children.iter_mut().for_each(unimaged);
+            }
+            ShapeKind::Raw(_) => {}
+        }
+    }
     let mut s = s.clone();
     s.nv.id = 0;
-    if let crate::drawing::ShapeKind::Pic(p) = &mut s.kind {
-        p.blip.image = None;
-    }
+    unimaged(&mut s);
     s
 }
 
