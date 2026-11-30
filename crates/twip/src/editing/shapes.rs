@@ -524,10 +524,11 @@ impl Editor {
         sp.text = ShapeText::Story;
         let pt = |e: crate::drawing::units::Emu| e.0 as f64 / 12700.0;
         let ins = sp.body.insets;
+        let outline = box_outline(sp, &self.doc.theme);
         n.text_box = Some(crate::docx::TextBox {
             blocks: vec![crate::docx::Block::Para(para)],
             insets: [pt(ins[0]), pt(ins[1]), pt(ins[2]), pt(ins[3])],
-            outline: 0.0,
+            outline,
             auto_fit: matches!(sp.body.autofit, crate::drawing::text::AutoFit::Shape),
             v_anchor: match sp.body.anchor {
                 crate::drawing::text::VAnchor::Centre => 1,
@@ -816,18 +817,32 @@ impl Editor {
 
     pub fn set_shape_line(&mut self, line: Option<crate::drawing::paint::Line>, fonts: &crate::font::Fonts) -> super::commands::Outcome {
         use crate::drawing::ShapeKind;
-        self.edit_shapes(
+        let set = |s: &mut crate::drawing::Shape| match &mut s.kind {
+            ShapeKind::Sp(sp) => {
+                sp.line = line.clone();
+                true
+            }
+            ShapeKind::Pic(p) => {
+                p.line = line.clone();
+                true
+            }
+            _ => false,
+        };
+        let theme = self.doc.theme.clone();
+        if let super::selection::Selection::Object(ObjectRef::Inline { .. }) = self.selection {
+            return self.edit_inline("Shape Outline", |p| p.shape.as_deref_mut().is_some_and(set), fonts);
+        }
+        let ids = self.selected_floats();
+        // A box's story is inset by its outline, as reading it again insets it.
+        self.edit_floats(
             "Shape Outline",
-            |s| match &mut s.kind {
-                ShapeKind::Sp(sp) => {
-                    sp.line = line.clone();
-                    true
+            &ids,
+            |n, path| {
+                let done = n.shape.as_deref_mut().and_then(|s| s.at_mut(path)).is_some_and(set);
+                if let (true, true, Some(sp), Some(tb)) = (done, path.is_empty(), n.shape.as_deref().and_then(|s| s.sp()), n.text_box.as_mut()) {
+                    tb.outline = box_outline(sp, &theme);
                 }
-                ShapeKind::Pic(p) => {
-                    p.line = line.clone();
-                    true
-                }
-                _ => false,
+                done
             },
             fonts,
         )
@@ -1513,4 +1528,17 @@ impl Editor {
         }
         Some(info)
     }
+}
+
+/// The outline a text box's story is inset by in shape `sp`: its line's width, else its style's theme line's (`theme`),
+/// all of it when the line is drawn inside the box, else half, on each side, as reading its drawing gives it.
+fn box_outline(sp: &crate::drawing::SpShape, theme: &crate::drawing::theme::Theme) -> f64 {
+    let own = sp.line.as_ref().and_then(|l| l.width);
+    let styled = || {
+        let idx = sp.style.as_ref()?.line.as_ref()?.0;
+        crate::drawing::paint::style_entry(&theme.lines, None, idx)?.width
+    };
+    let w = own.or_else(styled).map_or(0, |w| w.0);
+    let inside = sp.line.as_ref().and_then(|l| l.inset) == Some(true);
+    2.0 * if inside { w } else { w / 2 } as f64 / 12700.0
 }

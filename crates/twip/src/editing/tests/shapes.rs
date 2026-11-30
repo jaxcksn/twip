@@ -1110,3 +1110,31 @@ fn releasing_an_inline_drag_after_its_picture_changed_changes_nothing_more() {
     e.pointer_input(PointerKind::Up, to.0, to.1, 0, Mods::default(), fonts());
     assert_eq!(e.document().sections[0].blocks, before, "the changed picture doesn't turn");
 }
+
+#[test]
+fn a_shapes_story_is_inset_by_its_outline_as_it_reopens() {
+    use super::super::commands::Command;
+    let outline = |e: &Editor| {
+        e.document().sections[0].blocks.iter().find_map(|b| match b {
+            crate::docx::Block::Para(p) => p.inlines.iter().find_map(|i| match i {
+                crate::docx::Inline::Float(f, _) => f.text_box.as_ref().map(|tb| tb.outline),
+                _ => None,
+            }),
+            _ => None,
+        })
+    };
+    let reopened = |e: &Editor| Editor::open(&crate::docx::write::save(e.document(), e.docx()).expect("saves"), fonts()).expect("reopens");
+    let mut e = editor("<w:p><w:r><w:t>Text</w:t></w:r></w:p>");
+    let shape = crate::api::drawing::ShapeInsert { preset: crate::api::drawing::ShapePreset::from_name("rect").unwrap(), width: None, height: None };
+    e.execute(Command::InsertShape(shape), fonts());
+    // Its style's line, then a line of its own
+    e.execute(Command::InsertText("Hi".into()), fonts());
+    assert!(outline(&e).is_some(), "a story");
+    assert_eq!(outline(&e), outline(&reopened(&e)));
+    let f = floats(&e)[0];
+    e.select_float(FloatId(f));
+    let line = crate::drawing::paint::Line { width: Some(crate::drawing::units::Emu(63500)), ..Default::default() };
+    assert!(matches!(e.set_shape_line(Some(line), fonts()), super::super::Outcome::Changed(_)));
+    assert_eq!(outline(&e), Some(5.0));
+    assert_eq!(outline(&e), outline(&reopened(&e)));
+}
