@@ -1073,7 +1073,7 @@ fn section_pages(doc: &Document, session: &Session, parts: &mut Vec<(String, Vec
     for k in edited {
         let r = sects[k].clone();
         let s = &doc.sections[k];
-        let page = SectPage { page: &s.page(), was: s.read_page(), grid: Some((s.line_grid, s.rtl_gutter)) };
+        let page = SectPage { page: &s.page(), was: s.read_page(), grid: Some((s.line_grid, s.rtl_gutter)), kept: Some(&s.kept) };
         let new = sect_with_page(&xml[r.clone()], &w, page, s.change.as_deref(), &doc.people, &cx, &colours);
         xml.replace_range(r, &new);
     }
@@ -1091,6 +1091,8 @@ struct SectPage<'a> {
     was: Option<&'a SectionPage>,
     /// The line grid ([`Section::line_grid`]) and right-to-left gutter, written where the `w:sectPr` as read has others.
     grid: Option<(Option<i32>, bool)>,
+    /// The settings kept ([`Section::kept`]), each written where the `w:sectPr` as read has none of its name.
+    kept: Option<&'a [super::model::Foreign]>,
 }
 
 /// The `w:docGrid` line pitch (twentieths of a point) that reads as line grid `g`.
@@ -1156,7 +1158,8 @@ fn sect_with_page(sect: &str, w: &str, page: SectPage, change: Option<&SectionCh
     };
     // The tracked change goes first (its earlier `w:sectPr` holds the same children) and comes back from the model last.
     put(&mut s, "sectPrChange", None);
-    // A change recorded here has no earlier `w:sectPr` as read: it is this one as read, with the earlier page.
+    // A change recorded here has no earlier `w:sectPr` as read: it is this one as read, with the earlier page, line
+    // grid, gutter and settings kept.
     let earlier = change.filter(|c| c.previous_raw.0.is_none()).map(|c| {
         let mut base = s.clone();
         for local in ["headerReference", "footerReference"] {
@@ -1164,7 +1167,23 @@ fn sect_with_page(sect: &str, w: &str, page: SectPage, change: Option<&SectionCh
                 put(&mut base, local, None);
             }
         }
-        Raw(Some(sect_with_page(&base, w, SectPage { page: &c.previous, was: None, grid: None }, None, people, cx, colours).into()))
+        // The settings kept as read go when the earlier ones are others.
+        let untyped: Vec<Range<usize>> = cx
+            .parse(&base, |_, el| {
+                let at = el.range().start;
+                el.children()
+                    .filter(|k| k.is_element() && !crate::docx::section::typed(*k))
+                    .map(|k| k.range().start - at..k.range().end - at)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !untyped.iter().map(|r| &base[r.clone()]).eq(c.previous_kept.iter().map(|f| &*f.payload)) {
+            for r in untyped.into_iter().rev() {
+                base.replace_range(r, "");
+            }
+        }
+        let page = SectPage { page: &c.previous, was: None, grid: Some(c.previous_grid), kept: Some(&c.previous_kept) };
+        Raw(Some(sect_with_page(&base, w, page, None, people, cx, colours).into()))
     });
     let existing = |s: &str, local: &str| find_tag(s, local, open_end).map(|(a, e)| s[a..e].to_string());
     let changed = |f: &dyn Fn(&SectionPage) -> bool| was.is_none_or(f);
@@ -1350,6 +1369,19 @@ fn sect_with_page(sect: &str, w: &str, page: SectPage, change: Option<&SectionCh
             if rtl != rtl_gutter {
                 put(&mut s, "rtlGutter", rtl_gutter.then(|| format!("<{w}rtlGutter/>")));
             }
+        }
+    }
+    if let Some(kept) = page.kept {
+        let local = |f: &super::model::Foreign| -> String {
+            let name = f.payload.get(1..).unwrap_or("").split(|c: char| c.is_whitespace() || c == '/' || c == '>').next().unwrap_or("");
+            name.rsplit(':').next().unwrap_or(name).to_string()
+        };
+        let absent: Vec<(String, String)> =
+            kept.iter().map(|f| (local(f), revisions::remainder(f, cx))).filter(|(l, _)| find_tag(&s, l, open_end).is_none()).collect();
+        for (l, x) in absent {
+            let later = &ORDER[ORDER.iter().position(|o| *o == l).map_or(ORDER.len() - 1, |i| i + 1)..];
+            let at = later.iter().filter_map(|o| find_tag(&s, o, open_end).map(|(a, _)| a)).min().unwrap_or_else(|| s.rfind("</").unwrap_or(s.len()));
+            s.insert_str(at, &x);
         }
     }
     put(
@@ -2088,7 +2120,7 @@ pub fn main_xml(doc: &Document, session: &Session) -> Result<Option<String>, Str
             for j in made.drain(..) {
                 let new = &doc.sections[j];
                 let Some(Block::Para(last)) = new.blocks.last() else { return Err("a new section that doesn't end in a paragraph".into()) };
-                let page = SectPage { page: &new.page(), was: s.read_page(), grid: None };
+                let page = SectPage { page: &new.page(), was: s.read_page(), grid: None, kept: None };
                 edits.made.insert(last.id, sect_with_page(base, &w, page, None, &doc.people, &cx, &colours));
                 blocks.extend(new.blocks.iter().cloned());
             }
@@ -7773,7 +7805,7 @@ mod tests {
         let out = sect_with_page(
             sect,
             "w:",
-            SectPage { page: &now, was: Some(&was), grid: None },
+            SectPage { page: &now, was: Some(&was), grid: None, kept: None },
             None,
             &People::default(),
             &Cx::of_xml(sect),

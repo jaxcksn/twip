@@ -54,7 +54,8 @@ impl std::error::Error for GenerateError {}
 /// `doc` as a new package, written from the model alone, whatever it was read from: body paragraphs of text, tabs and
 /// breaks, their character and paragraph formatting and paragraph style, in the lists the document defines, tables of
 /// them (their table style, table, row and cell properties), in sections of their page setup (each written as an edit of
-/// the new document's section's page) with the headers and footers they show, of the same content, each written as a
+/// the new document's section's page) and the settings the model keeps for them (a paper tray, right-to-left order)
+/// with the headers and footers they show, of the same content, each written as a
 /// new part; footnotes and endnotes of the same content (their references, numbers, note properties and separator
 /// stories); comments (their ranges and references, authors, dates, threads, done state and bodies); pictures, inline
 /// and floating, with their images; bookmarks, editable ranges and the document's protection; content controls; tracked
@@ -66,14 +67,14 @@ impl std::error::Error for GenerateError {}
 /// content (an equation, with the namespaces it uses); the styles, document defaults, latent styles, list definitions
 /// and lists, each written from its definition; the settings (compatibility mode and options among them), the theme
 /// and its colour map, the page background and the custom XML parts. Anything else is an error that names it; nothing
-/// is left out but foreign content that names something in the package it was read from ([`generate_reporting`]
-/// reports it).
+/// is left out but foreign content and section settings that name something in the package they were read from
+/// ([`generate_reporting`] reports them).
 pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     generate_reporting(doc).map(|(bytes, _)| bytes)
 }
 
-/// [`generate`], with what it leaves out reported: foreign content that names something in the package it was read
-/// from (a relationship, a package-scoped id), which means nothing in the new one, each as an
+/// [`generate`], with what it leaves out reported: foreign content and section settings that name something in the
+/// package they were read from (a relationship, a package-scoped id), which means nothing in the new one, each as an
 /// [`WarningCode::UnsupportedElement`] warning naming its element, as pasting it into another document leaves it out.
 pub fn generate_reporting(doc: &Document) -> Result<(Vec<u8>, Vec<(WarningCode, String)>), GenerateError> {
     let (blank, blank_session) = super::super::read_editable(&super::super::blank::blank_docx()).map_err(GenerateError::Write)?;
@@ -87,8 +88,7 @@ pub fn generate_reporting(doc: &Document) -> Result<(Vec<u8>, Vec<(WarningCode, 
     for s in every_story(doc) {
         picture_boxes(s, &controls)?;
     }
-    let sections =
-        doc.sections.iter().map(|s| page(s, &blank.sections[0], blocks(&s.blocks, res, &cx, None)?, &cx)).collect::<Result<Vec<_>, _>>()?;
+    let sections = doc.sections.iter().map(|s| page(s, &blank.sections[0], blocks(&s.blocks, res, &cx, None)?)).collect::<Result<Vec<_>, _>>()?;
     let (footnotes, endnotes, separators) =
         (stories(&doc.footnotes, res, &cx)?, stories(&doc.endnotes, res, &cx)?, stories(&doc.separators, res, &cx)?);
     let story_cx = Cx::of_xml(&format!("<w:hdr {}/>", super::STORY_NS));
@@ -106,6 +106,7 @@ pub fn generate_reporting(doc: &Document) -> Result<(Vec<u8>, Vec<(WarningCode, 
         s.read_page().is_some_and(|was| !super::super::page_borders::same_page(was, &s.page()))
             || (s.line_grid, s.rtl_gutter) != (blank.sections[0].line_grid, blank.sections[0].rtl_gutter)
             || s.change.is_some()
+            || !s.kept.is_empty()
     };
     let edited_sections = sections.iter().enumerate().filter(|(_, s)| edited(s)).map(|(k, _)| k).collect();
     // Every section but the last made before the new document's one
@@ -153,6 +154,7 @@ pub fn generate_reporting(doc: &Document) -> Result<(Vec<u8>, Vec<(WarningCode, 
     revisions_read_back(&out, &back)?;
     fields_read_back(&out, &back)?;
     paragraphs_read_back(&out, &back)?;
+    sections_read_back(&out, &back)?;
     Ok((bytes, dropped(doc)?))
 }
 
@@ -263,11 +265,14 @@ fn earlier_table(c: &TableChange) -> Rc<TableChange> {
     Rc::new(TableChange { previous_direct, ..c.clone() })
 }
 
-/// `s`'s page setup, headers and footers and `blocks` on the new document's section `blank`: written as an edit of its
-/// page; its tracked change with its earlier page, written from it as its page is (in the part `cx` describes).
-fn page(s: &Section, blank: &Section, blocks: Vec<Block>, cx: &Cx) -> Result<Section, GenerateError> {
+/// `s`'s page setup, headers and footers, the settings it keeps (but those naming something in the package it was read
+/// from, which [`dropped`] reports) and `blocks` on the new document's section `blank`: written as an edit of its page;
+/// its tracked change with its earlier page, line grid, gutter and settings kept, written from them as its own are.
+fn page(s: &Section, blank: &Section, blocks: Vec<Block>) -> Result<Section, GenerateError> {
     let fail = |what| Err(GenerateError::Unsupported(what));
-    if s.line_grid.is_some_and(|g| super::line_grid_of(super::line_pitch(g)) != g) {
+    // A `w:docGrid` holds its pitch in whole twentieths of a point.
+    let off_grid = |g: Option<i32>| g.is_some_and(|g| super::line_grid_of(super::line_pitch(g)) != g);
+    if off_grid(s.line_grid) || s.change.as_deref().is_some_and(|c| off_grid(c.previous_grid.0)) {
         return fail("a line grid");
     }
     // Art borders name their pictures by relationship, and the new package has none of them.
@@ -291,52 +296,13 @@ fn page(s: &Section, blank: &Section, blocks: Vec<Block>, cx: &Cx) -> Result<Sec
         return fail("page borders drawn with pictures");
     }
     let borders = super::super::page_borders::PageBordersDirect::typed(s.page_borders_direct.get().clone());
-    let change = match s.change.as_deref() {
-        Some(c) if !earlier_page(c, s, cx) => return fail("a section's earlier properties kept as read"),
-        Some(c) => {
-            let page = super::super::page_borders::PageBordersDirect::typed(c.previous.page_borders_direct.get().clone());
-            let previous = super::super::SectionPage { page_borders_direct: page, ..c.previous.clone() };
-            Some(Rc::new(SectionChange { previous, previous_raw: Raw::default(), ..c.clone() }))
-        }
-        None => None,
-    };
-    Ok(Section { blocks, page_borders_direct: borders, change, origin: Origin::new(blank.page()), ..s.clone() })
-}
-
-/// Whether section change `c` records nothing of the earlier `w:sectPr` but its typed page and what `s` holds of it
-/// (its line grid and right-to-left gutter), read in the part `cx` describes.
-fn earlier_page(c: &SectionChange, s: &Section, cx: &Cx) -> bool {
-    // CT_SectPr's children its typed page and its section hold
-    const HELD: [&str; 19] = [
-        "headerReference",
-        "footerReference",
-        "footnotePr",
-        "endnotePr",
-        "type",
-        "pgSz",
-        "pgMar",
-        "pgBorders",
-        "lnNumType",
-        "pgNumType",
-        "cols",
-        "formProt",
-        "vAlign",
-        "noEndnote",
-        "titlePg",
-        "textDirection",
-        "rtlGutter",
-        "docGrid",
-        "footnoteColumns",
-    ];
-    let Some(raw) = c.previous_raw.0.as_deref() else { return true };
-    cx.parse(raw, |_, el| {
-        let grid = crate::docx::xml::child(el, "docGrid")
-            .filter(|g| matches!(crate::docx::xml::attr(*g, "type"), Some("lines" | "linesAndChars" | "snapToChars")))
-            .map(|g| super::line_grid_of(crate::docx::xml::int(crate::docx::xml::attr(g, "linePitch")).unwrap_or(0)));
-        let rtl = crate::docx::xml::flag(el, "rtlGutter").unwrap_or(false);
-        el.children().filter(roxmltree::Node::is_element).all(|k| HELD.contains(&k.tag_name().name())) && (grid, rtl) == (s.line_grid, s.rtl_gutter)
-    })
-    .unwrap_or(false)
+    let kept = |k: &[Foreign]| -> Rc<[Foreign]> { k.iter().filter(|f| !f.package_bound).map(foreign).collect() };
+    let change = s.change.as_deref().map(|c| {
+        let page = super::super::page_borders::PageBordersDirect::typed(c.previous.page_borders_direct.get().clone());
+        let previous = super::super::SectionPage { page_borders_direct: page, ..c.previous.clone() };
+        Rc::new(SectionChange { previous, previous_kept: kept(&c.previous_kept), previous_raw: Raw::default(), ..c.clone() })
+    });
+    Ok(Section { blocks, page_borders_direct: borders, kept: kept(&s.kept), change, origin: Origin::new(blank.page()), ..s.clone() })
 }
 
 /// `back`, the package written, reads back with `out`'s sections, each with its page setup and its tables as they are.
@@ -1014,20 +980,23 @@ fn foreign(f: &Foreign) -> Foreign {
     Foreign { bindings: f.bindings.iter().filter(|b| main(b)).cloned().collect(), ..declared }
 }
 
-/// What generating `d` leaves out, each as a warning: the foreign content in its stories that names something in the
-/// package it was read from (a relationship, a package-scoped id), by its element's name.
+/// What generating `d` leaves out, each as a warning: the foreign content in its sections' settings (and theirs before
+/// a tracked change) and in its stories that names something in the package it was read from (a relationship, a
+/// package-scoped id), by its element's name.
 fn dropped(d: &Document) -> Result<Vec<(WarningCode, String)>, GenerateError> {
     let mut out = Vec::new();
+    let mut add = |f: &Foreign| {
+        if f.package_bound {
+            let name = f.payload.get(1..).unwrap_or("").split(|c: char| c.is_whitespace() || c == '/' || c == '>').next().unwrap_or("");
+            out.push((WarningCode::UnsupportedElement, format!("{name} refers to the package it was read from: left out")));
+        }
+    };
+    for s in &d.sections {
+        s.kept.iter().chain(s.change.iter().flat_map(|c| c.previous_kept.iter())).for_each(&mut add);
+    }
     each_block(d, &mut |b| {
         if let Block::Para(p) = b {
-            for i in &p.inlines {
-                if let Inline::Foreign(f) = i
-                    && f.package_bound
-                {
-                    let name = f.payload.get(1..).unwrap_or("").split(|c: char| c.is_whitespace() || c == '/' || c == '>').next().unwrap_or("");
-                    out.push((WarningCode::UnsupportedElement, format!("{name} refers to the package it was read from: left out")));
-                }
-            }
+            p.inlines.iter().filter_map(|i| if let Inline::Foreign(f) = i { Some(&**f) } else { None }).for_each(&mut add);
         }
     })?;
     Ok(out)
@@ -1613,6 +1582,17 @@ fn paragraphs_read_back(out: &Document, back: &Document) -> Result<(), GenerateE
     };
     if a.len() != b.len() || a.iter().zip(&b).any(|(p, q)| held(p) != held(q)) {
         return Err(GenerateError::Unsupported("a frame or an HTML division that reads back otherwise"));
+    }
+    Ok(())
+}
+
+/// `back`, the package written, reads back with `out`'s sections' settings kept, each section's and its tracked
+/// change's earlier ones, and the line grid and gutter before the change.
+fn sections_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
+    let kept = |k: &[Foreign]| k.iter().map(|f| (f.payload.clone(), f.bindings.clone())).collect::<Vec<_>>();
+    let held = |s: &Section| (kept(&s.kept), s.change.as_deref().map(|c| (c.previous_grid, kept(&c.previous_kept))));
+    if out.sections.iter().map(held).ne(back.sections.iter().map(held)) {
+        return Err(GenerateError::Unsupported("a section's settings that read back otherwise"));
     }
     Ok(())
 }

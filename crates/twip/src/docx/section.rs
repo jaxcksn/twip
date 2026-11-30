@@ -2,6 +2,36 @@
 
 use super::model::{HeightRule, LineNumberingRestart, PageBorderDisplay, VerticalAlignment};
 
+/// CT_SectPr's children a section types (`w15:footnoteColumns` among them) and its tracked change: the others are
+/// kept ([`super::model::Section::kept`]).
+pub(crate) const TYPED: [&str; 20] = [
+    "headerReference",
+    "footerReference",
+    "footnotePr",
+    "endnotePr",
+    "type",
+    "pgSz",
+    "pgMar",
+    "pgBorders",
+    "lnNumType",
+    "pgNumType",
+    "cols",
+    "formProt",
+    "vAlign",
+    "noEndnote",
+    "titlePg",
+    "textDirection",
+    "rtlGutter",
+    "docGrid",
+    "footnoteColumns",
+    "sectPrChange",
+];
+
+/// Whether `n`, a `w:sectPr`'s child, is one a section types.
+pub(crate) fn typed(n: roxmltree::Node) -> bool {
+    TYPED.contains(&n.tag_name().name()) && matches!(n.tag_name().namespace(), Some(super::xml::W | super::xml::W15))
+}
+
 /// A `w:vAlign` value.
 pub fn v_align_literal(v: VerticalAlignment) -> &'static str {
     match v {

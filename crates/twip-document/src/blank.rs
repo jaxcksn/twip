@@ -144,6 +144,7 @@ fn letter(blocks: Vec<Block>) -> Section {
         form_protected: true,
         blocks,
         change: None,
+        kept: Default::default(),
         origin: Origin::NONE,
     }
 }

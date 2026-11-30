@@ -9,6 +9,7 @@ A	crates/twip-document/src/model.rs	authored_eq	Option<Rc<Foreign>>	&& x.numberi
 A	crates/twip-document/src/model.rs	authored_eq	RowRevisions	&& self.rev == o.rev
 L	crates/twip-document/src/model.rs	layout_eq	Option<Rc<ParaChange>>	&& *change == o.change
 L	crates/twip-document/src/model.rs	layout_eq	RunRevisions	&& *rev == o.rev
+A	crates/twip-document/src/review.rs	authored_eq	Rc<[Foreign]>	&& self.previous_kept == o.previous_kept
 none	crates/twip/src/docx/merge_tests.rs	controls_read_with_their_properties	Inline	assert!(p.iter().any(|p| p.inlines.contains(&Inline::ControlStart(name)) && p.inlines.contains(&Inline::ControlEnd(name))));
 none	crates/twip/src/docx/merge_tests.rs	controls_read_with_their_properties	Inline	assert!(p.iter().any(|p| p.inlines.contains(&Inline::ControlStart(name)) && p.inlines.contains(&Inline::ControlEnd(name)))); (2)
 L	crates/twip/src/docx/origin.rs	same_but_story	Vec<GroupPart>	&& *parts == o.parts

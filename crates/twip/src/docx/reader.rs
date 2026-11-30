@@ -2112,6 +2112,7 @@ impl Reader {
             rtl_gutter: false,
             footnote_columns: 0,
             form_protected: true,
+            kept: Default::default(),
             blocks: Vec::new(),
             change: None,
             origin: Origin::NONE,
@@ -2228,14 +2229,26 @@ impl Reader {
             let (header, footer) = (!self.settings.borders_do_not_surround_header, !self.settings.borders_do_not_surround_footer);
             sec.page_borders = Some(Rc::new(super::page_borders::effective(b, &self.res.cascade().colours, header, footer)));
         }
+        let kept: Vec<_> = s
+            .children()
+            .filter(|c| c.is_element() && !super::section::typed(*c))
+            .map(|c| super::foreign::read(raw(c), c.descendants(), false))
+            .collect();
+        sec.kept = kept.into();
         if let Some(c) = child(s, "sectPrChange") {
             let mark = self.mark(c, MarkKind::Format);
             let before = child(c, "sectPr");
-            let previous = match before {
-                Some(b) => self.read_sect(b).page(),
-                None => self.default_sect().page(),
+            let earlier = match before {
+                Some(b) => self.read_sect(b),
+                None => self.default_sect(),
             };
-            sec.change = Some(Rc::new(SectionChange { mark, previous, previous_raw: Raw(before.map(raw)) }));
+            sec.change = Some(Rc::new(SectionChange {
+                mark,
+                previous: earlier.page(),
+                previous_grid: (earlier.line_grid, earlier.rtl_gutter),
+                previous_kept: earlier.kept.clone(),
+                previous_raw: Raw(before.map(raw)),
+            }));
         }
         if self.record {
             sec.origin = Origin::new(sec.page());

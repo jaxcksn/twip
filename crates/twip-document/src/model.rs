@@ -2115,6 +2115,7 @@ impl Section {
             rtl_gutter: self.rtl_gutter,
             footnote_columns: self.footnote_columns,
             form_protected: self.form_protected,
+            kept: self.kept.clone(),
             blocks: Vec::new(),
             change: self.change.clone(),
             origin: Origin::NONE,
@@ -2303,6 +2304,9 @@ pub struct Section {
     pub footnote_columns: u32,
     /// `w:formProt`: filling-in-forms protection covers the section.
     pub form_protected: bool,
+    /// Its settings the model doesn't type (a paper tray, right-to-left order, printer settings), in order: each kept
+    /// for its format's adapter to write.
+    pub kept: Rc<[crate::foreign::Foreign]>,
     /// Its content.
     pub blocks: Vec<Block>,
     /// A tracked change of the section's properties.

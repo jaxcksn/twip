@@ -507,6 +507,8 @@ fn section_changes_are_written_last() {
     doc.sections[0].change = Some(Rc::new(SectionChange {
         mark: m,
         previous,
+        previous_grid: (doc.sections[0].line_grid, doc.sections[0].rtl_gutter),
+        previous_kept: doc.sections[0].kept.clone(),
         previous_raw: Raw(Some("<w:sectPr><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/></w:sectPr>".into())),
     }));
     docx.edited_sections.insert(0);

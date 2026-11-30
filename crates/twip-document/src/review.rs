@@ -326,14 +326,23 @@ pub struct SectionChange {
     pub mark: Rc<RevisionMark>,
     /// The page before the change.
     pub previous: SectionPage,
+    /// The line grid and right-to-left gutter before the change ([`crate::model::Section::line_grid`],
+    /// [`crate::model::Section::rtl_gutter`]).
+    pub previous_grid: (Option<i32>, bool),
+    /// The settings the model doesn't type before the change ([`crate::model::Section::kept`]).
+    pub previous_kept: Rc<[Foreign]>,
     /// The earlier `w:sectPr` as written.
     pub previous_raw: Raw,
 }
 
 impl SectionChange {
-    /// Authored equality: the same mark, earlier section as read and earlier page.
+    /// Authored equality: the same mark, earlier section as read and earlier page, line grid, gutter and settings kept.
     pub fn authored_eq(&self, o: &SectionChange) -> bool {
-        self.mark == o.mark && self.previous_raw == o.previous_raw && self.previous.authored_eq(&o.previous)
+        self.mark == o.mark
+            && self.previous_raw == o.previous_raw
+            && self.previous.authored_eq(&o.previous)
+            && self.previous_grid == o.previous_grid
+            && self.previous_kept == o.previous_kept
     }
 }
 
