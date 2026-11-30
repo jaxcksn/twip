@@ -607,6 +607,7 @@ impl Editor {
         let twips = |v: f64| (v * 20.0).trunc() / 20.0;
         let fid = crate::docx::next_para_id();
         let float = crate::docx::Float {
+            markup: None,
             id: fid,
             w: rect[2],
             auto_w: false,

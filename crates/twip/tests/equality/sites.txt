@@ -19,6 +19,7 @@ L	crates/twip/src/docx/drawing/mod.rs	same_kind	&ShapeKind<Origin>	a == b && sam
 L	crates/twip/src/docx/drawing/mod.rs	same_shape	&Shape<Origin>	(Some(a), Some(b)) => a == b && same_spans(a, b),
 none	crates/twip/src/docx/merge_tests.rs	controls_read_with_their_properties	Inline	assert!(p.iter().any(|p| p.inlines.contains(&Inline::ControlStart(name)) && p.inlines.contains(&Inline::ControlEnd(name))));
 none	crates/twip/src/docx/merge_tests.rs	controls_read_with_their_properties	Inline	assert!(p.iter().any(|p| p.inlines.contains(&Inline::ControlStart(name)) && p.inlines.contains(&Inline::ControlEnd(name)))); (2)
+L	crates/twip/src/docx/origin.rs	same_but_story	Option<Rc<Foreign>>	&& *markup == o.markup
 L	crates/twip/src/docx/origin.rs	same_but_story	Vec<GroupPart>	&& *parts == o.parts
 L	crates/twip/src/docx/resolve.rs	check	ParaStyle	assert_eq!(*p.style, r.style, "{what}: paragraph {:?}", p.id);
 L	crates/twip/src/docx/resolve.rs	check	RunStyle	assert_eq!(**run, *res.rerun(&r.base, run, cx), "{what}: run {t:?} of {:?}", p.id);

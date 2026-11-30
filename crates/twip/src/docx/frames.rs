@@ -99,6 +99,7 @@ pub(crate) fn float(group: Vec<Paragraph>, legacy: bool) -> Float {
         .collect::<Vec<Block>>();
     let sides = bleed(&blocks);
     let mut f = Float {
+        markup: None,
         id: super::next_para_id(),
         w: 0.0,
         auto_w: true,

@@ -885,6 +885,9 @@ pub struct Float {
     pub parts: Vec<GroupPart>,
     /// The DrawingML object (geometry, paint, transform, group tree); `None` for frames and floats made without one.
     pub shape: Option<Box<crate::graphic::Shape<Origin>>>,
+    /// A float read from VML: its markup, kept as the adapter that read it read it, for that adapter to write it as
+    /// VML again with what the model holds of it.
+    pub markup: Option<Rc<crate::foreign::Foreign>>,
 }
 
 /// Relative size and position (`wp14:sizeRelH`, `wp14:pctPosHOffset`, VML `mso-width-percent`, `mso-left-percent`).

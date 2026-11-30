@@ -834,6 +834,7 @@ impl Editor {
         };
         let fid = crate::docx::next_para_id();
         let float = crate::docx::Float {
+            markup: None,
             id: fid,
             w: 144.0,
             auto_w: false,
@@ -1262,6 +1263,7 @@ impl Editor {
             None => pic.shape.clone(),
         };
         let mut float = crate::docx::Float {
+            markup: None,
             id,
             w: pic.w,
             auto_w: false,
