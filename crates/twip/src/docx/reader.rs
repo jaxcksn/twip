@@ -486,13 +486,7 @@ fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth
         let mut gpart = |kind: &str| grels.values().find(|(k, _)| k == kind).and_then(|(_, t)| pkg.read_str(t));
         (gpart("styles"), gpart("numbering"))
     });
-    let compat = settings.compat();
-    let rules = crate::format::cascade::Rules {
-        compat,
-        word2002_rules: compat == Compat::Legacy && settings.policy.use_word2002_table_style_rules,
-        cell_size_rules: compat == Compat::Legacy && !settings.policy.override_table_style_font_size_and_justification,
-        open_type: compat == Compat::Generic || settings.policy.enable_open_type_features,
-    };
+    let rules = settings.rules();
     let xml = pkg.read_str(&main).ok_or("no main document part, or one too large or nested too deeply")?;
 
     // New revision, comment and paragraph ids go past every id in the parts read, so ids are seeded before reading.
@@ -1179,7 +1173,7 @@ pub(crate) fn set_option(p: &mut LayoutPolicy, name: &str) {
 }
 
 pub(crate) fn read_settings(xml: Option<&str>) -> Settings {
-    let mut s = Settings { policy: LayoutPolicy { mode: 12, ..Default::default() }, default_tab: 36.0, hyphenation_zone: 18.0, ..Default::default() };
+    let mut s = Settings::built_in();
     let Some(doc) = xml.and_then(|x| roxmltree::Document::parse(x).ok()) else { return s };
     let root = doc.root_element();
     if let Some(t) = child(root, "defaultTabStop").and_then(|n| twips(val(n)))

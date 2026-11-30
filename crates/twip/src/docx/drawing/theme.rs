@@ -7,18 +7,11 @@ use super::paint::{effect_list, fill, line};
 use crate::docx::xml::{A, W, is};
 use crate::drawing::colour::SchemeSlot;
 use crate::drawing::theme::{ColourMap, Theme};
-use crate::drawing::units::Emu;
 
 /// A theme part's colours and format scheme over the default theme's; Word's built-in theme lines without one.
 pub fn theme(xml: Option<&str>) -> Theme {
+    let Some(doc) = xml.and_then(|x| roxmltree::Document::parse(x).ok()) else { return Theme::built_in() };
     let mut t = Theme::default();
-    let Some(doc) = xml.and_then(|x| roxmltree::Document::parse(x).ok()) else {
-        // A document without a theme part has Word's built-in theme lines.
-        for (l, w) in t.lines.iter_mut().zip([12700, 19050, 25400]) {
-            l.width = Some(Emu(w));
-        }
-        return t;
-    };
     if let Some(cs) = doc.descendants().find(|n| is(*n, A, "clrScheme")) {
         for (i, name) in ["dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"]
             .into_iter()

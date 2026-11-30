@@ -36,6 +36,7 @@ mod marks;
 mod merge;
 mod multisel;
 mod navigation;
+mod new_document;
 mod objects;
 mod outline;
 mod page_background;
