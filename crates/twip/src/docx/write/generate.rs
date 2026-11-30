@@ -53,8 +53,8 @@ impl std::error::Error for GenerateError {}
 /// stories); comments (their ranges and references, authors, dates, threads, done state and bodies); pictures, inline
 /// and floating, with their images; bookmarks, editable ranges and the document's protection; content controls; the
 /// styles, document defaults, latent styles, list definitions and lists, each written from its definition; the settings
-/// (compatibility mode and options among them) and the theme and its colour map. Anything else is an error that names
-/// it; nothing is left out.
+/// (compatibility mode and options among them), the theme and its colour map and the page background. Anything else is
+/// an error that names it; nothing is left out.
 pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     let (blank, blank_session) = super::super::read_editable(&super::super::blank::blank_docx()).map_err(GenerateError::Write)?;
     let (Some(src), Some(new_res)) = (blank_session.source, blank.definitions.as_deref()) else {
@@ -107,6 +107,9 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
         controls,
         theme: doc.theme.clone(),
         colour_map: doc.colour_map,
+        page_colour: doc.page_colour,
+        page_fill: doc.page_fill.clone(),
+        page_colour_theme: doc.page_colour_theme,
         ..Default::default()
     };
     let session = Session { source: Some(src), edited_sections, section_sources, ..Default::default() };
@@ -121,6 +124,7 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     controls_read_back(&out, &back)?;
     settings_read_back(&out, &back)?;
     theme_read_back(&out, &back)?;
+    background_read_back(&out, &back)?;
     Ok(bytes)
 }
 
@@ -435,7 +439,7 @@ const SEPARATORS: [&str; 6] = [
 ];
 
 /// The document-wide state generating writes, or keeps as a new document has it: sections, the headers and footers
-/// they show, and nothing else outside the body but its notes and comments, its settings and theme.
+/// they show, and nothing else outside the body but its notes and comments, its settings, theme and page background.
 fn covered(doc: &Document, res: &Definitions) -> Result<(), GenerateError> {
     let fail = |what| Err(GenerateError::Unsupported(what));
     if doc.sections.is_empty() {
@@ -468,9 +472,6 @@ fn covered(doc: &Document, res: &Definitions) -> Result<(), GenerateError> {
     }
     if !doc.data_parts.is_empty() {
         return fail("a custom XML part");
-    }
-    if doc.page_colour.is_some() || doc.page_fill.is_some() {
-        return fail("a page background");
     }
     if !res.cascade().lists.pictures.is_empty() {
         return fail("a picture bullet");
@@ -618,6 +619,22 @@ fn theme_read_back(out: &Document, back: &Document) -> Result<(), GenerateError>
     let fonts = |d: &Document| d.definitions.as_deref().map(|r| (r.cascade().theme.clone(), r.cascade().colours));
     if *out.theme != *back.theme || out.colour_map != back.colour_map || fonts(out) != fonts(back) {
         return Err(GenerateError::Unsupported("a theme that reads back otherwise"));
+    }
+    Ok(())
+}
+
+/// `back`, the package written, reads back with `out`'s page background: its colour, the theme colour it is, and its
+/// fill (a picture's by its image).
+fn background_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
+    let fill = |d: &Document| match &d.page_fill {
+        Some(crate::drawing::paint::Fill::Blip(b)) => {
+            let bytes = b.image.and_then(|k| d.images.get(k)).map(<[u8]>::to_vec);
+            (Some(crate::drawing::paint::Fill::Blip(crate::drawing::paint::BlipFill { image: None, ..b.clone() })), bytes)
+        }
+        f => (f.clone(), None),
+    };
+    if (out.page_colour, out.page_colour_theme) != (back.page_colour, back.page_colour_theme) || fill(out) != fill(back) {
+        return Err(GenerateError::Unsupported("a page background that reads back otherwise"));
     }
     Ok(())
 }
