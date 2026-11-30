@@ -56,6 +56,25 @@ fn an_optional_hyphen_in_edited_text_reads_back_as_one() {
 }
 
 #[test]
+fn a_tracked_cell_formatting_change_keeps_the_earlier_width() {
+    let mut e = Editor::open(&blank_body("<w:p/>"), fonts()).unwrap();
+    e.complete(fonts());
+    assert!(matches!(e.execute(cmd(serde_json::json!({ "type": "insertTable", "rows": 1, "columns": 1 })), fonts()), Outcome::Changed(_)));
+    first_cell(&mut e);
+    assert!(e.set_tracking(true));
+    assert!(matches!(e.execute(cmd(serde_json::json!({ "type": "setCellShading", "value": { "rgb": "#DDEBF7" } })), fonts()), Outcome::Changed(_)));
+    let earlier = |d: &crate::docx::Document| match first_table(d).rows[0].cells[0].rev.change.as_deref().and_then(|c| c.previous.clone()) {
+        Some(crate::docx::review::PreviousProps::Cell { width, .. }) => width,
+        other => panic!("a cell change: {other:?}"),
+    };
+    let was = earlier(e.document());
+    assert!(was.is_some(), "recorded with its width");
+    let saved = crate::docx::write::save(e.document(), e.docx()).unwrap();
+    let back = Editor::open(&saved, fonts()).unwrap();
+    assert_eq!(earlier(back.document()), was);
+}
+
+#[test]
 fn checkbox_face_is_escaped_when_toggled() {
     let src = blank_body(concat!(
         "<w:p xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\"><w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val=\"0\"/><w14:checkedState w14:val=\"0026\" w14:font=\"MS Gothic\"/>",

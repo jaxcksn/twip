@@ -6,7 +6,9 @@ use super::props::{Cx, Props, esc};
 use crate::docx::char_props::RunXml;
 use crate::docx::model::{Foreign, Raw, RunStyle, VMerge};
 use crate::docx::props::ThemeColours;
-use crate::docx::review::{CellMarkKind, CellRevisions, FormatChange, GridChange, MarkKind, People, RevisionMark, RowRevisions, TableChange};
+use crate::docx::review::{
+    CellMarkKind, CellRevisions, FormatChange, GridChange, MarkKind, People, PreviousProps, RevisionMark, RowRevisions, TableChange,
+};
 use crate::docx::table_props::PreviousXml;
 
 /// ` w:id=".." w:author=".." w:date=".."`: a mark's attributes, its date as it was read.
@@ -207,9 +209,24 @@ pub(super) fn cell_marks(w: &str, c: &CellRevisions, people: &People, colours: &
         }
     }
     if let Some(ch) = &c.change {
-        out[3].1 = table_change(w, "tcPrChange", "tcPr", ch, colours, cx, people);
+        out[3].1 = cell_change(w, ch, colours, cx, people);
     }
     out
+}
+
+/// A cell's `w:tcPrChange`: its earlier properties with the earlier width, which the model holds beside them as it
+/// holds the cell's own.
+fn cell_change(w: &str, c: &TableChange, colours: &ThemeColours, cx: &Cx, people: &People) -> String {
+    let xml = c.previous_direct.xml(colours, cx);
+    let Some(PreviousProps::Cell { width: Some(width), .. }) = &c.previous else {
+        return change(w, "tcPrChange", "tcPr", &c.mark, &Raw(xml.map(|x| x.into())), people);
+    };
+    let mut p = Props::parse(xml.as_deref(), "tcPr", cx);
+    p.reorder(TCPR);
+    if p.get("tcW").is_none() {
+        p.set("tcW", super::width(w, "tcW", width));
+    }
+    change(w, "tcPrChange", "tcPr", &c.mark, &Raw(p.xml().map(Into::into)), people)
 }
 
 #[cfg(test)]
