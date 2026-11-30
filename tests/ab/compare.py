@@ -22,8 +22,9 @@ its own worktree (target/ab/base) with its own target folder, so the two builds 
 base cannot produce (its sources name no such hook) is reported and skipped; a base that has the hook and produces
 nothing fails the run.
 
-Run: python3 -I tests/ab/compare.py <base revision> [--only geometry,saves,...] [--compare-only]
-(`--compare-only` compares what target/ab already holds, without building or running anything.)
+Run: python3 -I tests/ab/compare.py <base revision> [--only geometry,saves,...] [--compare-only] [--head-only]
+(`--compare-only` compares what target/ab already holds, without building or running anything; `--head-only` builds
+and runs the head alone against the base target/ab/base already holds, which may be a link to another checkout's.)
 Exits 1 when any output differs.
 """
 
@@ -238,6 +239,11 @@ def main():
     what = args[args.index("--only") + 1].split(",") if "--only" in args else ALL
     if "--compare-only" in args:
         sys.exit(1 if report(what, WORK / "base") else 0)
+    if "--head-only" in args:
+        sh(["rm", "-rf", str(WORK / "head")], REPO)
+        (WORK / "head").mkdir(parents=True)
+        produce("head", REPO, what)
+        sys.exit(1 if report(what, REPO) else 0)
     for side in ("base", "head"):
         sh(["rm", "-rf", str(WORK / side)], REPO)
         (WORK / side).mkdir(parents=True)
