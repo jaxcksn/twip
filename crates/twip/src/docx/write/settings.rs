@@ -1,18 +1,21 @@
-//! Document settings: compatibility, typography and the opening view
+//! Document settings: compatibility, typography, the opening view and the colour map
 
 use super::{W, attr, child, is_w, props, set_setting};
 use crate::document::policy::LayoutPolicy;
 use crate::docx::Document;
 use crate::docx::model::Settings;
+use crate::drawing::colour::SchemeSlot;
+use crate::drawing::theme::ColourMap;
 
 /// `out`, the settings part being written over `xml`, as read with `read`, with the settings of `doc` that differ from
 /// those read: compatibility (`w:compat`), punctuation compression, the decimal symbol and list separator, strict line
-/// breaking and the opening view. `w` is the part's WordprocessingML prefix.
+/// breaking, the opening view and the colour map. `w` is the part's WordprocessingML prefix.
 pub(super) fn document_settings(doc: &Document, xml: &str, read: &Settings, w: &str, out: &mut String) -> Result<(), String> {
     let now = &doc.settings;
-    let view = {
+    let (view, map) = {
         let dom = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
-        crate::docx::reader::opening_view(dom.root_element())
+        let root = dom.root_element();
+        (crate::docx::reader::opening_view(root), crate::docx::drawing::theme::colour_map(Some(root)))
     };
     let known = |p: &LayoutPolicy| LayoutPolicy { other: false, ..p.clone() };
     if known(&read.policy) != known(&now.policy) {
@@ -39,6 +42,9 @@ pub(super) fn document_settings(doc: &Document, xml: &str, read: &Settings, w: &
     if show(&view.0) != show(&now.revision_view) {
         let el = revision_view_xml(out, w, show(&now.revision_view))?;
         set_setting(out, "revisionView", el)?;
+    }
+    if map != doc.colour_map {
+        set_setting(out, "clrSchemeMapping", Some(colour_map_xml(&doc.colour_map, w)))?;
     }
     Ok(())
 }
@@ -234,4 +240,24 @@ fn revision_view_xml(xml: &str, w: &str, (ins_del, formatting, comments): (bool,
         }
     }
     Ok((!attrs.is_empty()).then(|| format!("<{w}revisionView{attrs}/>")))
+}
+
+/// `w:clrSchemeMapping` of `m`, every role written.
+fn colour_map_xml(m: &ColourMap, w: &str) -> String {
+    let slot = |s: SchemeSlot| match s {
+        SchemeSlot::Dk1 => "dark1".to_string(),
+        SchemeSlot::Lt1 => "light1".to_string(),
+        SchemeSlot::Dk2 => "dark2".to_string(),
+        SchemeSlot::Lt2 => "light2".to_string(),
+        SchemeSlot::Hlink => "hyperlink".to_string(),
+        SchemeSlot::FolHlink => "followedHyperlink".to_string(),
+        SchemeSlot::Accent(n) => format!("accent{n}"),
+        other => other.name(),
+    };
+    let roles = [("bg1", m.bg1), ("t1", m.tx1), ("bg2", m.bg2), ("t2", m.tx2)]
+        .into_iter()
+        .chain((1..=6).map(|k| (["accent1", "accent2", "accent3", "accent4", "accent5", "accent6"][k - 1], m.accents[k - 1])))
+        .chain([("hyperlink", m.hlink), ("followedHyperlink", m.fol_hlink)]);
+    let attrs: String = roles.map(|(role, s)| format!(" {w}{role}=\"{}\"", slot(s))).collect();
+    format!("<{w}clrSchemeMapping{attrs}/>")
 }

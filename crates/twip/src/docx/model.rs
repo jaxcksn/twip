@@ -43,6 +43,8 @@ pub struct Source {
     pub page_background: (Option<u32>, Option<crate::drawing::paint::Fill>),
     /// The page background colour's theme colour as read.
     pub page_theme: Option<ThemeColourRef>,
+    /// The theme and its fonts as read.
+    pub theme: (std::rc::Rc<crate::drawing::theme::Theme>, crate::format::ThemeFonts),
     /// The note separator stories as read (as [`Document::separators`], Word's built-in ones among them).
     pub separators: HashMap<String, Vec<Block>>,
     /// Word's built-in separator and continuation separator of each kind of note, by [`NoteSeparator::key`].
