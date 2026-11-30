@@ -29,7 +29,9 @@ L	crates/twip/src/docx/resolve.rs	rerun_xml	Rc<RunStyle>	if previous == f.previo
 L	crates/twip/src/docx/write/drawing.rs	new_shapes_save_as_they_were_made	ShapeKind<Origin>	assert_eq!(back.kind, shape.kind);
 derive	crates/twip/src/docx/write/generate.rs	-	Held	#[derive(PartialEq)]
 L	crates/twip/src/docx/write/generate.rs	fields_read_back	Vec<Vec<Held>>	if listed(out) != listed(back) {
+L	crates/twip/src/docx/write/generate.rs	objects_read_back	Float	&& bare_float(s) == bare_float(t)
 L	crates/twip/src/docx/write/generate.rs	objects_read_back	Float	(s.text_box.is_some() || image(out, s.image) == image(back, t.image)) && bare_float(s) == bare_float(t)
+L	crates/twip/src/docx/write/generate.rs	objects_read_back	Picture	&& bare_picture(s) == bare_picture(t)
 L	crates/twip/src/docx/write/generate.rs	objects_read_back	Picture	(Inline::Picture(s, _), Inline::Picture(t, _)) => image(out, s.image) == image(back, t.image) && bare_picture(s) == bare_picture(t),
 L	crates/twip/src/docx/write/generate.rs	same_tables	Table	bare(x) == bare(y)
 derive	crates/twip/src/docx/write/mod.rs	-	Marker	#[derive(PartialEq)]
@@ -75,6 +77,7 @@ none	crates/twip/src/editing/tables.rs	unmarked	RunRevisions	if r.rev == RunRevi
 L	crates/twip/src/editing/tests/authored.rs	a_built_table_and_page_setup_generate_a_package_that_reads_back_the_same	Table	assert_eq!(bare(first_table(back)), bare(first_table(e.document())), "the table reads back");
 L	crates/twip/src/editing/tests/authored.rs	built_content_controls_generate_a_package_that_reads_back_the_same	Vec<(Inline, Vec<u8>)>	assert_eq!(picture(back.document()), picture(e.document()), "its picture and image");
 L	crates/twip/src/editing/tests/authored.rs	built_pictures_generate_a_package_that_reads_back_the_same	Inline	assert_eq!(bare_object(a), bare_object(b), "the picture reads back");
+L	crates/twip/src/editing/tests/authored.rs	drawn_back	Vec<(Option<Shape<Origin>>, Vec<[f64; 4]>, String, Vec<Vec<u8>>)>	assert_eq!(drawings(e.document()), drawings(back.document()), "the same drawings");
 A	crates/twip/src/editing/tests/basics.rs	escape_from_select_objects_ends_an_object_drag	Vec<Float>	assert_eq!(body_floats(&r.e), was, "the release moves nothing");
 A	crates/twip/src/editing/tests/basics.rs	live_layout_lays_the_dragged_float_out_where_the_pointer_is	Vec<Float>	assert_eq!(body_floats(&r.e), was);
 A	crates/twip/src/editing/tests/basics.rs	live_layout_lays_the_dragged_float_out_where_the_pointer_is	Vec<Float>	assert_eq!(body_floats(&r.e), was, "one undo step");

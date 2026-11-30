@@ -3429,7 +3429,7 @@ impl<'a, 'i> Saver<'a, 'i> {
             // A pasted copy (a new id) is found by where it was read from, and gets drawing ids of its own.
             let copied = f.src().and_then(|s| self.float_src.values().find(|(r, _)| r == s)).filter(|_| !self.float_src.contains_key(&f.id));
             let Some((r, was)) = self.float_src.get(&f.id).or(copied) else {
-                if let Some(x) = self.new_float_xml(f, run) {
+                if let Some(x) = self.vml_float_xml(f).or_else(|| self.new_float_xml(f, run)) {
                     push(&x);
                 }
                 continue;
@@ -5914,6 +5914,77 @@ fn effect_extent(e: [f64; 4]) -> String {
 }
 
 impl Saver<'_, '_> {
+    /// A float with no source read from VML (pasted, or generated): its markup, naming the images the model holds by
+    /// new relationships, its story written from the model, patched with what changed since as a VML float's edits are
+    /// ([`drawing::vml_patch`]). `None` for a watermark, a float without markup, one naming more of its package, or
+    /// one whose edits VML can't say (written as DrawingML).
+    fn vml_float_xml(&self, f: &Float) -> Option<String> {
+        use crate::drawing::paint::Fill;
+        const O: &str = "urn:schemas-microsoft-com:office:office";
+        let m = f.markup.as_deref().filter(|_| f.vml && !super::watermark::is(f))?;
+        let decls: Vec<(String, String)> = m.bindings.iter().map(|(p, u)| (p.to_string(), u.to_string())).collect();
+        let text = super::foreign::declaring(m, &decls).map_or_else(|| m.payload.to_string(), |d| d.payload.to_string());
+        // Each relationship it names, as the image the model holds there
+        let shape = f.shape.as_deref();
+        let blip = |fill: Option<&Fill>| if let Some(Fill::Blip(b)) = fill { b.image } else { None };
+        let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+        {
+            let dom = roxmltree::Document::parse(&text).ok()?;
+            for n in dom.descendants().filter(roxmltree::Node::is_element) {
+                for a in n.attributes() {
+                    let bound = a.namespace() == Some(R) || (a.namespace() == Some(O) && a.name() == "relid");
+                    if !bound {
+                        continue;
+                    }
+                    let image = match n.tag_name().name() {
+                        "imagedata" => shape.and_then(|s| s.pic()).and_then(|p| p.blip.image).or(f.image),
+                        "fill" => blip(shape.and_then(|s| s.sp()).and_then(|s| s.fill.as_ref())),
+                        "stroke" => blip(shape.and_then(|s| s.sp()).and_then(|s| s.line.as_ref()).and_then(|l| l.fill.as_ref())),
+                        _ => None,
+                    }?;
+                    edits.push((a.range_value(), format!("{NEW_IMAGE}{}", image.0)));
+                }
+            }
+        }
+        // Its story's content
+        if let Some(tb) = &f.text_box {
+            let blocks = self.nested_blocks(&tb.blocks).ok()?;
+            edits.extend(box_contents(&text).into_iter().map(|r| (r, blocks.clone())));
+        }
+        let text = drawing::apply(&text, edits);
+        // The float its markup reads as, for its edits since
+        struct Images;
+        impl crate::docx::drawing::read::Source for Images {
+            fn image(&mut self, rid: &str) -> Option<crate::docx::ResourceId> {
+                rid.strip_prefix(NEW_IMAGE)?.parse().ok().map(crate::docx::ResourceId)
+            }
+            fn diagram(&mut self, _: &str) -> Option<crate::drawing::Shape> {
+                None
+            }
+        }
+        let was = {
+            let dom = roxmltree::Document::parse(&text).ok()?;
+            let mut ctx = crate::docx::drawing::read::Ctx { source: &mut Images, unknown_presets: Vec::new() };
+            let v = crate::docx::drawing::vml::read(dom.root_element(), &mut ctx)?;
+            let st = &v.style;
+            let twips = |v: f64| (v * 20.0 + 0.5 + 1e-7).floor() / 20.0;
+            let mut shape = v.shape;
+            shape.xfrm.ext = [st.w, st.h].map(crate::drawing::units::Emu::from_pt);
+            Float {
+                w: twips(st.w),
+                h: twips(st.h),
+                h_offset: twips(st.x),
+                v_offset: twips(st.y),
+                z: st.z.unsigned_abs().min(u64::from(u32::MAX)) as u32,
+                shape: Some(Box::new(shape)),
+                ..f.clone()
+            }
+        };
+        drawing::vml_patch(&text, &was, f)
+    }
+}
+
+impl Saver<'_, '_> {
     /// A float with no source (an inserted text box, or a picture float): its `w:drawing`, from the model. `None` for
     /// what the model can't write (a text box whose content can't be).
     fn new_float_xml(&self, f: &Float, run: &Run) -> Option<String> {
@@ -5921,7 +5992,9 @@ impl Saver<'_, '_> {
         if let Some(m) = super::watermark::of(f) {
             let spid = f.shape.as_ref().map_or(0, |s| s.nv.id).max(2049);
             let image = f.image.map_or(String::new(), |i| format!("{NEW_IMAGE}{}", i.0));
-            return Some(super::watermark::vml(&m, &self.w, [f.w, f.h], spid, &image, &run.lang));
+            let name = f.shape.as_ref().map(|s| s.nv.name.as_str());
+            let z = i64::from(f.z.max(1)) * if f.behind { -1 } else { 1 };
+            return Some(super::watermark::vml_as(&m, &self.w, [f.w, f.h], spid, &image, &run.lang, name, z));
         }
         let f = &*unswapped(f);
         const WP: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
@@ -6030,7 +6103,7 @@ impl Saver<'_, '_> {
         };
         let on = |b: bool| if b { "1" } else { "0" };
         let [dt, db, dl, dr] = f.dist.map(emu);
-        Some(format!(
+        let xml = format!(
             concat!(
                 r#"<{w}drawing><wp:anchor xmlns:wp="{wp}" distT="{dt}" distB="{db}" distL="{dl}" distR="{dr}" simplePos="0" relativeHeight="{z}" "#,
                 r#"behindDoc="{behind}" locked="{locked}" layoutInCell="{cell}" allowOverlap="{overlap}"><wp:simplePos x="0" y="0"/>{h}{v}"#,
@@ -6065,7 +6138,8 @@ impl Saver<'_, '_> {
             locks = if f.lock_aspect { format!(r#"<a:graphicFrameLocks xmlns:a="{A}" noChangeAspect="1"/>"#) } else { String::new() },
             graphic = graphic,
             sizes = sizes,
-        ))
+        );
+        Some(if decorative(&f.shape) { set_decorative(&xml, true) } else { xml })
     }
 
     /// The run content a new object writes as, for those the model can write without a source: note
@@ -6183,7 +6257,7 @@ impl Saver<'_, '_> {
             const WP: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
             const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
             let name = if shape.nv.name.is_empty() { format!("Shape {id}") } else { props::esc(&shape.nv.name) };
-            return Some(format!(
+            let xml = format!(
                 concat!(
                     r#"<{w}drawing><wp:inline xmlns:wp="{wp}" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/>"#,
                     r#"<wp:effectExtent {ee}/><wp:docPr id="{id}" name="{name}"{title}{descr}/><wp:cNvGraphicFramePr>{locks}"#,
@@ -6205,7 +6279,8 @@ impl Saver<'_, '_> {
                     &|path: &[u16]| self.nested_blocks(&p.text.as_ref().filter(|_| path.is_empty())?.text_box.blocks).ok(),
                     &self.w
                 ),
-            ));
+            );
+            return Some(if shape.nv.decorative { set_decorative(&xml, true) } else { xml });
         }
         // A picture without its shape tree.
         let image = p.image?;

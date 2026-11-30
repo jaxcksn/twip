@@ -155,8 +155,12 @@ const PICTURE_TYPE: &str = concat!(
     r#"o:connecttype="rect"/><o:lock v:ext="edit" aspectratio="t"/></v:shapetype>"#
 );
 
-/// Where Word's placement puts a watermark: centred on the margins, behind the text.
-const PLACE: &str = "z-index:-251658752;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin";
+/// Where Word's placement puts a watermark: centred on the margins (after its place in the drawing order).
+const PLACE: &str =
+    "mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin";
+
+/// Word's place in the drawing order for a watermark, behind the text.
+const Z: i64 = -251_658_752;
 
 /// Points as VML writes them: at most two decimals.
 fn pt(v: f64) -> String {
@@ -169,7 +173,15 @@ fn pt(v: f64) -> String {
 /// `w:rPr` and the `w:pict` with its shapetype and shape, `spid` its shape number and `image` the picture's
 /// relationship id, `lang` the text's language (none when empty). The VML namespaces are declared on the `w:pict`.
 pub fn vml(m: &Watermark, w: &str, size: [f64; 2], spid: u32, image: &str, lang: &str) -> String {
+    vml_as(m, w, size, spid, image, lang, None, Z)
+}
+
+/// [`vml`]'s run content for a watermark shape named `name` (its id, when it has its kind's prefix and a number; else
+/// the one its shape number gives it) at `z` in the drawing order (negative: behind the text).
+#[allow(clippy::too_many_arguments)]
+pub fn vml_as(m: &Watermark, w: &str, size: [f64; 2], spid: u32, image: &str, lang: &str, name: Option<&str>, z: i64) -> String {
     let esc = super::write::props::esc;
+    let place = format!("z-index:{z};{PLACE}");
     let (width, height) = (pt(size[0]), pt(size[1]));
     let (id, ty, body) = match m {
         Watermark::Text(t) => {
@@ -191,7 +203,7 @@ pub fn vml(m: &Watermark, w: &str, size: [f64; 2], spid: u32, image: &str, lang:
                 width = width,
                 height = height,
                 rot = rot,
-                place = PLACE,
+                place = place,
                 fill = fill,
                 opacity = opacity,
                 family = esc(&family),
@@ -205,14 +217,17 @@ pub fn vml(m: &Watermark, w: &str, size: [f64; 2], spid: u32, image: &str, lang:
         Watermark::Picture(p) => {
             let wash = if p.washout { r#" gain="19661f" blacklevel="22938f""# } else { "" };
             let body = format!(
-                r#"style="position:absolute;margin-left:0;margin-top:0;width:{width};height:{height};{PLACE}" o:allowincell="f"><v:imagedata r:id="{}" o:title=""{wash}/>"#,
+                r#"style="position:absolute;margin-left:0;margin-top:0;width:{width};height:{height};{place}" o:allowincell="f"><v:imagedata r:id="{}" o:title=""{wash}/>"#,
                 esc(image)
             );
             (PICTURE_ID, PICTURE_TYPE, (body, "_x0000_t75"))
         }
     };
     let (body, kind) = body;
-    let number = 357_476_640 + u64::from(spid);
+    let number = name
+        .and_then(|n| n.strip_prefix(id))
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .map_or_else(|| (357_476_640 + u64::from(spid)).to_string(), str::to_string);
     let lang = if lang.is_empty() { String::new() } else { format!(r#"<{w}lang {w}val="{}"/>"#, esc(lang)) };
     format!(
         concat!(

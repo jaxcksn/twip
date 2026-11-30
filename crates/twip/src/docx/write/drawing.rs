@@ -536,8 +536,155 @@ fn geometry_xml(g: &Geometry) -> String {
             let av: String = adj.iter().map(|(n, v)| format!(r#"<a:gd name="{}" fmla="val {v}"/>"#, esc(n))).collect();
             format!(r#"<a:prstGeom prst="{}"><a:avLst>{av}</a:avLst></a:prstGeom>"#, preset.name())
         }
-        Geometry::Custom(_) => String::new(),
+        Geometry::Custom(c) => custom_xml(c).unwrap_or_default(),
     }
+}
+
+/// A custom geometry's `a:custGeom`: its adjust values by their names, its guides by names of their own; `None` when
+/// an adjust value's name would read back as another value (a repeated name, a built-in one, a number or a guide's),
+/// or a guide or path holds arguments it can't.
+pub(super) fn custom_xml(g: &crate::drawing::geom::CustomGeom) -> Option<String> {
+    use crate::drawing::geom::{Arg, Cmd, Formula, HandleDef, PathFill, Var};
+    use std::fmt::Write;
+    let guide = |i: usize| format!("_{i}");
+    let named = |k: usize, n: &String| {
+        g.av_names.iter().position(|m| m == n) == Some(k)
+            && !n.is_empty()
+            && !n.contains(char::is_whitespace)
+            && Var::parse(n).is_none()
+            && n.parse::<f64>().is_err()
+            && !n.strip_prefix('_').is_some_and(|d| d.parse::<u64>().is_ok())
+    };
+    if !g.av_names.iter().enumerate().all(|(k, n)| named(k, n)) || g.av.len() != g.av_names.len() {
+        return None;
+    }
+    let arg = |a: &Arg| -> Option<String> {
+        Some(match *a {
+            Arg::Const(v) => v.to_string(),
+            Arg::Adj(i) => g.av_names.get(usize::from(i))?.clone(),
+            Arg::Guide(i) => guide(usize::from(i)),
+            Arg::Var(v) => match v {
+                Var::W => "w".into(),
+                Var::H => "h".into(),
+                Var::R => "r".into(),
+                Var::B => "b".into(),
+                Var::Hc => "hc".into(),
+                Var::Vc => "vc".into(),
+                Var::Ss => "ss".into(),
+                Var::Ls => "ls".into(),
+                Var::Wd(n) => format!("wd{n}"),
+                Var::Hd(n) => format!("hd{n}"),
+                Var::Ssd(n) => format!("ssd{n}"),
+            },
+        })
+    };
+    let pt = |tag: &str, p: &[Arg]| -> Option<String> { Some(format!(r#"<a:{tag} x="{}" y="{}"/>"#, esc(&arg(p.first()?)?), esc(&arg(p.get(1)?)?))) };
+    let mut s = String::from("<a:custGeom><a:avLst>");
+    for (n, v) in g.av_names.iter().zip(&g.av) {
+        let _ = write!(s, r#"<a:gd name="{}" fmla="val {v}"/>"#, esc(n));
+    }
+    s.push_str("</a:avLst><a:gdLst>");
+    for (i, op) in g.gd.iter().enumerate() {
+        let (name, arity) = match op.f {
+            Formula::MulDiv => ("*/", 3),
+            Formula::AddSub => ("+-", 3),
+            Formula::AddDiv => ("+/", 3),
+            Formula::IfElse => ("?:", 3),
+            Formula::Abs => ("abs", 1),
+            Formula::At2 => ("at2", 2),
+            Formula::Cat2 => ("cat2", 3),
+            Formula::Cos => ("cos", 2),
+            Formula::Max => ("max", 2),
+            Formula::Min => ("min", 2),
+            Formula::Mod => ("mod", 3),
+            Formula::Pin => ("pin", 3),
+            Formula::Sat2 => ("sat2", 3),
+            Formula::Sin => ("sin", 2),
+            Formula::Sqrt => ("sqrt", 1),
+            Formula::Tan => ("tan", 2),
+            Formula::Val => ("val", 1),
+        };
+        // Arguments past its arity read back as zero.
+        if op.a[arity..].iter().any(|a| *a != Arg::Const(0)) {
+            return None;
+        }
+        let args = op.a[..arity].iter().map(arg).collect::<Option<Vec<_>>>()?.join(" ");
+        let _ = write!(s, r#"<a:gd name="{}" fmla="{} {}"/>"#, guide(i), esc(name), esc(&args));
+    }
+    s.push_str("</a:gdLst><a:ahLst>");
+    type Limit = Option<(u8, Option<Arg>, Option<Arg>)>;
+    let lim = |out: &mut String, names: [&str; 3], v: &Limit| -> Option<()> {
+        if let Some((i, min, max)) = v {
+            let _ = write!(out, r#" {}="{}""#, names[0], esc(g.av_names.get(usize::from(*i))?));
+            for (k, a) in [(names[1], min), (names[2], max)] {
+                if let Some(a) = a {
+                    let _ = write!(out, r#" {k}="{}""#, esc(&arg(a)?));
+                }
+            }
+        }
+        Some(())
+    };
+    for h in &g.ah {
+        let (tag, a, b, pos) = match h {
+            HandleDef::Xy { x, y, pos } => ("ahXY", (["gdRefX", "minX", "maxX"], x), (["gdRefY", "minY", "maxY"], y), pos),
+            HandleDef::Polar { r, ang, pos } => ("ahPolar", (["gdRefR", "minR", "maxR"], r), (["gdRefAng", "minAng", "maxAng"], ang), pos),
+        };
+        let mut attrs = String::new();
+        lim(&mut attrs, a.0, a.1)?;
+        lim(&mut attrs, b.0, b.1)?;
+        let _ = write!(s, "<a:{tag}{attrs}>{}</a:{tag}>", pt("pos", pos)?);
+    }
+    s.push_str("</a:ahLst><a:cxnLst>");
+    for c in &g.cxn {
+        let _ = write!(s, r#"<a:cxn ang="{}">{}</a:cxn>"#, esc(&arg(&c.ang)?), pt("pos", &c.pos)?);
+    }
+    s.push_str("</a:cxnLst>");
+    if let Some(r) = &g.rect {
+        let v = r.iter().map(arg).collect::<Option<Vec<_>>>()?;
+        let _ = write!(s, r#"<a:rect l="{}" t="{}" r="{}" b="{}"/>"#, esc(&v[0]), esc(&v[1]), esc(&v[2]), esc(&v[3]));
+    }
+    s.push_str("<a:pathLst>");
+    for (w, h, fill, stroke, cmds, args) in &g.paths {
+        let fill = match fill {
+            PathFill::Norm => "",
+            PathFill::None => r#" fill="none""#,
+            PathFill::Lighten => r#" fill="lighten""#,
+            PathFill::LightenLess => r#" fill="lightenLess""#,
+            PathFill::Darken => r#" fill="darken""#,
+            PathFill::DarkenLess => r#" fill="darkenLess""#,
+        };
+        let size = |k: &str, v: i64| if v != 0 { format!(r#" {k}="{v}""#) } else { String::new() };
+        let _ = write!(s, "<a:path{}{}{fill}{}>", size("w", *w), size("h", *h), if *stroke { "" } else { r#" stroke="0""# });
+        let mut at = 0;
+        for c in cmds {
+            let n = c.arity();
+            let a = args.get(at..at + n)?;
+            at += n;
+            match c {
+                Cmd::Close => s.push_str("<a:close/>"),
+                Cmd::ArcTo => {
+                    let v = a.iter().map(arg).collect::<Option<Vec<_>>>()?;
+                    let _ = write!(s, r#"<a:arcTo wR="{}" hR="{}" stAng="{}" swAng="{}"/>"#, esc(&v[0]), esc(&v[1]), esc(&v[2]), esc(&v[3]));
+                }
+                _ => {
+                    let tag = match c {
+                        Cmd::MoveTo => "moveTo",
+                        Cmd::LineTo => "lnTo",
+                        Cmd::QuadTo => "quadBezTo",
+                        _ => "cubicBezTo",
+                    };
+                    let pts = a.chunks(2).map(|p| pt("pt", p)).collect::<Option<String>>()?;
+                    let _ = write!(s, "<a:{tag}>{pts}</a:{tag}>");
+                }
+            }
+        }
+        if at != args.len() {
+            return None;
+        }
+        s.push_str("</a:path>");
+    }
+    s.push_str("</a:pathLst></a:custGeom>");
+    Some(s)
 }
 
 fn pct(v: crate::drawing::units::Pct) -> i32 {
@@ -959,6 +1106,7 @@ fn body_xml(b: &BodyProps) -> String {
 
 const WPS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 const WPG: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
+const WPC: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas";
 const PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
@@ -966,6 +1114,9 @@ pub(super) type Stories<'a> = &'a dyn Fn(&[u16]) -> Option<String>;
 
 pub(super) fn graphic_data(s: &Shape, txbx: Stories, w: &str) -> String {
     let (uri, ns) = match &s.kind {
+        ShapeKind::Group(g) if g.canvas => {
+            (WPC, format!(r#" xmlns:wpc="{WPC}" xmlns:wpg="{WPG}" xmlns:wps="{WPS}" xmlns:pic="{PIC}" xmlns:r="{R}""#))
+        }
         ShapeKind::Group(_) => (WPG, format!(r#" xmlns:wpg="{WPG}" xmlns:wps="{WPS}" xmlns:pic="{PIC}" xmlns:r="{R}""#)),
         ShapeKind::Pic(_) => (PIC, format!(r#" xmlns:pic="{PIC}" xmlns:r="{R}""#)),
         _ => (WPS, format!(r#" xmlns:wps="{WPS}" xmlns:r="{R}""#)),
@@ -1009,8 +1160,10 @@ fn shape_xml(s: &Shape, path: &mut Vec<u16>, txbx: Stories, w: &str, ns: Option<
             format!("<wps:wsp{ns}>{nv}{kind}{props}{style}{text}{body}</wps:wsp>")
         }
         ShapeKind::Pic(p) => format!(
-            r#"<pic:pic{ns}><pic:nvPicPr><pic:cNvPr id="{}" name="{name}"{descr}{hidden}/><pic:cNvPicPr/></pic:nvPicPr>{}<pic:spPr{}>{}{}{}{}{}</pic:spPr></pic:pic>"#,
+            r#"<pic:pic{ns}><pic:nvPicPr><pic:cNvPr id="{}" name="{name}"{descr}{hidden}/>{}</pic:nvPicPr>{}<pic:spPr{}>{}{}{}{}{}</pic:spPr></pic:pic>"#,
             if top { 0 } else { s.nv.id },
+            // A group's picture's own locks (the drawing's are its frame's)
+            if !top && s.nv.lock_aspect { r#"<pic:cNvPicPr><a:picLocks noChangeAspect="1"/></pic:cNvPicPr>"# } else { "<pic:cNvPicPr/>" },
             blip_xml(&p.blip, "pic:blipFill"),
             kept_xml(&p.kept).1,
             xfrm(None),
@@ -1032,6 +1185,11 @@ fn shape_xml(s: &Shape, path: &mut Vec<u16>, txbx: Stories, w: &str, ns: Option<
                 path.pop();
             }
             let fill = opt(g.fill.as_ref().map(fill_xml));
+            // A drawing canvas: its background's fill, its children in its own coordinates
+            if g.canvas && top {
+                let bg = if fill.is_empty() { String::new() } else { format!("<wpc:bg>{fill}</wpc:bg>") };
+                return format!("<wpc:wpc{ns}>{bg}{kids}</wpc:wpc>");
+            }
             format!("<{tag}{ns}>{nv}<wpg:cNvGrpSpPr/><wpg:grpSpPr>{}{fill}</wpg:grpSpPr>{kids}</{tag}>", xfrm(Some(g)))
         }
         ShapeKind::Raw(_) => String::new(),

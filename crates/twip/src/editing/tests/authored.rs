@@ -837,14 +837,19 @@ fn generating_names_what_it_cannot_write() {
     doc.stories.insert(crate::docx::HeaderFooterId::next(), Vec::new());
     assert_eq!(unsupported(&doc), GenerateError::Unsupported("a header or footer no section shows"));
 
-    // Art page borders name their pictures by relationship
+    // Art page borders name their pictures by relationship, which the model holds no image for: left out
     let mut doc = built();
     let (w, r) = (crate::docx::xml::W, crate::docx::xml::R);
     let art = format!(r#"<w:pgBorders xmlns:w="{w}" xmlns:r="{r}"><w:top w:val="apples" w:sz="20" w:space="24" r:id="rId9"/></w:pgBorders>"#);
     let art = roxmltree::Document::parse(&art).expect("parses");
     let borders = Rc::new(crate::docx::page_borders::parse(art.root_element()));
-    doc.sections[0].page_borders_direct = crate::docx::page_borders::PageBordersDirect::typed(Some(borders));
-    assert_eq!(unsupported(&doc), GenerateError::Unsupported("page borders drawn with pictures"));
+    doc.sections[0].page_borders_direct = crate::docx::page_borders::PageBordersDirect::typed(Some(borders.clone()));
+    doc.sections[0].page_borders = Some(Rc::new(crate::docx::page_borders::effective(art.root_element(), &Default::default(), true, true)));
+    let back = crate::docx::read(&crate::docx::write::generate(&doc).expect("generates without the picture")).expect("reads back");
+    let top = |b: &crate::format::PageBorderProps| b.top;
+    let read = back.sections[0].page_borders_direct.get().clone().expect("page borders");
+    assert_eq!(top(&read), top(&borders), "the border's art");
+    assert!(read.foreign.as_ref().is_none_or(|f| f.attributes.iter().all(|a| &*a.name.ns != r)), "no relationship: {read:?}");
     // A relationship named inside a kept child, declared there
     let mut doc = built();
     let mc = crate::docx::xml::MC;
@@ -855,7 +860,10 @@ fn generating_names_what_it_cannot_write() {
     let borders = Rc::new(crate::docx::page_borders::parse(art.root_element()));
     assert!(borders.foreign.as_ref().is_some_and(|f| !f.children.is_empty()), "kept: {borders:?}");
     doc.sections[0].page_borders_direct = crate::docx::page_borders::PageBordersDirect::typed(Some(borders));
-    assert_eq!(unsupported(&doc), GenerateError::Unsupported("page borders drawn with pictures"));
+    doc.sections[0].page_borders = Some(Rc::new(crate::docx::page_borders::effective(art.root_element(), &Default::default(), true, true)));
+    let back = crate::docx::read(&crate::docx::write::generate(&doc).expect("generates without the picture")).expect("reads back");
+    let read = back.sections[0].page_borders_direct.get().clone().expect("page borders");
+    assert!(read.foreign.as_ref().is_none_or(|f| f.children.is_empty()), "the kept child left out: {read:?}");
 
     let mut doc = built();
     doc.footnotes.insert(0, Vec::new());
@@ -878,13 +886,14 @@ fn generating_names_what_it_cannot_write() {
     doc.comments.by_id.values_mut().for_each(|c| c.extensible = crate::docx::model::Raw(Some(Rc::from(raw))));
     assert_eq!(unsupported(&doc), GenerateError::Unsupported("a comment's extensible data"));
 
-    // A picture bullet's image isn't written
+    // A picture bullet whose picture names more of its package than its image
     let mut doc = built();
     let mut res = (**doc.definitions.as_ref().expect("styles")).clone();
-    let xml = crate::docx::list_xml::new_picture_xml(0, "rId99", &res.typed().numbering.cx());
+    let xml =
+        crate::docx::list_xml::new_picture_xml(0, "rId99", &res.typed().numbering.cx()).replace(r#"o:title="""#, r#"o:title="" r:pict="rId98""#);
     res.add_picture(0, xml, "rId99".into(), crate::docx::ResourceId(0));
     doc.definitions = Some(Rc::new(res));
-    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a picture bullet"));
+    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a picture bullet naming more of its package"));
 
     // An authored list the numbering doesn't define; no list over a style's is written
     let res = built().definitions.expect("styles");
@@ -898,24 +907,10 @@ fn generating_names_what_it_cannot_write() {
     let none = Document { sections: vec![section(vec![Block::Para(in_list(crate::format::ListChoice::None))])], ..built() };
     crate::docx::write::generate(&none).expect("no list generates");
 
-    // A floating picture control whose box has no drawing of its own
-    let mut e = labelled(built(), fonts());
-    e.complete(fonts());
-    at_end_of(&mut e, 2);
-    e.execute(C::SetMode(crate::api::state::Mode::Design), fonts());
-    let float = serde_json::json!({ "wrap": "square" });
-    changes(&mut e, serde_json::json!({ "type": "insertControl", "kind": "picture", "options": { "width": 48.0, "height": 36.0 }, "float": float }));
-    let mut doc = e.document().clone();
-    for b in &mut doc.sections[0].blocks {
-        if let Block::Para(p) = b {
-            for i in &mut p.inlines {
-                if let Inline::Float(f, _) = i {
-                    f.shape = None;
-                }
-            }
-        }
-    }
-    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a floating picture control without its drawing"));
+    // A chart, its data in a part of its own
+    let chart = r#"<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="914400" cy="914400"/><wp:docPr id="1" name="Chart"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId9"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    let doc = crate::docx::read(&with_strong_style(chart)).expect("reads");
+    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a chart, diagram or graphic frame"));
 
     // Formatting with nothing authored behind it: a centred paragraph, a bold run.
     let res = doc.definitions.clone().expect("styles");
@@ -2612,4 +2607,187 @@ fn a_section_s_kept_settings_generate_in_it_and_before_its_change() {
     assert_eq!(settings(back.document()), (kept[..2].to_vec(), grid, rtl, earlier, earlier_grid), "the same settings, but the printer's");
     assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
     crate::docx::write::generate(back.document()).expect("generates again");
+}
+
+// Drawing
+
+/// The test fixture `name` (`tests/fixtures`) read through the editor.
+fn fixture(name: &str) -> Editor {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name);
+    Editor::open(&std::fs::read(&path).expect("the fixture"), fonts()).expect("reads")
+}
+
+/// The built document with shapes made through the shape commands, with no XML behind them: a decorative star in a
+/// gradient, shadowed and holding text; a text box holding text; an outlined rectangle and an ellipse grouped; and a
+/// hexagon in line with text.
+fn with_shapes() -> Editor {
+    use serde_json::json;
+    let fonts = fonts();
+    let mut e = labelled(built(), fonts);
+    e.complete(fonts);
+    let typed = |e: &mut Editor, text: &str| assert!(matches!(e.execute(C::InsertText(text.into()), fonts), Outcome::Changed(_)), "{text}");
+    at_end_of(&mut e, 0);
+    changes(&mut e, json!({ "type": "insertShape", "preset": "star5", "width": 96.0, "height": 72.0 }));
+    let stops = json!([{ "colour": { "theme": "accent1" }, "position": 0.0 }, { "colour": { "rgb": "#FFFFFF" }, "position": 1.0 }]);
+    changes(&mut e, json!({ "type": "setShapeFill", "value": { "type": "gradient", "kind": "linear", "angle": 45.0, "stops": stops } }));
+    let shadow = json!({ "align": "bottomLeft", "blur": 4.5, "colour": { "rgb": "#000000" }, "direction": 45.0, "distance": 3.5,
+        "rotateWithShape": false, "scaleX": 1.0, "scaleY": 1.0, "skewX": 0.0, "skewY": 0.0 });
+    changes(&mut e, json!({ "type": "setShapeEffects", "outerShadow": shadow }));
+    changes(&mut e, json!({ "type": "setShapeText", "anchor": "bottom" }));
+    changes(&mut e, json!({ "type": "setAltText", "text": "", "decorative": true }));
+    typed(&mut e, "Star");
+    at_end_of(&mut e, 1);
+    assert!(matches!(e.execute(C::InsertTextBox, fonts), Outcome::Changed(_)), "a text box");
+    typed(&mut e, "Boxed");
+    at_end_of(&mut e, 2);
+    changes(&mut e, json!({ "type": "insertShape", "preset": "rect", "width": 48.0, "height": 36.0 }));
+    changes(&mut e, json!({ "type": "setShapeFill", "value": { "type": "solid", "colour": { "rgb": "#70AD47" } } }));
+    changes(&mut e, json!({ "type": "setShapeLine", "width": 2.5, "dash": "sysDot" }));
+    let rect = e.selected_floats()[0].0;
+    at_end_of(&mut e, 2);
+    changes(&mut e, json!({ "type": "insertShape", "preset": "ellipse", "width": 36.0, "height": 36.0 }));
+    changes(
+        &mut e,
+        json!({ "type": "setObjectPosition", "horizontal": { "relativeTo": "margin", "offset": 200.0 }, "vertical": { "relativeTo": "paragraph", "offset": 0.0 } }),
+    );
+    let ellipse = e.selected_floats()[0].0;
+    for (f, extend) in [(rect, false), (ellipse, true)] {
+        let select: Command =
+            serde_json::from_value(json!({ "type": "selectObject", "object": { "float": f.to_string() }, "extend": extend })).expect("a command");
+        e.execute(select, fonts);
+    }
+    assert_eq!(e.selected_floats().len(), 2, "the rectangle and the ellipse");
+    changes(&mut e, json!({ "type": "groupObjects" }));
+    at_end_of(&mut e, 0);
+    changes(&mut e, json!({ "type": "insertShape", "preset": "hexagon", "width": 24.0, "height": 24.0 }));
+    changes(&mut e, json!({ "type": "setObjectWrap", "value": "inline" }));
+    e.complete(fonts);
+    e
+}
+
+/// The built document with shapes, generated: the schema check validates it.
+pub(crate) fn generated_drawing_package() -> Vec<u8> {
+    crate::docx::write::generate(with_shapes().document()).expect("generates")
+}
+
+/// `d`'s body, then each header and footer its sections show, in order.
+fn drawn_stories(d: &Document) -> Vec<&[Block]> {
+    let mut stories: Vec<&[Block]> = d.sections.iter().map(|s| s.blocks.as_slice()).collect();
+    stories
+        .extend(d.sections.iter().flat_map(|s| s.headers.iter().chain(&s.footers)).flatten().filter_map(|id| d.stories.get(id)).map(Vec::as_slice));
+    stories
+}
+
+/// Each drawing in `d`'s stories, in order: an inline object's or a float's shape tree, its parts' boxes and its
+/// story's text, but the ids reading gives them, with its images.
+fn drawings(d: &Document) -> Vec<(Option<crate::drawing::Shape>, Vec<[f64; 4]>, String, Vec<Vec<u8>>)> {
+    fn bare(s: &crate::drawing::Shape, images: &mut Vec<crate::docx::ResourceId>) -> crate::drawing::Shape {
+        let mut s = s.clone();
+        s.nv.id = 0;
+        fn walk(s: &mut crate::drawing::Shape, images: &mut Vec<crate::docx::ResourceId>) {
+            match &mut s.kind {
+                crate::drawing::ShapeKind::Pic(p) => images.extend(p.blip.image.take()),
+                crate::drawing::ShapeKind::Group(g) => g.children.iter_mut().for_each(|c| walk(c, images)),
+                _ => {}
+            }
+        }
+        walk(&mut s, images);
+        s
+    }
+    let text = |tb: Option<&crate::docx::model::TextBox>| tb.map_or(String::new(), |tb| story_text(&tb.blocks));
+    let mut out = Vec::new();
+    for p in drawn_stories(d).into_iter().flat_map(all_paras) {
+        for i in &p.inlines {
+            let mut images = Vec::new();
+            let (shape, parts, story) = match i {
+                Inline::Picture(pic, _) => {
+                    (pic.shape.as_deref().map(|s| bare(s, &mut images)), Vec::new(), text(pic.text.as_ref().map(|t| &t.text_box)))
+                }
+                Inline::Float(f, _) => {
+                    let parts = f.parts.iter().map(|p| p.rect).collect();
+                    (f.shape.as_deref().map(|s| bare(s, &mut images)), parts, text(f.text_box.as_ref()))
+                }
+                _ => continue,
+            };
+            out.push((shape, parts, story, images.into_iter().filter_map(|k| d.images.get(k)).map(<[u8]>::to_vec).collect()));
+        }
+    }
+    out
+}
+
+/// Generates `e`'s document, reads it back, and compares the dumps and the drawings; the editor read back.
+fn drawn_back(e: &mut Editor) -> Editor {
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut back = Editor::open(&bytes, fonts()).expect("reads back");
+    assert_eq!(dump(e), dump(&mut back), "the same document, laid out alike");
+    assert_eq!(drawings(e.document()), drawings(back.document()), "the same drawings");
+    back
+}
+
+/// Shapes made through the shape commands generate a package that reads back with the same shape trees, their fill,
+/// line, effects, text and groups, laid out alike.
+#[test]
+fn built_shapes_generate_a_package_that_reads_back_the_same() {
+    let mut e = with_shapes();
+    let made = drawings(e.document());
+    assert_eq!(made.len(), 4, "the hexagon, the star, the text box and the group: {made:?}");
+    assert!(made.iter().any(|(s, ..)| s.as_ref().is_some_and(|s| s.group().is_some())), "a group");
+    assert!(made.iter().any(|(_, _, t, _)| t.trim_end() == "Star") && made.iter().any(|(_, _, t, _)| t.trim_end() == "Boxed"), "the shapes' text");
+    drawn_back(&mut e);
+    assert!(made.iter().any(|(s, ..)| s.as_ref().is_some_and(|s| s.nv.decorative)), "a decorative shape");
+
+    // A floating picture control whose box has no drawing of its own: written as the writer draws one
+    let mut e = labelled(built(), fonts());
+    e.complete(fonts());
+    at_end_of(&mut e, 2);
+    e.execute(C::SetMode(crate::api::state::Mode::Design), fonts());
+    let float = serde_json::json!({ "wrap": "square" });
+    changes(&mut e, serde_json::json!({ "type": "insertControl", "kind": "picture", "options": { "width": 48.0, "height": 36.0 }, "float": float }));
+    let mut doc = e.document().clone();
+    for b in &mut doc.sections[0].blocks {
+        if let Block::Para(p) = b {
+            for i in &mut p.inlines {
+                if let Inline::Float(f, _) = i {
+                    f.shape = None;
+                }
+            }
+        }
+    }
+    let mut e = Editor::with_document(doc, fonts());
+    e.complete(fonts());
+    let back = Editor::open(&crate::docx::write::generate(e.document()).expect("generates"), fonts()).expect("reads back");
+    let boxes = |e: &Editor| {
+        let d = e.document();
+        all_paras(&d.sections[0].blocks)
+            .into_iter()
+            .flat_map(|p| &p.inlines)
+            .filter(|i| matches!(i, Inline::Float(f, _) if f.picture_control(&d.controls).is_some()))
+            .count()
+    };
+    assert_eq!((boxes(&e), boxes(&back)), (1, 1), "a picture control's box");
+}
+
+/// Drawings read from fixtures with no command to make them generate packages that read back the same: watermarks
+/// (written as Word writes one), a VML float (from its markup), pictures with 3-D (kept as read), and a picture
+/// bullet (its image under a new relationship).
+#[test]
+fn read_drawings_generate_packages_that_read_back_the_same() {
+    for name in ["render/watermark-text.docx", "render/watermark-picture.docx", "render/picture-effects.docx", "layout/float-twips.docx"] {
+        let mut e = fixture(name);
+        let back = drawn_back(&mut e);
+        let watermarks = |e: &Editor| -> Vec<(Option<crate::docx::watermark::TextMark>, Option<(Vec<u8>, bool)>)> {
+            let d = e.document();
+            let floats = drawn_stories(d).into_iter().flat_map(all_paras).flat_map(|p| &p.inlines);
+            floats
+                .filter_map(|i| if let Inline::Float(f, _) = i { crate::docx::watermark::of(f) } else { None })
+                .map(|m| match m {
+                    crate::docx::watermark::Watermark::Text(t) => (Some(t), None),
+                    crate::docx::watermark::Watermark::Picture(p) => {
+                        (None, Some((p.image.and_then(|k| d.images.get(k)).unwrap_or_default().to_vec(), p.washout)))
+                    }
+                })
+                .collect()
+        };
+        assert_eq!(watermarks(&e), watermarks(&back), "{name}: its watermarks");
+    }
 }
