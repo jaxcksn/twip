@@ -1,7 +1,7 @@
 //! Generated export: each fixture read, its source anchors dropped so every paragraph, table, row and section, and
 //! every style, document default, latent style, list definition, list and picture bullet is written from the model,
-//! saved, read back and compared with the original. A report of what generation loses
-//! today, not a gate: `TWIP_STRIPPED_OUT=file` writes it
+//! saved, read back and compared with the original (`TWIP_STRIPPED_OUT=file` writes the report); and each fixture
+//! generated with no source package at all, read back and compared (`TWIP_GENERATED_OUT=file`)
 
 use crate::docx::definitions::DefinitionsXml;
 use crate::docx::list_xml::NumberingXml;
@@ -72,4 +72,61 @@ fn documents_written_from_the_model_alone_read_back_as_they_were() {
         std::fs::write(out, &report).expect("writes the report");
     }
     assert!(same > 0, "{report}");
+}
+
+/// Whether two dumps are equal, else the first line that differs, as `before -> after`.
+fn first_difference(before: &str, after: &str) -> Option<String> {
+    match before.lines().zip(after.lines()).position(|(a, b)| a != b) {
+        None if before.lines().count() == after.lines().count() => None,
+        at => {
+            let at = at.unwrap_or(before.lines().count().min(after.lines().count()));
+            let line = |s: &str| s.lines().nth(at).unwrap_or("(end)").trim().chars().take(160).collect::<String>();
+            Some(format!("differs at line {at}: {} -> {}", line(before), line(after)))
+        }
+    }
+}
+
+#[test]
+fn documents_generated_with_no_source_read_back_as_they_were() {
+    let mut paths = Vec::new();
+    crate::layout::tests::output::fixtures(&crate::layout::tests::output::root().join("fixtures"), &mut paths);
+    let (mut same, mut report) = (0, String::new());
+    let mut refused: std::collections::BTreeMap<String, usize> = Default::default();
+    for path in &paths {
+        let name = path.strip_prefix(crate::layout::tests::output::root()).unwrap_or(path).display().to_string();
+        let mut e = match Editor::open(&std::fs::read(path).expect("reads"), fonts()) {
+            Ok(e) => e,
+            Err(err) => {
+                writeln!(report, "{name}: not opened: {err}").unwrap();
+                continue;
+            }
+        };
+        let before = dump(&mut e);
+        let bytes = match crate::docx::write::generate(e.document()) {
+            Ok(b) => b,
+            Err(err) => {
+                *refused.entry(err.to_string()).or_default() += 1;
+                writeln!(report, "{name}: not generated: {err}").unwrap();
+                continue;
+            }
+        };
+        let mut back = match Editor::open(&bytes, fonts()) {
+            Ok(b) => b,
+            Err(err) => {
+                writeln!(report, "{name}: does not read back: {err}").unwrap();
+                continue;
+            }
+        };
+        match first_difference(&before, &dump(&mut back)) {
+            None => same += 1,
+            Some(d) => writeln!(report, "{name}: {d}").unwrap(),
+        }
+    }
+    for (why, n) in &refused {
+        writeln!(report, "{n} not generated: {why}").unwrap();
+    }
+    writeln!(report, "{same} of {} fixtures generated read back as they were", paths.len()).unwrap();
+    if let Some(out) = std::env::var_os("TWIP_GENERATED_OUT") {
+        std::fs::write(out, &report).expect("writes the report");
+    }
 }
