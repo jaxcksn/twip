@@ -1,6 +1,6 @@
 //! The document's styles for a style gallery or list, with their preview formatting resolved through the style chain.
 
-pub mod builtin;
+pub use crate::format::builtin;
 pub mod describe;
 
 use crate::format::{StyleKind, StyleSheet};
