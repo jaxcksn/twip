@@ -725,3 +725,22 @@ fn a_reviewed_paragraph_rewritten_from_the_model_reads_back() {
     let (a, b) = (review(&doc, &docx), review(&again, &again_docx));
     assert_eq!(a.iter().filter(|l| l.starts_with("p ")).collect::<Vec<_>>(), b.iter().filter(|l| l.starts_with("p ")).collect::<Vec<_>>());
 }
+
+/// A list's numbering change alone, on a paragraph written from the model: no earlier paragraph properties are
+/// written for it.
+#[test]
+fn a_numbering_change_alone_is_written_without_earlier_properties() {
+    let (read, _) = read_editable(&fixture("review/FX-REVIEW-MOVES.docx")).expect("reads");
+    let numbered = |b: &Block| matches!(b, Block::Para(p) if p.style.change.as_ref().is_some_and(|c| c.numbering_only()));
+    let mut p = read.sections[0].blocks.iter().find(|b| numbered(b)).cloned().expect("a numbering change");
+    if let Block::Para(p) = &mut p {
+        p.detach();
+    }
+    // Into a document that has no source for it
+    let (mut doc, docx) = read_editable(&crate::docx::blank::blank_docx()).expect("reads");
+    doc.people = read.people.clone();
+    doc.sections[0].blocks.insert(0, p);
+    let saved = write::save(&doc, &docx).expect("saves");
+    let (again, _) = read_editable(&saved).expect("reads back");
+    assert!(numbered(&again.sections[0].blocks[0]), "{:?}", again.sections[0].blocks[0]);
+}

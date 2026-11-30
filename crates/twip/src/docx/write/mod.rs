@@ -3691,9 +3691,12 @@ impl<'a, 'i> Saver<'a, 'i> {
             // Its own properties (not its source's): its tracked change is the model's.
             pr.remove("pPrChange");
             if let Some(c) = &p.style.change {
-                let earlier = c.properties.then(|| c.previous.direct.xml(&self.colours, &self.cx)).flatten();
-                let earlier = super::model::Raw(earlier.map(|x| Rc::from(&*x)));
-                pr.set("pPrChange", revisions::change(&self.w, "pPrChange", "pPr", &c.mark, &earlier, self.people));
+                // A numbering change alone records no earlier properties.
+                if c.properties {
+                    let earlier = c.previous.direct.xml(&self.colours, &self.cx);
+                    let earlier = super::model::Raw(earlier.map(|x| Rc::from(&*x)));
+                    pr.set("pPrChange", revisions::change(&self.w, "pPrChange", "pPr", &c.mark, &earlier, self.people));
+                }
                 if let (Some(nc), Some(num)) = (c.numbering_change.0.as_deref(), pr.get("numPr")) {
                     let mut n = Props::parse(Some(num), "numPr", &self.cx);
                     n.set("numberingChange", nc.to_string());
