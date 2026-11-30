@@ -31,6 +31,7 @@ use crate::docx::table_props::TableXml;
 
 mod comments;
 pub(crate) mod controls;
+mod divisions;
 pub(crate) mod drawing;
 mod fonts;
 mod generate;
@@ -120,6 +121,7 @@ pub fn edited_parts(doc: &Document, session: &Session) -> Result<Vec<(String, Ve
     filled_placeholders(doc, session, &mut parts)?;
     review_parts(doc, session, &mut parts)?;
     theme::theme_part(doc, session, &mut parts)?;
+    divisions::web_settings_part(doc, session, &mut parts)?;
     settings_part(doc, session, &mut parts)?;
     page_background(doc, session, &mut parts)?;
     add_images(&src.package, &doc.images, &mut parts)?;

@@ -60,7 +60,8 @@ impl std::error::Error for GenerateError {}
 /// and floating, with their images; bookmarks, editable ranges and the document's protection; content controls; tracked
 /// changes (insertions, deletions and moves of text, paragraph marks, rows and cells, merges, and changes of
 /// character, paragraph, list numbering, section, table, grid, row and cell properties, with their authors, dates and
-/// earlier properties); fields (simple and complex: their codes, results, lock, dirty state, form field data and
+/// earlier properties); HTML divisions (those paragraphs and rows are in, and the divisions themselves) and frames in
+/// the flow; fields (simple and complex: their codes, results, lock, dirty state, form field data and
 /// formatting, those across paragraphs by their edges), symbols, absolute tabs, date blocks, rubies and foreign
 /// content (an equation, with the namespaces it uses); the styles, document defaults, latent styles, list definitions
 /// and lists, each written from its definition; the settings (compatibility mode and options among them), the theme
@@ -151,6 +152,7 @@ pub fn generate_reporting(doc: &Document) -> Result<(Vec<u8>, Vec<(WarningCode, 
     data_read_back(&out, &back)?;
     revisions_read_back(&out, &back)?;
     fields_read_back(&out, &back)?;
+    paragraphs_read_back(&out, &back)?;
     Ok((bytes, dropped(doc)?))
 }
 
@@ -200,7 +202,6 @@ fn bare_extensible(raw: &str) -> bool {
 /// table's, from its resolved properties; its rows' properties, exceptions and cells' properties as their typed
 /// properties write them; its cells' content in their table style regions.
 fn table(t: &Table, res: &Definitions, cx: &Cx) -> Result<Table, GenerateError> {
-    let fail = |what| Err(GenerateError::Unsupported(what));
     let mut own = (**t.direct.get()).clone();
     if own.style.is_none() {
         own.style = t.style_id.as_deref().map(Into::into);
@@ -208,9 +209,6 @@ fn table(t: &Table, res: &Definitions, cx: &Cx) -> Result<Table, GenerateError> 
     let change = t.change.as_deref().map(earlier_table);
     let mut out = Table { origin: Origin::NONE, direct: TableDirect::typed(Rc::new(own)), change, ..t.clone() };
     for (ri, row) in out.rows.iter_mut().enumerate() {
-        if row.div.is_some() {
-            return fail("an HTML division");
-        }
         let rev = RowRevisions {
             change: row.rev.change.as_deref().map(earlier_table),
             ex_change: row.rev.ex_change.as_deref().map(earlier_table),
@@ -754,17 +752,11 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
     if p.style.num.is_some_and(|n| !c.lists.lists.contains_key(&n.list)) {
         return fail("a list without its definition");
     }
-    if p.div.is_some() {
-        return fail("an HTML division");
-    }
     let mut props = (**p.style.direct.get()).clone();
     if let Some(crate::format::ListChoice::In(id)) = props.list
         && !c.lists.lists.contains_key(&id)
     {
         return fail("a list without its definition");
-    }
-    if props.frame.is_some() || props.frame_locked.is_some() {
-        return fail("a frame");
     }
     if props.style.is_none()
         && let Some(id) = p.style.style_id.as_deref().filter(|id| Some(*id) != c.styles.default_paragraph.as_deref())
@@ -829,7 +821,7 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
             other => Err(GenerateError::Unsupported(unsupported(other))),
         })
         .collect::<Result<_, _>>()?;
-    Ok(Paragraph {
+    let mut out = Paragraph {
         style: Rc::new(again),
         mark: run(&p.mark, res, &base, cx)?,
         list: p.list.clone(),
@@ -837,8 +829,11 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
         origin: Origin::NONE,
         id: p.id,
         controls: p.controls.clone(),
-        div: None,
-    })
+        div: p.div.clone(),
+    };
+    // The divisions around it over its formatting as written
+    out.refresh_div();
+    Ok(out)
 }
 
 /// A paragraph's tracked property change, its earlier properties typed, their paragraph style among them as a
@@ -1596,6 +1591,28 @@ fn fields_read_back(out: &Document, back: &Document) -> Result<(), GenerateError
     };
     if listed(out) != listed(back) {
         return Err(GenerateError::Unsupported("a field or text object that reads back otherwise"));
+    }
+    Ok(())
+}
+
+/// `back`, the package written, reads back with `out`'s HTML divisions, and each paragraph in every story with its frame
+/// and its division as they were: its own frame, its anchor lock and the frame it resolves to, the division it is in,
+/// and its formatting with the divisions around it applied, as layout draws it.
+fn paragraphs_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
+    let divisions = |d: &Document| d.definitions.as_deref().map(|r| r.cascade().divisions.clone());
+    if divisions(out) != divisions(back) {
+        return Err(GenerateError::Unsupported("HTML divisions that read back otherwise"));
+    }
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    every_story(out).into_iter().for_each(|s| paras_and_boxes(s, &mut a));
+    every_story(back).into_iter().for_each(|s| paras_and_boxes(s, &mut b));
+    let held = |p: &Paragraph| {
+        let own = p.style.direct.get();
+        let shown = p.div.as_ref().map_or(&p.style, |d| d.over(&p.style));
+        (own.frame.clone(), own.frame_locked, p.style.frame.clone(), own.division, p.style.div, Look(shown.clone()))
+    };
+    if a.len() != b.len() || a.iter().zip(&b).any(|(p, q)| held(p) != held(q)) {
+        return Err(GenerateError::Unsupported("a frame or an HTML division that reads back otherwise"));
     }
     Ok(())
 }
