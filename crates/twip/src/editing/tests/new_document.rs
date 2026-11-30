@@ -81,3 +81,29 @@ fn a_new_document_saves_as_the_blank_package() {
     let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     assert_eq!(parts(&saved), parts(&crate::docx::blank::blank_docx()));
 }
+
+#[test]
+fn built_in_note_separators_are_those_the_reader_makes() {
+    use crate::docx::{NoteKind, NoteSeparator};
+    let bare = |b: &[crate::docx::Block]| {
+        b.iter()
+            .map(|b| match b {
+                crate::docx::Block::Para(p) => (p.style.clone(), p.mark.clone(), p.inlines.clone()),
+                crate::docx::Block::Table(_) => panic!("a table"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut paths = Vec::new();
+    crate::layout::tests::output::fixtures(&crate::layout::tests::output::root().join("fixtures"), &mut paths);
+    for path in paths {
+        let Ok((doc, session)) = crate::docx::read_editable(&std::fs::read(&path).expect("reads")) else { continue };
+        let source = session.source.expect("a source");
+        for kind in [NoteKind::Foot, NoteKind::End] {
+            for part in [NoteSeparator::Separator, NoteSeparator::Continuation] {
+                let read = source.separator_defaults.get(&part.key(kind)).expect("read");
+                let made = doc.built_in_separator(kind, part).expect("made");
+                assert_eq!(bare(read), bare(&made), "{}: {}", path.display(), part.key(kind));
+            }
+        }
+    }
+}

@@ -7,11 +7,11 @@ use crate::definitions::{Definitions, ListHolders, StyleHolders, TypedDefs};
 use crate::format::builtin::{BUILT_IN, definition};
 use crate::format::cascade::{Cascade, Rules};
 use crate::format::{
-    CharProps, Defaults, DefaultsDef, DefinedIn, FontRef, LangProps, LineRule, Lists, ParaProps, ScriptFonts, Style, StyleDef, StyleEntry,
-    StyleSheet, ThemeColours, ThemeFonts,
+    CharProps, Defaults, DefaultsDef, DefinedIn, FontRef, Jc, LangProps, LineRule, Lists, ParaDirect, ParaProps, ScriptFonts, Style, StyleDef,
+    StyleEntry, StyleSheet, ThemeColours, ThemeFonts,
 };
 use crate::graphic::theme::{ColourMap, Theme};
-use crate::model::{Block, Columns, Document, NoteProps, Paragraph, Section, SectionBreak, Settings};
+use crate::model::{Block, Columns, Document, Inline, NoteKind, NoteProps, NoteSeparator, Paragraph, Section, SectionBreak, Settings};
 use crate::origin::Origin;
 use crate::policy::LayoutPolicy;
 use crate::section::VerticalAlignment;
@@ -49,6 +49,45 @@ impl Document {
             definitions: Some(Rc::new(res)),
             ..Document::default()
         }
+    }
+}
+
+impl Document {
+    /// Word's built-in separator story `part` of notes of `kind`, in this document's styles: one left-aligned,
+    /// single-spaced paragraph with no spacing or indents, holding the line; `None` for the continuation notice, which
+    /// has none, or a document without styles.
+    pub fn built_in_separator(&self, kind: NoteKind, part: NoteSeparator) -> Option<Vec<Block>> {
+        let continuation = match part {
+            NoteSeparator::Separator => false,
+            NoteSeparator::Continuation => true,
+            NoteSeparator::Notice => return None,
+        };
+        let c = self.definitions.as_deref()?.cascade();
+        let props = ParaProps {
+            align: Some(Jc::Left),
+            indent_left: Some(0.0),
+            indent_right: Some(0.0),
+            indent_first: Some(0.0),
+            space_before: Some(0.0),
+            space_after: Some(0.0),
+            line: Some(240.0),
+            line_rule: Some(LineRule::Auto),
+            ..ParaProps::default()
+        };
+        let mut para = c.paragraph(&props, None, None);
+        para.style.direct = ParaDirect::typed(Rc::new(props));
+        let run = Rc::new(c.run_style(&c.run_props(&para.base, &CharProps::default())));
+        let line = Inline::Separator { continuation, full: continuation && kind == NoteKind::End, run };
+        Some(vec![Block::Para(Paragraph {
+            mark: Rc::new(c.run_style(&para.base)),
+            style: Rc::new(para.style),
+            list: None,
+            inlines: vec![line],
+            origin: Origin::NONE,
+            id: crate::ident::next_para_id(),
+            controls: Vec::new(),
+            div: None,
+        })])
     }
 }
 
