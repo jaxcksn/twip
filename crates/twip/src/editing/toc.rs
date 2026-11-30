@@ -1705,7 +1705,8 @@ impl Editor {
         let width = self.text_width(container);
         let right = ((width * 20.0).round() as i64 - 10).max(0);
         let figures = o.captions.is_some();
-        let start = FieldEdge::Start { code: code.to_string(), lock: false, dirty: false, view: FieldView::Result }.inline(like.mark.clone());
+        // The start in the formatting of the paragraph it leads
+        let start = |run: &Run| FieldEdge::Start { code: code.to_string(), lock: false, dirty: false, view: FieldView::Result }.inline(run.clone());
         let mut out: Vec<Block> = Vec::with_capacity(entries.len().max(1));
         for e in entries {
             let style = if figures && !e.from_field { "TableofFigures".to_string() } else { format!("TOC{}", e.level.clamp(1, 9)) };
@@ -1763,14 +1764,14 @@ impl Editor {
                 inlines = linked;
             }
             if out.is_empty() {
-                inlines.insert(0, start.clone());
+                inlines.insert(0, start(&base));
             }
             p.inlines = inlines;
             out.push(Block::Para(p));
         }
         if out.is_empty() {
             let mut p = self.new_para(ParaProps::default(), &[(none_found(figures).to_string(), None, true)], container, like);
-            p.inlines.insert(0, start);
+            p.inlines.insert(0, start(&p.mark));
             out.push(Block::Para(p));
         }
         out

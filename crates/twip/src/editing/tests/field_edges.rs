@@ -430,3 +430,25 @@ fn a_made_edge_saves_in_its_formatting() {
     let again = Editor::open(&saved, fonts()).unwrap();
     assert!(end(&again).is_some_and(|r| r.bold), "still bold");
 }
+
+#[test]
+fn a_new_table_of_contents_starts_in_its_first_paragraph_formatting() {
+    let doc = format!("{}{}", para("Heading1", "One"), para("Heading1", "Two"));
+    let mut e = Editor::open(&doc_with(&doc, HEADINGS), fonts()).unwrap();
+    let ps = texts_ids(&e);
+    e.select_between((ps[0], Unit(0)), (ps[0], Unit(0)), fonts());
+    e.insert_table_of_contents(&TocOptions::word_default(), TocLook::default(), &TocFrame::default(), fonts());
+    let start = |e: &Editor| {
+        paras(body(e)).iter().find_map(|p| {
+            p.inlines.iter().find_map(|i| match i {
+                Inline::FieldEdge { edge, run } if matches!(edge.kind, FieldEdge::Start { .. }) => Some((run.clone(), p.mark.clone())),
+                _ => None,
+            })
+        })
+    };
+    let (run, mark) = start(&e).expect("a start");
+    assert!(run.layout_eq(&mark), "in its paragraph's formatting, not the heading's:\n{run:?}\n{mark:?}");
+    let saved = crate::docx::write::save(e.document(), e.docx()).unwrap();
+    let (again, _) = start(&Editor::open(&saved, fonts()).unwrap()).expect("a start");
+    assert!(again.layout_eq(&run), "saved as it is");
+}
