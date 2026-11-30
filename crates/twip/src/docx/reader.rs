@@ -4229,7 +4229,7 @@ fn control_props(pr: Option<Node>, xml: &str) -> ControlProps {
                         storage: v("storeMappedDataAs").and_then(date_storage),
                         full_date: attr(c, "fullDate").map(str::to_string),
                     },
-                    raw(),
+                    self::raw(c).to_string(),
                 ));
             }
             "dropDownList" | "comboBox" => {

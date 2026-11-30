@@ -383,6 +383,20 @@ mod tests {
     }
 
     #[test]
+    fn a_date_read_in_prefixes_bound_above_it_is_set_in_place() {
+        let body = format!(
+            r#"<w:p><w:sdt xmlns:d="{W}" xmlns:x="urn:x"><w:sdtPr><d:date x:keep="1" d:fullDate="2026-01-01T00:00:00Z"><d:dateFormat d:val="d"/></d:date></w:sdtPr><w:sdtContent><w:r><w:t>1</w:t></w:r></w:sdtContent></w:sdt></w:p>"#
+        );
+        let doc = crate::docx::read(&crate::layout::tests::shapes::bytes(&body).expect("a package")).expect("reads");
+        let mut props = doc.controls.values().next().expect("a control").props.clone();
+        let ControlKind::Date { format, .. } = &mut props.kind else { panic!("a date: {:?}", props.kind) };
+        *format = "d MMM".into();
+        let out = date_xml(&cx(), &props);
+        assert!(out.contains(r#"x:keep="1""#) && out.contains(r#"<d:dateFormat d:val="d MMM"/>"#), "{out}");
+        assert!(cx().parse(&out, |_, el| el.tag_name().namespace() == Some(W)).unwrap_or(false), "{out}");
+    }
+
+    #[test]
     fn a_dates_full_date_is_replaced_whatever_its_quotes() {
         let date = |full: Option<&str>| ControlKind::Date {
             format: "M/d/yyyy".into(),
