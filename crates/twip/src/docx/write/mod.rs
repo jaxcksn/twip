@@ -48,9 +48,10 @@ use props::{Cx, Props};
 
 pub use generate::{GenerateError, generate};
 
-/// The edited document as package bytes: the original package when nothing changed.
+/// The edited document as package bytes: the original package when nothing changed; a document read from no package,
+/// every part written from the model ([`generate`]).
 pub fn save(doc: &Document, session: &Session) -> Result<Vec<u8>, String> {
-    let src = session.source.as_ref().ok_or("the document was not read for editing")?;
+    let Some(src) = session.source.as_ref() else { return generate::generate(doc).map_err(|e| e.to_string()) };
     let parts = edited_parts(doc, session)?;
     if parts.is_empty() && session.removed_data.is_empty() {
         return Ok(src.package.clone());

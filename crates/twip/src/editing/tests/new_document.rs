@@ -1,6 +1,7 @@
 //! A new document: built from built-in defaults, as the blank package reads
 
 use super::super::Editor;
+use super::super::commands::{Command, Outcome};
 use super::super::inspect::inspect;
 use super::fonts;
 
@@ -49,4 +50,34 @@ fn a_new_document_resolves_as_the_blank_package_reads() {
     assert_eq!(format!("{:?}", read.settings), format!("{:?}", new.settings), "the settings");
     assert_eq!(format!("{:?}", read.theme), format!("{:?}", new.theme), "the theme");
     assert_eq!(read.line_number_run, new.line_number_run, "line numbers");
+}
+
+#[test]
+fn a_new_document_edited_saves_and_reads_back_as_it_was() {
+    let mut e = Editor::with_document(crate::docx::Document::new(), fonts());
+    e.complete(fonts());
+    assert!(matches!(e.execute(Command::InsertText("Typed.".into()), fonts()), Outcome::Changed(_)));
+    let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
+    let mut back = Editor::open(&saved, fonts()).expect("reads back");
+    assert_eq!(dump(&mut back), dump(&mut e));
+}
+
+/// A package's parts, by name.
+fn parts(pkg: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(pkg)).expect("a package");
+    (0..z.len())
+        .map(|i| {
+            let mut f = z.by_index(i).expect("a part");
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut bytes).expect("reads");
+            (f.name().expect("a name").to_string(), bytes)
+        })
+        .collect()
+}
+
+#[test]
+fn a_new_document_saves_as_the_blank_package() {
+    let e = Editor::with_document(crate::docx::Document::new(), fonts());
+    let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
+    assert_eq!(parts(&saved), parts(&crate::docx::blank::blank_docx()));
 }
