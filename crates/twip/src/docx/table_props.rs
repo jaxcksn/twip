@@ -1021,6 +1021,8 @@ fn written_over<K: Kind>(p: &K::Props, colours: &ThemeColours, cx: &Cx, origin: 
             match sides_over::<K>(was, key, p, &sides, &mut out) {
                 Some(x) if first => props.set(key, x),
                 Some(x) => props.set_last(key, x),
+                // An earlier duplicate stays behind an empty last
+                None if !first && props.kids.iter().filter(|(n, _)| n == key).nth(1).is_some() => props.set_last(key, format!("<{}{key}/>", cx.w)),
                 None => props.remove(key),
             }
             continue;
@@ -1839,6 +1841,22 @@ mod tests {
         e.border(TableSide::Top, None);
         let edited = held.edit(e);
         assert_eq!(edited.xml(&colours, &cx).as_deref(), Some(r#"<w:tcPr><w:tcBorders><x:mine/></w:tcBorders></w:tcPr>"#));
+    }
+
+    #[test]
+    fn the_last_side_removed_in_part_keeps_an_earlier_duplicate_behind_it() {
+        let cx = cx();
+        let colours = ThemeColours::default();
+        let earlier = r#"<w:tcBorders><w:left w:val="double" w:sz="4" w:space="0" w:color="auto"/><x:mine/></w:tcBorders>"#;
+        let x = format!(r#"<w:tcPr>{earlier}<w:tcBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tcBorders></w:tcPr>"#);
+        let held = CellDirect::from_xml(Some(&x), &cx);
+        let mut e = CellEdit::new((**held.get()).clone());
+        e.border(TableSide::Top, None);
+        let edited = held.edit(e);
+        let xml = edited.xml(&colours, &cx).expect("properties");
+        assert_eq!(xml, format!("<w:tcPr>{earlier}<w:tcBorders/></w:tcPr>"));
+        let again = cx.parse(&xml, |_, el| CellDirect::parse(el)).expect("parses");
+        assert_eq!(again.borders, Default::default());
     }
 
     #[test]
