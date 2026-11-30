@@ -328,7 +328,7 @@ pub(super) fn with_attr_text(tag: &str, name: &str, v: &str) -> String {
 /// Word 2010's and 2012's with their prefix, any other with its namespace.
 pub(super) fn props_key(name: &QName) -> String {
     match &*name.ns {
-        W | "" => name.local.to_string(),
+        W => name.local.to_string(),
         W14 => format!("w14:{}", name.local),
         super::xml::W15 => format!("w15:{}", name.local),
         ns => format!("{{{ns}}}{}", name.local),
