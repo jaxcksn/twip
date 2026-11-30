@@ -7,6 +7,7 @@
     reuse      layout reuse counts over a fixed edit script (`TWIP_REUSE_OUT`)
     alloc      allocations and model heap per load and per keystroke (`TWIP_ALLOC_OUT`); printed, not a gate
     stripped   what saving with every source anchor dropped loses (`TWIP_STRIPPED_OUT`); printed, not a gate
+    generated  what generating with no source package loses (`TWIP_GENERATED_OUT`); printed, not a gate
 
 Saved packages are compared byte for byte; a package that differs is compared again part by part with the two
 things no build controls masked: wall-clock times (revision, comment and property dates), content controls'
@@ -40,21 +41,23 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 WORK = REPO / "target" / "ab"
 FIXTURES = REPO / "crates" / "twip" / "tests" / "fixtures"
-ALL = ["geometry", "saves", "fidelity", "scenarios", "reuse", "alloc", "stripped"]
+ALL = ["geometry", "saves", "fidelity", "scenarios", "reuse", "alloc", "stripped", "generated"]
 TESTS = {
     "fidelity": "tests::fidelity",
     "scenarios": "editing::tests::scenarios",
     "reuse": "editing::tests::reuse",
     "alloc": "tests::allocations::allocations_per_load_and_per_keystroke",
     "stripped": "editing::tests::stripped",
+    "generated": "editing::tests::stripped",
 }
-REPORTS = {"alloc", "stripped"}
+REPORTS = {"alloc", "stripped", "generated"}
 HOOKS = {
     "fidelity": "TWIP_FIDELITY_OUT",
     "scenarios": "TWIP_SCENARIO_OUT",
     "reuse": "TWIP_REUSE_OUT",
     "alloc": "TWIP_ALLOC_OUT",
     "stripped": "TWIP_STRIPPED_OUT",
+    "generated": "TWIP_GENERATED_OUT",
 }
 
 
@@ -107,6 +110,7 @@ def produce(side, src, what):
             TWIP_REUSE_OUT=str(out / "reuse.txt"),
             TWIP_ALLOC_OUT=str(out / "alloc.txt"),
             TWIP_STRIPPED_OUT=str(out / "stripped.txt"),
+            TWIP_GENERATED_OUT=str(out / "generated.txt"),
         )
         code = sh(["cargo", "nextest", "run", "-p", "twip", "--lib", "--no-fail-fast", *tests], src, env, check=False)
         (out / "tests.status").write_text(str(code), encoding="utf-8")
@@ -191,7 +195,7 @@ def differences(a, b):
 def report(what, base_src):
     """Compares what target/ab/base and target/ab/head hold; true when any gated output differs or is missing."""
     failed = False
-    paths = {"geometry": "geometry", "saves": "saves", "fidelity": "fidelity", "scenarios": "scenarios", "reuse": "reuse.txt", "alloc": "alloc.txt", "stripped": "stripped.txt"}
+    paths = {"geometry": "geometry", "saves": "saves", "fidelity": "fidelity", "scenarios": "scenarios", "reuse": "reuse.txt", "alloc": "alloc.txt", "stripped": "stripped.txt", "generated": "generated.txt"}
     for w in what:
         a, b = WORK / "base" / paths[w], WORK / "head" / paths[w]
         if not a.exists():
