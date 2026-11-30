@@ -431,7 +431,7 @@ impl Resolver {
             (again.frame, again.in_frame) = (None, true);
         }
         again.change = was.change.as_ref().map(|c| {
-            let mut previous = match (c.properties, &c.numbering_change.0) {
+            let mut previous = match (c.properties, &c.numbering_change) {
                 (false, Some(_)) => ParaStyle { change: None, ..again.clone() },
                 _ => self.para_from_xml(c.properties.then(|| c.previous.direct.as_read().map(|x| &**x)).flatten(), region, cx).style,
             };

@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
+use crate::foreign::Foreign;
 use crate::format::{Border, CellDirect, ExceptionsDirect, Jc, Look, RowDirect, TableDirect, Width};
 use crate::model::{
     Block, Cell, HeightRule, Origin, PageSetup, ParaStyle, Paragraph, Raw, Row, Run, RunStyle, Section, SectionPage, Table, VMerge, VerticalAlignment,
@@ -306,14 +307,15 @@ pub struct ParaChange {
     pub previous: Rc<ParaStyle>,
     /// It records earlier properties (a `w:pPrChange`), not only a list's numbering change.
     pub properties: bool,
-    /// `w:numberingChange` in the paragraph's `w:numPr`, as written.
-    pub numbering_change: Raw,
+    /// A list's numbering change (`w:numberingChange` in the paragraph's `w:numPr`): nothing reads it, kept as the
+    /// adapter that read it read it.
+    pub numbering_change: Option<Rc<Foreign>>,
 }
 
 impl ParaChange {
     /// Whether it is a list's numbering change alone, without a `w:pPrChange`.
     pub fn numbering_only(&self) -> bool {
-        !self.properties && self.numbering_change.0.is_some()
+        !self.properties && self.numbering_change.is_some()
     }
 }
 

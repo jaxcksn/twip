@@ -1657,7 +1657,8 @@ impl Reader {
             }
             None => current.clone(),
         };
-        Some(Rc::new(ParaChange { mark, previous: Rc::new(previous), properties: change.is_some(), numbering_change: Raw(numbering.map(raw)) }))
+        let numbering_change = numbering.map(|n| Rc::new(super::foreign::read(raw(n), n.descendants(), false)));
+        Some(Rc::new(ParaChange { mark, previous: Rc::new(previous), properties: change.is_some(), numbering_change }))
     }
 
     /// Whether comment `id` exists; a missing one is reported once.

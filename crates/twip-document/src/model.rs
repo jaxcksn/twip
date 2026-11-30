@@ -632,7 +632,7 @@ impl ParaStyle {
                     x.mark == y.mark
                         && x.properties == y.properties
                         && (!x.properties || x.previous.direct.authored_eq(&y.previous.direct))
-                        && x.numbering_change.0 == y.numbering_change.0
+                        && x.numbering_change == y.numbering_change
                 }
                 _ => false,
             }

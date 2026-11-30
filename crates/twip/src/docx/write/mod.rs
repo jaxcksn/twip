@@ -3697,9 +3697,9 @@ impl<'a, 'i> Saver<'a, 'i> {
                     let earlier = super::model::Raw(earlier.map(|x| Rc::from(&*x)));
                     pr.set("pPrChange", revisions::change(&self.w, "pPrChange", "pPr", &c.mark, &earlier, self.people));
                 }
-                if let (Some(nc), Some(num)) = (c.numbering_change.0.as_deref(), pr.get("numPr")) {
+                if let (Some(nc), Some(num)) = (c.numbering_change.as_deref(), pr.get("numPr")) {
                     let mut n = Props::parse(Some(num), "numPr", &self.cx);
-                    n.set("numberingChange", nc.to_string());
+                    n.set("numberingChange", revisions::remainder(nc, &self.cx));
                     if let Some(x) = n.xml() {
                         pr.set("numPr", x);
                     }

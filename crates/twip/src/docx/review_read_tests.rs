@@ -235,7 +235,7 @@ fn moves_pair_by_name() {
     assert_eq!(mark(&ps[3].mark.rev.ins), Some((MarkKind::MoveTo, Some("move123".into()))));
     // A numbering change alone.
     let n = ps[5].style.change.as_ref().expect("a numbering change");
-    assert!(n.numbering_change.0.as_deref().is_some_and(|x| x.contains("w:original=\"%1.\"")));
+    assert!(n.numbering_change.as_deref().is_some_and(|x| x.payload.contains("w:original=\"%1.\"")));
     assert!(!n.properties);
     assert_eq!(who(&doc, &n.mark), C);
     assert!(docx.diagnostics.warnings.is_empty(), "{:?}", docx.diagnostics);
