@@ -141,6 +141,7 @@ fn same_props(a: &Section, b: &Section) -> bool {
         rtl_gutter,
         footnote_columns,
         form_protected,
+        kept: _,
         blocks: _,
         change,
         origin: _,

@@ -60,6 +60,7 @@ fn section(blocks: Vec<Block>) -> Section {
         rtl_gutter: false,
         footnote_columns: 0,
         form_protected: true,
+        kept: Default::default(),
         blocks,
         change: None,
         origin: crate::docx::Origin::NONE,
@@ -821,10 +822,10 @@ fn a_built_table_and_page_setup_generate_a_package_that_reads_back_the_same() {
 #[test]
 fn generating_names_what_it_cannot_write() {
     let unsupported = |d: &Document| crate::docx::write::generate(d).expect_err("not generated");
-    // A section change whose earlier properties hold what the model doesn't (the paper's tray)
-    let earlier = r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:sectPrChange w:id="1" w:author="A"><w:sectPr><w:pgSz w:w="15840" w:h="12240"/><w:paperSrc w:first="1"/></w:sectPr></w:sectPrChange></w:sectPr></w:pPr></w:p><w:p/>"#;
-    let doc = crate::docx::read(&with_strong_style(earlier)).expect("reads");
-    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a section's earlier properties kept as read"));
+    // A line grid off the twentieths of a point a `w:docGrid` holds
+    let mut doc = built();
+    doc.sections[0].line_grid = Some(1000);
+    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a line grid"));
     // A tracked row, which is written
     let table = r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:trPr><w:ins w:id="1" w:author="A"/></w:trPr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>"#;
     crate::docx::write::generate(&crate::docx::read(&with_strong_style(table)).expect("reads")).expect("a tracked row generates");
@@ -2568,4 +2569,47 @@ fn divisions_and_frames_generate_a_package_that_reads_back_the_same() {
     let mut back = Editor::open(&bytes, fonts).expect("reads back");
     assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
     assert_eq!(frames_and_divisions(back.document()), held, "the same frames and divisions");
+}
+
+/// A section whose settings hold what the model doesn't type (a paper tray, right-to-left order, and printer settings
+/// named by relationship), with a line grid and the gutter on the right, and a tracked change whose earlier settings
+/// hold others and another grid.
+fn with_kept_settings() -> Editor {
+    let body = concat!(
+        r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="360"/>"#,
+        r#"<w:paperSrc w:first="1" w:other="2"/><w:bidi/><w:rtlGutter/><w:docGrid w:type="lines" w:linePitch="360"/><w:printerSettings r:id="rId99"/>"#,
+        r#"<w:sectPrChange w:id="1" w:author="A" w:date="2024-01-01T00:00:00Z"><w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/>"#,
+        r#"<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:paperSrc w:first="3"/><w:docGrid w:type="lines" w:linePitch="400"/></w:sectPr></w:sectPrChange>"#,
+        r#"</w:sectPr></w:pPr><w:r><w:t>First section</w:t></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p>"#,
+    );
+    Editor::open(&with_strong_style(body), fonts()).expect("reads")
+}
+
+/// The section with settings the model doesn't type, generated: the schema check validates it.
+pub(crate) fn generated_kept_settings_package() -> Vec<u8> {
+    crate::docx::write::generate(with_kept_settings().document()).expect("generates")
+}
+
+/// Generated, the section and its tracked change read back with their settings, but the printer settings, which are
+/// reported as left out.
+#[test]
+fn a_section_s_kept_settings_generate_in_it_and_before_its_change() {
+    let fonts = fonts();
+    let mut e = with_kept_settings();
+    let settings = |d: &Document| {
+        let s = &d.sections[0];
+        let kept = |k: &[crate::docx::model::Foreign]| k.iter().map(|f| f.payload.to_string()).collect::<Vec<_>>();
+        let c = s.change.as_deref().expect("a tracked change");
+        (kept(&s.kept), s.line_grid, s.rtl_gutter, kept(&c.previous_kept), c.previous_grid)
+    };
+    let (kept, grid, rtl, earlier, earlier_grid) = settings(e.document());
+    assert_eq!(kept, [r#"<w:paperSrc w:first="1" w:other="2"/>"#, "<w:bidi/>", r#"<w:printerSettings r:id="rId99"/>"#]);
+    assert_eq!(earlier, [r#"<w:paperSrc w:first="3"/>"#]);
+    assert!(grid.is_some() && rtl && earlier_grid.0.is_some() && earlier_grid.0 != grid && !earlier_grid.1, "{grid:?} {earlier_grid:?}");
+    let (bytes, dropped) = crate::docx::write::generate_reporting(e.document()).expect("generates");
+    assert!(dropped.len() == 1 && dropped[0].1.contains("printerSettings"), "{dropped:?}");
+    let mut back = Editor::open(&bytes, fonts).expect("reads back");
+    assert_eq!(settings(back.document()), (kept[..2].to_vec(), grid, rtl, earlier, earlier_grid), "the same settings, but the printer's");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    crate::docx::write::generate(back.document()).expect("generates again");
 }
