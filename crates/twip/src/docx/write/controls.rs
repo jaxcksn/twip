@@ -167,11 +167,14 @@ fn date_storage_xml(cx: &Cx, mut x: String, calendar: Option<&str>, storage: Opt
 }
 
 /// A `w:date` with the full date `want` (its `w:fullDate`, any prefix, else one in no namespace, replaced), or without
-/// one, in the element's own prefix; `None` when it doesn't read in the part `cx` describes.
+/// one (neither), in the element's own prefix; `None` when it doesn't read in the part `cx` describes.
 fn with_full_date(cx: &Cx, xml: &str, want: Option<&str>) -> Option<String> {
-    let (have, end) = read(cx, xml, |el, base| {
-        let have = own_attr(el, "fullDate").map(|a| (Some(a.value()) == want, a.range().start - base..a.range().end - base));
-        Some((have, tag_end(xml)?))
+    let (have, gone, end) = read(cx, xml, |el, base| {
+        let at = |a: roxmltree::Attribute| a.range().start - base..a.range().end - base;
+        let have = own_attr(el, "fullDate").map(|a| (Some(a.value()) == want, at(a)));
+        let gone: Vec<_> =
+            el.attributes().filter(|a| want.is_none() && a.name() == "fullDate" && a.namespace().is_none_or(|ns| ns == W)).map(at).collect();
+        Some((have, gone, tag_end(xml)?))
     })?;
     match &have {
         Some((true, _)) => return Some(xml.to_string()),
@@ -181,7 +184,10 @@ fn with_full_date(cx: &Cx, xml: &str, want: Option<&str>) -> Option<String> {
     let mut head = xml[..end].to_string();
     let at = name_end(&head);
     let prefix = head[1..at].split_once(':').map_or(String::new(), |(p, _)| format!("{p}:"));
-    if let Some((_, r)) = have {
+    let mut cut: Vec<_> = have.map(|(_, r)| r).into_iter().chain(gone).collect();
+    cut.sort_unstable_by_key(|r| std::cmp::Reverse(r.start));
+    cut.dedup();
+    for r in cut {
         head.replace_range(head[..r.start].trim_end().len()..r.end, "");
     }
     if let Some(f) = want {
@@ -366,6 +372,14 @@ mod tests {
             date_xml(&cx(), &props),
             r#"<w:date w:fullDate="2027-02-03T00:00:00Z" x:fullDate="1999-01-01T00:00:00Z" xmlns:x="urn:x"><w:dateFormat w:val="d"/></w:date>"#
         );
+        // Cleared: the main namespace's in any prefix and the one in none go
+        let x = r#"<w:date fullDate="2025-01-01T00:00:00Z" x:fullDate="1999-01-01T00:00:00Z" q:fullDate="2026-01-01T00:00:00Z" xmlns:x="urn:x"><w:dateFormat w:val="d"/></w:date>"#;
+        let props = ControlProps {
+            kind: date(None),
+            kind_xml: Some(KindXml { xml: x.into(), kind: date(Some("2026-01-01T00:00:00Z")) }),
+            ..ControlProps::default()
+        };
+        assert_eq!(date_xml(&cx(), &props), r#"<w:date x:fullDate="1999-01-01T00:00:00Z" xmlns:x="urn:x"><w:dateFormat w:val="d"/></w:date>"#);
     }
 
     #[test]
