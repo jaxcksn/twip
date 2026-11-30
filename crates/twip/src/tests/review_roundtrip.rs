@@ -744,3 +744,25 @@ fn a_numbering_change_alone_is_written_without_earlier_properties() {
     let (again, _) = read_editable(&saved).expect("reads back");
     assert!(numbered(&again.sections[0].blocks[0]), "{:?}", again.sections[0].blocks[0]);
 }
+
+/// A paragraph moved with changes tracked: its marks, moved away and to, stay in their moves when saved.
+#[test]
+fn a_moved_paragraphs_mark_stays_in_its_move() {
+    let fonts = crate::editing::tests::fonts();
+    let mut e = crate::editing::Editor::open(&fixture("FX-TEXT.docx"), fonts).expect("opens");
+    assert!(e.set_tracking(true), "tracking");
+    let Block::Para(p) = &e.document().sections[0].blocks[0] else { panic!("a paragraph") };
+    e.select_range(crate::layout::ParaId(p.id), crate::layout::Unit(0), crate::layout::Unit(0), fonts);
+    let down: crate::editing::commands::Command =
+        serde_json::from_value(serde_json::json!({ "type": "moveParagraphs", "value": "down" })).expect("a command");
+    e.execute(down, fonts);
+    let moves = |d: &Document| {
+        let name = |m: &Option<Rc<RevisionMark>>| m.as_ref().and_then(|m| m.move_name.clone());
+        let paras = d.sections[0].blocks.iter().filter_map(|b| if let Block::Para(p) = b { Some(p) } else { None });
+        paras.map(|p| (name(&p.mark.rev.del), name(&p.mark.rev.ins))).filter(|m| *m != (None, None)).collect::<Vec<_>>()
+    };
+    assert_eq!(moves(e.document()).len(), 2, "moved away and to");
+    let saved = write::save(e.document(), e.docx()).expect("saves");
+    let (again, _) = read_editable(&saved).expect("reads back");
+    assert_eq!(moves(&again), moves(e.document()));
+}

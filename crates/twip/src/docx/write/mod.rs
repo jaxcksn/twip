@@ -4272,6 +4272,10 @@ struct Emit<'s, 'a, 'i> {
     prs: Vec<(Range<usize>, String)>,
     /// Fresh markers written so far ([`Cur::fresh`]).
     fresh_written: usize,
+    /// Each output paragraph's mark's moves away and to (their names), and the markers after its last unit that end
+    /// them, written after it: a moved mark is inside its move's range.
+    mark_moves: Vec<[Option<Rc<str>>; 2]>,
+    after_para: String,
 }
 
 /// The main namespace prefix an edge's runs were written in (`w:`).
@@ -4792,6 +4796,14 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
             unwrap,
             prs,
             fresh_written: 0,
+            mark_moves: ps
+                .iter()
+                .map(|p| {
+                    let moved = |m: &Option<Rc<RevisionMark>>, kind| m.as_ref().filter(|m| m.kind == kind).and_then(|m| m.move_name.clone());
+                    [moved(&p.mark.rev.del, crate::docx::review::MarkKind::MoveFrom), moved(&p.mark.rev.ins, crate::docx::review::MarkKind::MoveTo)]
+                })
+                .collect(),
+            after_para: String::new(),
         };
         // Hidden marks are kept only while no paragraph mark comes or goes (they would mark the wrong paragraph).
         let stable = e.ins.iter().flatten().all(|&j| e.cur[j].run.is_some()) && e.orig.iter().zip(&e.kept).all(|(o, k)| o.key != MARK || k.is_some());
@@ -5209,6 +5221,10 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
                     let x = if start { control_open(&self.s.cx, id, c) } else { control_close(&self.s.cx, c) };
                     self.out.push_str(&x);
                 }
+                Marker::Range(r) if self.cur[j].run.is_none() && self.ends_mark_move(&r) => {
+                    let x = self.range_xml(&r);
+                    self.after_para.push_str(&x);
+                }
                 Marker::Range(r) => {
                     self.flush();
                     let level = self.stack.iter().rposition(|o| o.run).unwrap_or(self.stack.len());
@@ -5262,6 +5278,16 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
                 }
             }
         }
+    }
+
+    /// Whether `r` ends a move the mark of the paragraph being written is in.
+    fn ends_mark_move(&self, r: &RangeMark) -> bool {
+        let k = match r.kind {
+            RangeKind::MoveFromEnd => 0,
+            RangeKind::MoveToEnd => 1,
+            _ => return false,
+        };
+        r.name.is_some() && self.mark_moves.get(self.next).is_some_and(|m| m[k] == r.name)
     }
 
     /// A range marker written from the model; a move range's start with the author and date of its moved text.
@@ -5558,6 +5584,8 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
         self.open_to(0);
         let k = self.next.min(self.heads.len().saturating_sub(1));
         self.out.push_str(&self.heads[k].1);
+        let after = std::mem::take(&mut self.after_para);
+        self.out.push_str(&after);
         self.in_para = false;
         self.hidden = None;
         self.next += 1;
