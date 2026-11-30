@@ -248,8 +248,7 @@ impl Recording {
                 Some(c) => (c.previous.clone(), c.properties),
                 None => (Rc::new(ParaStyle { change: None, ..(**old).clone() }), true),
             };
-            (!same_para(&previous, &new))
-                .then(|| Rc::new(ParaChange { mark: self.fmt_mark(ids), previous, properties, numbering_change: Raw::default() }))
+            (!same_para(&previous, &new)).then(|| Rc::new(ParaChange { mark: self.fmt_mark(ids), previous, properties, numbering_change: None }))
         };
         if new.change == change { new } else { Rc::new(ParaStyle { change, ..(*new).clone() }) }
     }

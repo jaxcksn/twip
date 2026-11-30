@@ -4,7 +4,7 @@
 
 use super::props::{Cx, Props, esc};
 use crate::docx::char_props::RunXml;
-use crate::docx::model::{Raw, RunStyle, VMerge};
+use crate::docx::model::{Foreign, Raw, RunStyle, VMerge};
 use crate::docx::props::ThemeColours;
 use crate::docx::review::{CellMarkKind, CellRevisions, FormatChange, GridChange, MarkKind, People, RevisionMark, RowRevisions, TableChange};
 use crate::docx::table_props::PreviousXml;
@@ -29,6 +29,23 @@ pub(super) fn tag(m: &RevisionMark) -> &'static str {
         // Property changes are written by their own elements (`w:rPrChange`, ...); no run, mark or row slot holds one
         // (the integrity checks enforce it).
         MarkKind::Format => "ins",
+    }
+}
+
+/// A DOCX remainder (a list's numbering change) as written in the part `cx` describes: declaring on itself each binding
+/// its names use that the part's root doesn't give.
+pub(super) fn remainder(f: &Foreign, cx: &Cx) -> String {
+    let missing: Vec<(String, String)> =
+        f.bindings
+            .iter()
+            .filter(|(p, u)| {
+                if p.is_empty() { !(cx.w.is_empty() && **u == *crate::docx::xml::W) } else { cx.prefix_of(u).as_deref() != Some(&format!("{p}:")) }
+            })
+            .map(|(p, u)| (p.to_string(), u.to_string()))
+            .collect();
+    match crate::docx::foreign::declaring(f, &missing) {
+        Some(d) => d.payload.to_string(),
+        None => f.payload.to_string(),
     }
 }
 

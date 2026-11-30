@@ -17,13 +17,13 @@ use crate::docx::list_xml::ListXml;
 use crate::docx::list_xml::{ListDefDirect, ListDirect};
 use crate::docx::para_props::ParaDirect;
 use crate::docx::para_props::ParaXml;
-use crate::docx::review::{AuthorId, FormatChange, People, RevisionMark, TableChange};
+use crate::docx::review::{AuthorId, FormatChange, ParaChange, People, RevisionMark, TableChange};
 use crate::docx::style_xml::StyleDef;
 use crate::docx::style_xml::StyleEditError;
 use crate::docx::style_xml::StyleXml;
 use crate::docx::table_props::TableXml;
 use crate::docx::write::props::Cx;
-use crate::docx::{Block, Inline, Paragraph, Raw, ResourceId, Resources, Run, RunStyle};
+use crate::docx::{Block, Inline, Paragraph, ResourceId, Resources, Run, RunStyle};
 use crate::drawing::paint::Fill;
 use crate::drawing::{Shape, ShapeKind};
 use crate::format::{LevelProp, ListChoice, ListDef, ListDefId, ListDefProp, ListProp, ParaProp, ParaSet, Style, StyleProp, StyleSet};
@@ -307,12 +307,6 @@ impl Rebind {
         }
     }
 
-    fn raw(&self, r: &mut Raw) {
-        if let Some(x) = r.0.as_deref().and_then(|x| self.element(x)) {
-            r.0 = Some(x.into());
-        }
-    }
-
     fn string(&self, s: &mut String) {
         if let Some(x) = self.element(s) {
             *s = x;
@@ -348,16 +342,18 @@ impl Rebind {
         };
         each_block_of(blocks, refs, &mut |b| match b {
             Block::Para(p) => {
-                let needs = |r: &Raw| r.0.as_deref().is_some_and(|x| self.element(x).is_some());
                 let needs_direct = |d: &ParaDirect| d.origin_xml().is_some_and(|x| self.element(x).is_some());
-                let change = p.style.change.as_ref().is_some_and(|c| needs_direct(&c.previous.direct) || needs(&c.numbering_change));
+                let rebound = |c: &ParaChange| c.numbering_change.as_deref().and_then(|f| crate::docx::foreign::declaring(f, &self.0));
+                let change = p.style.change.as_deref().is_some_and(|c| needs_direct(&c.previous.direct) || rebound(c).is_some());
                 if needs_direct(&p.style.direct) || change {
                     let s = Rc::make_mut(&mut p.style);
                     self.direct(&mut s.direct);
                     if let Some(c) = &mut s.change {
                         let c = Rc::make_mut(c);
                         self.direct(&mut Rc::make_mut(&mut c.previous).direct);
-                        self.raw(&mut c.numbering_change);
+                        if let Some(f) = rebound(c) {
+                            c.numbering_change = Some(Rc::new(f));
+                        }
                     }
                 }
                 for i in &mut p.inlines {

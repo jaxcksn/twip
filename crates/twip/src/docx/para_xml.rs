@@ -171,7 +171,7 @@ pub fn again(res: &Definitions, was: &ParaStyle, mut again: ParaStyle, region: O
         (again.frame, again.in_frame) = (None, true);
     }
     again.change = was.change.as_ref().map(|c| {
-        let mut previous = match (c.properties, &c.numbering_change.0) {
+        let mut previous = match (c.properties, &c.numbering_change) {
             (false, Some(_)) => ParaStyle { change: None, ..again.clone() },
             (false, None) => resolve(res, &ParaProps::default(), None, region).style,
             (true, _) => {
@@ -216,7 +216,7 @@ pub fn again_typed(c: &Cascade, was: &ParaStyle, mut again: ParaStyle, region: O
         (again.frame, again.in_frame) = (None, true);
     }
     again.change = was.change.as_ref().map(|ch| {
-        let mut previous = match (ch.properties, &ch.numbering_change.0) {
+        let mut previous = match (ch.properties, &ch.numbering_change) {
             (false, Some(_)) => ParaStyle { change: None, ..again.clone() },
             (false, None) => c.paragraph(&ParaProps::default(), None, region).style,
             (true, _) => {
