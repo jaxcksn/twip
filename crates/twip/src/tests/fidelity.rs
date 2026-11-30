@@ -588,6 +588,7 @@ fn every_edit_keeps_every_construct() {
         std::fs::write(d.join("generated-data.docx"), crate::editing::tests::authored::generated_data_package()).expect("writes");
         std::fs::write(d.join("generated-revisions.docx"), crate::editing::tests::authored::generated_revisions_package()).expect("writes");
         std::fs::write(d.join("generated-fields.docx"), crate::editing::tests::authored::generated_fields_package()).expect("writes");
+        std::fs::write(d.join("generated-divisions.docx"), crate::editing::tests::authored::generated_divisions_package()).expect("writes");
     }
     let cases: Vec<(&Construct, &str, fn(&mut Editor, &Spot) -> Outcome)> = CONSTRUCTS
         .iter()

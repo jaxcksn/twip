@@ -2480,3 +2480,92 @@ fn read_text_objects_generate_a_package_that_reads_back_the_same() {
     let text = |e: &mut Editor| crate::layout::dump::page_text(&crate::layout::tests::layout(e.document(), fonts), e.document());
     assert_eq!(text(&mut e), text(&mut back), "laid out alike");
 }
+
+/// `pkg` with a web settings part holding `divs` (its `w:div` elements).
+fn with_divisions(pkg: Vec<u8>, divs: &str) -> Vec<u8> {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(pkg)).expect("a package");
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for k in 0..z.len() {
+        let mut f = z.by_index(k).expect("an entry");
+        let name = f.name().expect("a name").to_string();
+        let mut data = String::new();
+        f.read_to_string(&mut data).expect("text");
+        if name == "word/_rels/document.xml.rels" {
+            let rel = r#"<Relationship Id="rIdWeb" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/webSettings" Target="webSettings.xml"/>"#;
+            data = data.replacen("</Relationships>", &format!("{rel}</Relationships>"), 1);
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default()).expect("writes");
+        out.write_all(data.as_bytes()).expect("writes");
+    }
+    let w = crate::docx::xml::W;
+    out.start_file("word/webSettings.xml", zip::write::SimpleFileOptions::default()).expect("writes");
+    out.write_all(format!(r#"<w:webSettings xmlns:w="{w}"><w:divs>{divs}</w:divs></w:webSettings>"#).as_bytes()).expect("writes");
+    out.finish().expect("writes").into_inner()
+}
+
+/// Each paragraph of `d`'s body (its tables' too), its frame (its own, its anchor lock and the one it resolves to) and
+/// its division, with the formatting the divisions around it give it; each row's division; and the divisions.
+fn frames_and_divisions(d: &Document) -> Vec<String> {
+    let mut out: Vec<String> = all_paras(&d.sections[0].blocks)
+        .into_iter()
+        .map(|p| {
+            let own = p.style.direct.get();
+            let s = p.div.as_ref().map_or(&p.style, |e| e.over(&p.style));
+            format!(
+                "{:?} {:?} {:?} {:?} {} {} {} {} {:?}",
+                own.frame, own.frame_locked, p.style.frame, p.style.div, s.ind_left, s.ind_right, s.space_before, s.space_after, s.div_boxes
+            )
+        })
+        .collect();
+    for b in &d.sections[0].blocks {
+        if let Block::Table(t) = b {
+            out.extend(t.rows.iter().map(|r| format!("row {:?} {:?}", r.direct.get().division, r.div)));
+        }
+    }
+    let mut divs: Vec<_> = d.definitions.as_deref().expect("styles").cascade().divisions.iter().map(|(id, v)| format!("{id} {v:?}")).collect();
+    divs.sort();
+    out.extend(divs);
+    out
+}
+
+/// A document read with HTML divisions, nested and bordered (one in a theme colour), around paragraphs and a table's
+/// row, and a frame paragraph that stays in the flow (anchored to the text, last in the body) with its anchor locked.
+fn divided() -> Editor {
+    let divs = concat!(
+        r#"<w:div w:id="7"><w:marLeft w:val="1440"/><w:marRight w:val="720"/><w:marTop w:val="240"/><w:marBottom w:val="120"/>"#,
+        r#"<w:divBdr><w:top w:val="single" w:sz="12" w:space="6" w:color="1F4E79" w:themeColor="accent1" w:themeShade="80"/><w:bottom w:val="double" w:sz="4" w:space="1" w:color="FF0000"/></w:divBdr>"#,
+        r#"<w:divsChild><w:div w:id="8"><w:marLeft w:val="360"/><w:marRight w:val="0"/><w:marTop w:val="0"/><w:marBottom w:val="0"/></w:div></w:divsChild></w:div>"#,
+        r#"<w:div w:id="9"><w:marLeft w:val="-180"/><w:marRight w:val="180"/><w:marTop w:val="60"/><w:marBottom w:val="60"/></w:div>"#,
+    );
+    let body = concat!(
+        r#"<w:p><w:r><w:t>Before.</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:divId w:val="7"/></w:pPr><w:r><w:t>In the outer division.</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:divId w:val="8"/></w:pPr><w:r><w:t>In the inner one.</w:t></w:r></w:p>"#,
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:trPr><w:divId w:val="8"/></w:trPr><w:tc><w:p><w:r><w:t>A row in it.</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+        r#"<w:p><w:pPr><w:divId w:val="9"/></w:pPr><w:r><w:t>In another.</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:framePr w:w="2880" w:hSpace="180" w:wrap="around" w:vAnchor="text" w:hAnchor="page" w:x="1500" w:y="200" w:anchorLock="1"/></w:pPr><w:r><w:t>In a frame.</w:t></w:r></w:p>"#,
+    );
+    Editor::open(&with_divisions(with_strong_style(body), divs), fonts()).expect("reads")
+}
+
+/// The document with divisions and a frame, generated: the schema check validates it.
+pub(crate) fn generated_divisions_package() -> Vec<u8> {
+    crate::docx::write::generate(divided().document()).expect("generates")
+}
+
+/// Generated, the divisions are written in a new web settings part, and the divisions and the frame read back the same.
+#[test]
+fn divisions_and_frames_generate_a_package_that_reads_back_the_same() {
+    let fonts = fonts();
+    let mut e = divided();
+    let held = frames_and_divisions(e.document());
+    assert!(held.iter().any(|h| h.contains("Some(true) Some(FramePr")), "a frame in the flow, locked: {held:#?}");
+    assert!(held.iter().any(|h| h.starts_with("row Some(8)")), "{held:#?}");
+    assert!(held.iter().any(|h| h.contains("Accent(1)")), "{held:#?}");
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).expect("a package");
+    assert!(z.by_name("word/webSettings.xml").is_ok(), "a web settings part");
+    let mut back = Editor::open(&bytes, fonts).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    assert_eq!(frames_and_divisions(back.document()), held, "the same frames and divisions");
+}
