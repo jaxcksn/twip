@@ -136,6 +136,23 @@ fn permission_markers_between_paragraphs_are_kept_as_read() {
     }
 }
 
+/// A paragraph's permission markers are found by name and id however they are written: a removed range takes only
+/// its markers out.
+#[test]
+fn permission_markers_in_a_rebinding_paragraph_are_found_by_name_and_id() {
+    let v = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let para = |marks: bool| {
+        let (start, end) = if marks { (r#"<v:permStart w:id="1" w:edGrp="everyone"/>"#, "<w:permEnd w:id='&#49;'/>") } else { ("", "") };
+        format!(r#"<w:p xmlns:x="urn:x" xmlns:v="{v}">{start}<w:r><w:t>abc</w:t></w:r>{end}<w:r><x:keep/><w:t>d</w:t></w:r></w:p>"#)
+    };
+    let mut e = Editor::open(&blank_body(&para(true)), fonts()).expect("opens");
+    assert_eq!(inlines(&e).iter().filter_map(Inline::permission).collect::<Vec<_>>(), [(true, 1), (false, 1)]);
+    e.selection = Selection::Caret(at(&e, 0, 1));
+    assert!(matches!(e.execute(Command::RemoveEditableRanges, fonts()), super::super::commands::Outcome::Changed(_)));
+    let xml = main_part(&crate::docx::write::save(e.document(), e.docx()).expect("saves"));
+    assert!(xml.contains(&para(false)), "{xml}");
+}
+
 fn main_part(docx: &[u8]) -> String {
     use std::io::Read;
     let mut z = zip::ZipArchive::new(std::io::Cursor::new(docx)).expect("a zip");

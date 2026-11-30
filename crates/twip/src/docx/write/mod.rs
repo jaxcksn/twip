@@ -3445,8 +3445,12 @@ impl<'a, 'i> Saver<'a, 'i> {
                 srcs.iter().flat_map(|x| x.ranges.iter()).find_map(|r| self.xml[r.clone()].find(&*raw).map(|k| r.start + k..r.start + k + raw.len()))
             }
             Marker::Permission(p) => {
-                let raw = permission_xml(&self.cx, p);
-                srcs.iter().flat_map(|x| x.ranges.iter()).find_map(|r| self.xml[r.clone()].find(&raw).map(|k| r.start + k..r.start + k + raw.len()))
+                let el = range_element(p.kind);
+                nodes.find_map(|n| {
+                    n.descendants()
+                        .find(|d| is_w(*d, el) && attr(*d, "id").and_then(|v| v.trim().parse::<i64>().ok()) == Some(p.id))
+                        .map(|d| d.range())
+                })
             }
             _ => {
                 let (name, id) = m.element()?;
