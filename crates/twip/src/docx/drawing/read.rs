@@ -106,11 +106,11 @@ struct Props {
     fill: Option<Fill>,
     line: Option<Line>,
     effects: Option<EffectList>,
-    kept_3d: bool,
+    kept: Rc<[crate::document::foreign::Foreign]>,
 }
 
 fn props(sp_pr: Option<Node>, ctx: &mut Ctx, spans: &mut Spans) -> Props {
-    let Some(p) = sp_pr else { return Props { fill: None, line: None, effects: None, kept_3d: false } };
+    let Some(p) = sp_pr else { return Props { fill: None, line: None, effects: None, kept: Rc::default() } };
     let fill_el = p.children().filter(|c| c.is_element()).find(|c| {
         c.tag_name().namespace() == Some(A)
             && matches!(c.tag_name().name(), "noFill" | "solidFill" | "gradFill" | "pattFill" | "blipFill" | "grpFill")
@@ -123,8 +123,13 @@ fn props(sp_pr: Option<Node>, ctx: &mut Ctx, spans: &mut Spans) -> Props {
     let eff = a(p, "effectLst");
     spans.effects = eff.or_else(|| a(p, "effectDag")).map(|n| n.range());
     let effects = eff.map(paint::effect_list);
-    let kept_3d = a(p, "scene3d").is_some() || a(p, "sp3d").is_some() || a(p, "effectDag").is_some();
-    Props { fill, line, effects, kept_3d }
+    // An effect graph and 3-D, each as read
+    let kept = p
+        .children()
+        .filter(|c| c.tag_name().namespace() == Some(A) && matches!(c.tag_name().name(), "effectDag" | "scene3d" | "sp3d"))
+        .map(|c| crate::docx::foreign::read(c.document().input_text()[c.range()].into(), c.descendants(), false))
+        .collect();
+    Props { fill, line, effects, kept }
 }
 
 fn sp(n: Node, ctx: &mut Ctx) -> Shape {
@@ -136,7 +141,7 @@ fn sp(n: Node, ctx: &mut Ctx) -> Shape {
     spans.geom = sp_pr.and_then(|p| a(p, "prstGeom").or_else(|| a(p, "custGeom"))).map(|e| e.range());
     let (xfrm, ..) = xfrm_of(x);
     let geom = geometry(sp_pr, ctx);
-    let Props { fill, line, effects, kept_3d } = props(sp_pr, ctx, &mut spans);
+    let Props { fill, line, effects, kept } = props(sp_pr, ctx, &mut spans);
     let style = named(n, "style");
     spans.style = style.map(|s| s.range());
     let body = named(n, "bodyPr");
@@ -169,7 +174,7 @@ fn sp(n: Node, ctx: &mut Ctx) -> Shape {
             chain,
             text_box: nv_sp.is_some_and(|c| on(c.attribute("txBox"))),
             connector: named(n, "cNvCnPr").is_some(),
-            kept_3d,
+            kept,
             text_path: None,
         })),
         spans: Origin::new(spans),
@@ -185,7 +190,7 @@ fn pic(n: Node, ctx: &mut Ctx) -> Shape {
     spans.geom = sp_pr.and_then(|p| a(p, "prstGeom").or_else(|| a(p, "custGeom"))).map(|e| e.range());
     let (xfrm, ..) = xfrm_of(x);
     let geom = geometry(sp_pr, ctx);
-    let Props { line, effects, kept_3d, .. } = props(sp_pr, ctx, &mut spans);
+    let Props { line, effects, kept, .. } = props(sp_pr, ctx, &mut spans);
     let blip_fill = named(n, "blipFill");
     spans.blip = blip_fill.map(|b| b.range());
     let blip = blip_fill.map_or_else(|| paint::blip_fill(n, &mut |_| None), |b| paint::blip_fill(b, &mut |r| ctx.source.image(r)));
@@ -193,7 +198,7 @@ fn pic(n: Node, ctx: &mut Ctx) -> Shape {
     let mut nonvisual = nv_of(nv.and_then(|v| named(v, "cNvPr")));
     nonvisual.lock_aspect =
         nv.and_then(|v| named(v, "cNvPicPr")).and_then(|c| named(c, "picLocks")).is_some_and(|l| on(l.attribute("noChangeAspect")));
-    Shape { nv: nonvisual, xfrm, kind: ShapeKind::Pic(Box::new(PicShape { geom, blip, line, effects, kept_3d })), spans: Origin::new(spans) }
+    Shape { nv: nonvisual, xfrm, kind: ShapeKind::Pic(Box::new(PicShape { geom, blip, line, effects, kept })), spans: Origin::new(spans) }
 }
 
 fn group(n: Node, canvas: bool, ctx: &mut Ctx) -> Shape {
@@ -338,7 +343,7 @@ mod tests {
         assert_eq!(sp.geom, Geometry::Preset { preset: Preset::from_name("star5").unwrap_or(Preset::Rect), adj: vec![("adj".into(), 10000)] });
         assert!(matches!(sp.fill, Some(Fill::Solid(_))));
         assert_eq!(sp.line.as_ref().and_then(|l| l.width), Some(Emu(12700)));
-        assert!(sp.kept_3d);
+        assert_eq!(sp.kept.iter().map(|k| &*k.payload).collect::<Vec<_>>(), ["<a:scene3d/>"]);
         assert!(Spans::of(&s).shape.is_some() && Spans::of(&s).fill.is_some() && Spans::of(&s).line.is_some());
     }
 

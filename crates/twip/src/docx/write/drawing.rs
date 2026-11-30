@@ -990,8 +990,9 @@ fn shape_xml(s: &Shape, path: &mut Vec<u16>, txbx: Stories, w: &str, ns: Option<
                 (false, true) => r#"<wps:cNvSpPr txBox="1"/>"#,
                 _ => "<wps:cNvSpPr/>",
             };
+            let (kept, decls) = kept_xml(&sp.kept);
             let props = format!(
-                "<wps:spPr>{}{}{}{}{}</wps:spPr>",
+                "<wps:spPr{decls}>{}{}{}{}{}{kept}</wps:spPr>",
                 xfrm(None),
                 geometry_xml(&sp.geom),
                 opt(sp.fill.as_ref().map(fill_xml)),
@@ -1008,13 +1009,15 @@ fn shape_xml(s: &Shape, path: &mut Vec<u16>, txbx: Stories, w: &str, ns: Option<
             format!("<wps:wsp{ns}>{nv}{kind}{props}{style}{text}{body}</wps:wsp>")
         }
         ShapeKind::Pic(p) => format!(
-            r#"<pic:pic{ns}><pic:nvPicPr><pic:cNvPr id="{}" name="{name}"{descr}{hidden}/><pic:cNvPicPr/></pic:nvPicPr>{}<pic:spPr>{}{}{}{}</pic:spPr></pic:pic>"#,
+            r#"<pic:pic{ns}><pic:nvPicPr><pic:cNvPr id="{}" name="{name}"{descr}{hidden}/><pic:cNvPicPr/></pic:nvPicPr>{}<pic:spPr{}>{}{}{}{}{}</pic:spPr></pic:pic>"#,
             if top { 0 } else { s.nv.id },
             blip_xml(&p.blip, "pic:blipFill"),
+            kept_xml(&p.kept).1,
             xfrm(None),
             geometry_xml(&p.geom),
             opt(p.line.as_ref().map(line_xml)),
             opt(p.effects.as_ref().map(effects_xml)),
+            kept_xml(&p.kept).0,
         ),
         ShapeKind::Group(g) => {
             let (tag, nv) = if top {
@@ -1033,6 +1036,29 @@ fn shape_xml(s: &Shape, path: &mut Vec<u16>, txbx: Stories, w: &str, ns: Option<
         }
         ShapeKind::Raw(_) => String::new(),
     }
+}
+
+/// What a shape's properties keep as read (an effect graph, 3-D), as written, and the declarations of the bindings
+/// they use for the properties' start tag: one that would bind a prefix two ways declares it on itself.
+fn kept_xml(kept: &[crate::docx::model::Foreign]) -> (String, String) {
+    let mut bound: Vec<(&str, &str)> = Vec::new();
+    let mut out = String::new();
+    for f in kept {
+        if f.bindings.iter().all(|(p, u)| bound.iter().all(|(q, v)| q != &&**p || v == &&**u)) {
+            for (p, u) in f.bindings.iter() {
+                if !bound.iter().any(|(q, _)| *q == &**p) {
+                    bound.push((p, u));
+                }
+            }
+            out.push_str(&f.payload);
+        } else {
+            let decls: Vec<(String, String)> = f.bindings.iter().map(|(p, u)| (p.to_string(), u.to_string())).collect();
+            out.push_str(&crate::docx::foreign::declaring(f, &decls).map_or_else(|| f.payload.to_string(), |d| d.payload.to_string()));
+        }
+    }
+    let decls =
+        bound.iter().map(|(p, u)| if p.is_empty() { format!(r#" xmlns="{}""#, esc(u)) } else { format!(r#" xmlns:{p}="{}""#, esc(u)) }).collect();
+    (out, decls)
 }
 
 fn style_xml(st: &crate::drawing::paint::StyleRefs) -> String {

@@ -1,6 +1,7 @@
 //! VML shapes
 
 use std::fmt::Write;
+use std::rc::Rc;
 
 use roxmltree::Node;
 
@@ -1012,7 +1013,7 @@ fn element(el: Node, ctx: &mut Ctx) -> Option<Shape> {
                         blip,
                         line,
                         effects: shadow(el),
-                        kept_3d: false,
+                        kept: Rc::default(),
                     })),
                     spans: Origin::NONE,
                 });
@@ -1125,7 +1126,7 @@ fn finish(
         text_box: text,
         chain: None,
         connector: false,
-        kept_3d: el.children().any(|c| is(c, O, "extrusion")),
+        kept: Rc::default(),
         text_path: text_path(el),
     };
     Some(Shape {
@@ -1303,7 +1304,7 @@ mod tests {
         let tp = sp.text_path.as_deref().expect("a text path");
         assert_eq!((tp.string.as_str(), tp.family.as_str(), tp.size), ("DRAFT", "Calibri", 1.0));
         assert!(tp.bold && tp.italic && tp.fit_shape && tp.trim && !tp.fit_path);
-        assert!(!sp.kept_3d, "a text path is not 3-D");
+        assert!(sp.kept.is_empty(), "a text path is not 3-D");
         assert_eq!(s.xfrm.rot, Angle(315 * 60000));
         // Turned off on the shape, it is no text path.
         let off = pict(&format!(
