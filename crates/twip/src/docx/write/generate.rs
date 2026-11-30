@@ -1199,11 +1199,16 @@ fn objects_read_back(out: &Document, back: &Document) -> Result<(), GenerateErro
                         && drawn_images(out, s.shape.as_deref()) == drawn_images(back, t.shape.as_deref())
                         && bare_picture(s) == bare_picture(t)
                 }
-                // A box reads back with its story's picture as its image, one without a drawing with the writer's.
+                // A box reads back with its story's picture as its image, one without a drawing with the writer's, a
+                // shape without an image with its first picture fill.
                 (Inline::Float(s, _), Inline::Float(t, _)) => {
                     let t = if s.shape.is_none() && s.text_box.is_some() { &Float { shape: None, ..(**t).clone() } } else { &**t };
-                    (s.text_box.is_some() || image(out, s.image) == image(back, t.image))
-                        && drawn_images(out, s.shape.as_deref()) == drawn_images(back, t.shape.as_deref())
+                    let drawn = drawn_images(out, s.shape.as_deref());
+                    let filled =
+                        s.image.is_none() && s.markup.is_none() && s.shape.as_deref().is_some_and(|d| d.group().is_none() && d.pic().is_none());
+                    let made = if filled { drawn.first().copied().flatten() } else { image(out, s.image) };
+                    (s.text_box.is_some() || made == image(back, t.image))
+                        && drawn == drawn_images(back, t.shape.as_deref())
                         && s.parts.iter().map(|p| image(out, p.image)).eq(t.parts.iter().map(|p| image(back, p.image)))
                         && bare_float(s) == bare_float(t)
                 }
@@ -1268,14 +1273,16 @@ fn bare_picture(p: &Picture) -> Picture {
 
 /// A float but its identity, its image's id and its drawing's ids, its place in document order (which reading gives
 /// it), an offset its alignment places it without, its story's and its group's text boxes' content (compared as the
-/// body's) and images, and a VML float's markup as written.
+/// body's) and images, and a VML float's markup as written; its wrap points as the package holds them.
 fn bare_float(f: &Float) -> Float {
     let off = |align: bool, v: f64| if align { 0.0 } else { v };
     let story = |tb: &super::super::model::TextBox| super::super::model::TextBox { blocks: Vec::new(), ..tb.clone() };
+    let grid = |v: f64| (v * 21600.0).round() / 21600.0;
     Float {
         id: 0,
         image: None,
         order: 0,
+        poly: f.poly.as_ref().map(|q| q.iter().map(|&(x, y)| (grid(x), grid(y))).collect()),
         h_offset: off(f.h_align.is_some(), f.h_offset),
         v_offset: off(f.v_align.is_some(), f.v_offset),
         shape: f.shape.as_deref().map(|s| Box::new(bare_shape(s))),

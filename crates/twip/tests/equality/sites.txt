@@ -78,6 +78,7 @@ L	crates/twip/src/editing/tests/authored.rs	a_built_table_and_page_setup_generat
 L	crates/twip/src/editing/tests/authored.rs	built_content_controls_generate_a_package_that_reads_back_the_same	Vec<(Inline, Vec<u8>)>	assert_eq!(picture(back.document()), picture(e.document()), "its picture and image");
 L	crates/twip/src/editing/tests/authored.rs	built_pictures_generate_a_package_that_reads_back_the_same	Inline	assert_eq!(bare_object(a), bare_object(b), "the picture reads back");
 L	crates/twip/src/editing/tests/authored.rs	drawn_back	Vec<(Option<Shape<Origin>>, Vec<[f64; 4]>, String, Vec<Vec<u8>>)>	assert_eq!(drawings(e.document()), drawings(back.document()), "the same drawings");
+L	crates/twip/src/editing/tests/authored.rs	objects_and_linked_text_boxes_made_by_commands_generate	Vec<(Option<Shape<Origin>>, Vec<[f64; 4]>, String, Vec<Vec<u8>>)>	assert_eq!(drawings(e.document()), drawings(back.document()), "the same drawings");
 A	crates/twip/src/editing/tests/basics.rs	escape_from_select_objects_ends_an_object_drag	Vec<Float>	assert_eq!(body_floats(&r.e), was, "the release moves nothing");
 A	crates/twip/src/editing/tests/basics.rs	live_layout_lays_the_dragged_float_out_where_the_pointer_is	Vec<Float>	assert_eq!(body_floats(&r.e), was);
 A	crates/twip/src/editing/tests/basics.rs	live_layout_lays_the_dragged_float_out_where_the_pointer_is	Vec<Float>	assert_eq!(body_floats(&r.e), was, "one undo step");
