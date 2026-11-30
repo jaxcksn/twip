@@ -469,6 +469,7 @@ fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth
     let theme_xml = part_of("theme").and_then(|p| pkg.read_str(&p));
     let theme = theme_fonts(theme_xml.as_deref());
     let drawing_theme = Rc::new(crate::docx::drawing::theme::theme(theme_xml.as_deref()));
+    let read_theme = (drawing_theme.clone(), theme.clone());
     let settings_xml = part_of("settings").and_then(|p| pkg.read_str(&p));
     let settings = read_settings(settings_xml.as_deref());
     let settings_tree = settings_xml.as_deref().and_then(|x| roxmltree::Document::parse(x).ok());
@@ -840,6 +841,7 @@ fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth
             glossary: glossary_src,
             page_background: (doc.page_colour, doc.page_fill.clone()),
             page_theme: doc.page_colour_theme,
+            theme: read_theme,
             separators: doc.separators.clone(),
             separator_defaults,
         }));

@@ -1866,3 +1866,75 @@ fn saving_an_edited_document_keeps_its_settings_part() {
     let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     assert_eq!(part(&saved), part(&src));
 }
+
+// Theme
+
+/// The clrSchemeMapping Word writes, and one mapping the colours otherwise: light text on dark backgrounds, the
+/// accents turned round, the hyperlink colours swapped.
+const COLOUR_MAPS: [&str; 2] = [
+    r#"<w:clrSchemeMapping w:bg1="light1" w:t1="dark1" w:bg2="light2" w:t2="dark2" w:accent1="accent1" w:accent2="accent2" w:accent3="accent3" w:accent4="accent4" w:accent5="accent5" w:accent6="accent6" w:hyperlink="hyperlink" w:followedHyperlink="followedHyperlink"/>"#,
+    r#"<w:clrSchemeMapping w:bg1="dark1" w:t1="light1" w:bg2="dark2" w:t2="light2" w:accent1="accent6" w:accent2="accent5" w:accent3="accent4" w:accent4="accent3" w:accent5="accent2" w:accent6="accent1" w:hyperlink="followedHyperlink" w:followedHyperlink="hyperlink"/>"#,
+];
+
+/// A document read with a theme of its own (no command sets one), its heading font given East Asian and
+/// complex-script faces and its body font (East Asian already) a complex-script one, its colours mapped otherwise.
+fn themed() -> Editor {
+    let edits = [
+        ("word/settings.xml", "</w:compat>", &*format!("</w:compat>{}", COLOUR_MAPS[1])),
+        (
+            "word/theme/theme1.xml",
+            r#"<a:latin typeface="Cambria"/><a:ea typeface=""/><a:cs typeface=""/>"#,
+            r#"<a:latin typeface="Cambria"/><a:ea typeface="MS Gothic"/><a:cs typeface="Times New Roman"/>"#,
+        ),
+        ("word/theme/theme1.xml", r#"<a:ea typeface="MS Mincho"/><a:cs typeface=""/>"#, r#"<a:ea typeface="MS Mincho"/><a:cs typeface="Arial"/>"#),
+    ];
+    let mut e = Editor::open(&edited_fixture("model/explicit-off.docx", &edits), fonts()).expect("opens");
+    e.complete(fonts());
+    e
+}
+
+/// The document with a theme of its own, generated: the schema check validates it.
+pub(crate) fn generated_theme_package() -> Vec<u8> {
+    crate::docx::write::generate(themed().document()).expect("generates")
+}
+
+/// The theme of `d`: its colours, fills, lines, effects and background fills, the colour map, and the fonts and colours
+/// the styles resolve with.
+fn theme_of(d: &Document) -> String {
+    let c = d.definitions.as_deref().map(|r| (r.cascade().theme.clone(), r.cascade().colours));
+    format!("{:?} {:?} {c:?}", d.theme, d.colour_map)
+}
+
+/// The generated package of a document with a theme of its own reads back with the same theme, colour map and theme
+/// fonts, and lays out alike; one with the theme a new document has gets no theme part.
+#[test]
+fn a_theme_generates_a_package_that_reads_back_the_same() {
+    let mut e = themed();
+    let c = e.document().definitions.as_deref().expect("styles").cascade();
+    assert_eq!(
+        (c.theme.major_ea.as_deref(), c.theme.minor_ea.as_deref(), c.theme.minor_cs.as_deref()),
+        (Some("MS Gothic"), Some("MS Mincho"), Some("Arial"))
+    );
+    assert_eq!(e.document().colour_map.bg1, SchemeSlot::Dk1, "mapped otherwise");
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut back = Editor::open(&bytes, fonts()).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    assert_eq!(theme_of(back.document()), theme_of(e.document()), "the theme reads back");
+    // Word's Office 2007 theme, its gradients, lines and shadow, mapped otherwise
+    let mut e = Editor::open(&edited_fixture("lists.docx", &[("word/settings.xml", COLOUR_MAPS[0], COLOUR_MAPS[1])]), fonts()).expect("opens");
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut back = Editor::open(&bytes, fonts()).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "Word's theme, laid out alike");
+    assert_eq!(theme_of(back.document()), theme_of(e.document()), "Word's theme reads back");
+    let names = |b: &[u8]| {
+        zip::ZipArchive::new(std::io::Cursor::new(b))
+            .expect("a package")
+            .file_names()
+            .filter_map(|n| n.ok().map(|n| n.to_string()))
+            .collect::<Vec<_>>()
+    };
+    assert!(names(&bytes).iter().any(|n| n == "word/theme/theme1.xml"), "a theme part");
+    let new = Editor::open(&crate::docx::blank::blank_docx(), fonts()).expect("opens");
+    let bytes = crate::docx::write::generate(new.document()).expect("generates");
+    assert!(!names(&bytes).iter().any(|n| n.contains("theme")), "none for a new document's theme");
+}

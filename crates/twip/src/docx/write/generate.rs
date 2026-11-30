@@ -53,14 +53,15 @@ impl std::error::Error for GenerateError {}
 /// stories); comments (their ranges and references, authors, dates, threads, done state and bodies); pictures, inline
 /// and floating, with their images; bookmarks, editable ranges and the document's protection; content controls; the
 /// styles, document defaults, latent styles, list definitions and lists, each written from its definition; the settings
-/// (compatibility mode and options among them). Anything else is an error that names it; nothing is left out.
+/// (compatibility mode and options among them) and the theme and its colour map. Anything else is an error that names
+/// it; nothing is left out.
 pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     let (blank, blank_session) = super::super::read_editable(&super::super::blank::blank_docx()).map_err(GenerateError::Write)?;
     let (Some(src), Some(new_res)) = (blank_session.source, blank.definitions.as_deref()) else {
         return Err(GenerateError::Write("the blank package reads without its source".into()));
     };
     let res = doc.definitions.as_deref().ok_or(GenerateError::Unsupported("a document without styles"))?;
-    covered(doc, res, new_res)?;
+    covered(doc, res)?;
     let cx = Cx::of(&src);
     let controls = controls(doc, &cx)?;
     for s in every_story(doc) {
@@ -104,6 +105,8 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
         definitions: Some(Rc::new(res)),
         images: doc.images.clone(),
         controls,
+        theme: doc.theme.clone(),
+        colour_map: doc.colour_map,
         ..Default::default()
     };
     let session = Session { source: Some(src), edited_sections, section_sources, ..Default::default() };
@@ -117,6 +120,7 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     objects_read_back(&out, &back)?;
     controls_read_back(&out, &back)?;
     settings_read_back(&out, &back)?;
+    theme_read_back(&out, &back)?;
     Ok(bytes)
 }
 
@@ -431,8 +435,8 @@ const SEPARATORS: [&str; 6] = [
 ];
 
 /// The document-wide state generating writes, or keeps as a new document has it: sections, the headers and footers
-/// they show, and nothing else outside the body but its notes and comments and its settings.
-fn covered(doc: &Document, res: &Definitions, new_res: &Definitions) -> Result<(), GenerateError> {
+/// they show, and nothing else outside the body but its notes and comments, its settings and theme.
+fn covered(doc: &Document, res: &Definitions) -> Result<(), GenerateError> {
     let fail = |what| Err(GenerateError::Unsupported(what));
     if doc.sections.is_empty() {
         return fail("a document without sections");
@@ -468,12 +472,8 @@ fn covered(doc: &Document, res: &Definitions, new_res: &Definitions) -> Result<(
     if doc.page_colour.is_some() || doc.page_fill.is_some() {
         return fail("a page background");
     }
-    let (c, new) = (res.cascade(), new_res.cascade());
-    if !c.lists.pictures.is_empty() {
+    if !res.cascade().lists.pictures.is_empty() {
         return fail("a picture bullet");
-    }
-    if c.colours != new.colours || c.theme != new.theme {
-        return fail("a theme");
     }
     // Options the reader knows only as being on, by no name
     if doc.settings.policy.other {
@@ -608,6 +608,16 @@ fn settings_read_back(out: &Document, back: &Document) -> Result<(), GenerateErr
     let rules = |d: &Document| d.definitions.as_deref().map(|r| r.cascade().rules);
     if rules(out) != rules(back) {
         return fail("styles' rules that don't follow from the settings");
+    }
+    Ok(())
+}
+
+/// `back`, the package written, reads back with `out`'s theme: its colours, fills, lines, effects and background
+/// fills, the colour map, and the theme fonts and colours the styles resolve with.
+fn theme_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
+    let fonts = |d: &Document| d.definitions.as_deref().map(|r| (r.cascade().theme.clone(), r.cascade().colours));
+    if *out.theme != *back.theme || out.colour_map != back.colour_map || fonts(out) != fonts(back) {
+        return Err(GenerateError::Unsupported("a theme that reads back otherwise"));
     }
     Ok(())
 }

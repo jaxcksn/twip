@@ -40,6 +40,7 @@ pub mod props;
 mod revisions;
 mod settings;
 mod styles;
+mod theme;
 
 use super::anchor;
 use super::props::{Border, Jc, ThemeColours, Width};
@@ -117,6 +118,7 @@ pub fn edited_parts(doc: &Document, session: &Session) -> Result<Vec<(String, Ve
     fonts::font_renames(session, &mut parts)?;
     filled_placeholders(doc, session, &mut parts)?;
     review_parts(doc, session, &mut parts)?;
+    theme::theme_part(doc, session, &mut parts)?;
     settings_part(doc, session, &mut parts)?;
     page_background(doc, session, &mut parts)?;
     add_images(&src.package, &doc.images, &mut parts)?;
