@@ -1938,3 +1938,61 @@ fn a_theme_generates_a_package_that_reads_back_the_same() {
     let bytes = crate::docx::write::generate(new.document()).expect("generates");
     assert!(!names(&bytes).iter().any(|n| n.contains("theme")), "none for a new document's theme");
 }
+
+// Page background
+
+/// The built document given a page background through `setPageColor`: `value`, a fill.
+fn with_background(value: serde_json::Value) -> Editor {
+    let fonts = fonts();
+    let mut e = labelled(built(), fonts);
+    e.complete(fonts);
+    changes(&mut e, serde_json::json!({ "type": "setPageColor", "value": value }));
+    e.complete(fonts);
+    e
+}
+
+/// A tiled picture page background.
+fn picture_background() -> serde_json::Value {
+    let tile = serde_json::json!({ "offsetX": 0, "offsetY": 0, "scaleX": 1, "scaleY": 1, "align": "topLeft", "mirror": "none" });
+    serde_json::json!({ "type": "picture", "image": crate::api::value::base64(&image_fixture("square-96.png")), "tile": tile, "rotateWithShape": true })
+}
+
+/// The built document with a picture page background, generated: the schema check validates it.
+pub(crate) fn generated_background_package() -> Vec<u8> {
+    crate::docx::write::generate(with_background(picture_background()).document()).expect("generates")
+}
+
+/// `d`'s page background: its colour, the theme colour it is, its fill (a picture's by its image), and whether it shows.
+fn background_of(d: &Document) -> String {
+    let fill = match &d.page_fill {
+        Some(crate::drawing::paint::Fill::Blip(b)) => {
+            let image = b.image.and_then(|k| d.images.get(k)).map(<[u8]>::to_vec);
+            format!("{:?} {image:?}", crate::drawing::paint::BlipFill { image: None, ..b.clone() })
+        }
+        f => format!("{f:?}"),
+    };
+    format!("{:?} {:?} {fill} {}", d.page_colour, d.page_colour_theme, d.settings.display_background_shape)
+}
+
+/// The generated package of a document given a page background through the editor (a theme colour lightened, a
+/// gradient, a tiled picture) reads back with the same background, shown, and lays out alike. A gradient's stops are
+/// written as the colours they show: one of a theme colour is refused.
+#[test]
+fn a_page_background_generates_a_package_that_reads_back_the_same() {
+    let tinted = serde_json::json!({ "type": "solid", "colour": { "theme": "accent2", "transforms": [{ "kind": "tint", "value": 0.4 }] } });
+    let stops = serde_json::json!([{ "position": 0, "colour": { "rgb": "#FFFFFF" } }, { "position": 1, "colour": { "rgb": "#BDD7EE" } }]);
+    let gradient = serde_json::json!({ "type": "gradient", "kind": "linear", "angle": 90, "stops": stops });
+    for value in [tinted, gradient, picture_background()] {
+        let mut e = with_background(value.clone());
+        let d = e.document();
+        assert!(d.settings.display_background_shape && (d.page_colour.is_some() || d.page_fill.is_some()), "{value}");
+        let bytes = crate::docx::write::generate(e.document()).expect("generates");
+        let mut back = Editor::open(&bytes, fonts()).expect("reads back");
+        assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike: {value}");
+        assert_eq!(background_of(back.document()), background_of(e.document()), "the background reads back: {value}");
+    }
+    let stops = serde_json::json!([{ "position": 0, "colour": { "rgb": "#FFFFFF" } }, { "position": 1, "colour": { "theme": "accent1" } }]);
+    let e = with_background(serde_json::json!({ "type": "gradient", "kind": "linear", "angle": 90, "stops": stops }));
+    let refused = crate::docx::write::generate(e.document()).expect_err("not generated");
+    assert_eq!(refused, GenerateError::Unsupported("a page background that reads back otherwise"));
+}
