@@ -193,6 +193,7 @@ impl FloatOrigin for Float {
             in_note,
             parts,
             shape,
+            markup,
         } = self;
         let story = match (text_box, &o.text_box) {
             (Some(a), Some(b)) => a.same_box(b),
@@ -231,6 +232,7 @@ impl FloatOrigin for Float {
             && self.frame_src() == o.frame_src()
             && *in_note == o.in_note
             && *parts == o.parts
+            && *markup == o.markup
             && crate::docx::drawing::same_shape(shape.as_deref(), o.shape.as_deref())
     }
 

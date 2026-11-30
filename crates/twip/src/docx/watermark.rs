@@ -261,6 +261,7 @@ pub fn float(m: &Watermark, size: [f64; 2], spid: u32, image: Option<crate::docx
     shape.nv.id = spid;
     let twips = |p: f64| (p * 20.0 + 0.5 + 1e-7).floor() / 20.0;
     Some(Float {
+        markup: None,
         id: super::next_para_id(),
         w: twips(v.style.w),
         auto_w: false,

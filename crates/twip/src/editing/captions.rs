@@ -407,6 +407,7 @@ impl Editor {
             obj.v_offset + dy
         };
         let float = crate::docx::Float {
+            markup: None,
             id: fid,
             w: obj.w,
             auto_w: false,

@@ -3289,8 +3289,10 @@ impl Reader {
         };
         let effect = if pen.is_none() && (aligned.0 || aligned.1) { [0.0, 0.0, effect[2], effect[3]] } else { effect };
         self.float_order += 1;
+        let markup = super::foreign::read(pict.document().input_text()[pict.range()].into(), pict.descendants(), false);
         out.push(Inline::Float(
             Box::new(Float {
+                markup: Some(Rc::new(markup)),
                 id: next_para_id(),
                 w: twips(st.w),
                 auto_w: false,
@@ -3421,6 +3423,7 @@ impl Reader {
         self.float_order += 1;
         out.push(Inline::Float(
             Box::new(Float {
+                markup: None,
                 id: next_para_id(),
                 w,
                 auto_w: false,

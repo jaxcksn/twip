@@ -332,6 +332,7 @@ pub fn table_dist(fp: &crate::docx::props::TablePos, in_flow: bool) -> [f64; 4] 
 /// A table's box as a square, both-sides float `dist` apart from the text.
 pub fn table_float(id: u64, w: f64, h: f64, dist: [f64; 4], allow_overlap: bool) -> Rc<Float> {
     Rc::new(Float {
+        markup: None,
         id,
         w,
         auto_w: false,
@@ -375,6 +376,7 @@ mod tests {
 
     fn fl(x0: f64, x1: f64, side: Side) -> Placed {
         let float = Rc::new(Float {
+            markup: None,
             id: 1,
             w: x1 - x0,
             auto_w: false,
