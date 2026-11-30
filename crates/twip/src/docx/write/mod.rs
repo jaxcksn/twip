@@ -2642,7 +2642,7 @@ impl<'a, 'i> Saver<'a, 'i> {
                 let new: Vec<(ControlId, &Control)> =
                     t.controls.iter().filter_map(|c| self.controls.get(c).filter(|k| k.open().is_empty()).map(|k| (*c, k))).collect();
                 let opens: String = new.iter().map(|(id, c)| control_open(&self.cx, *id, c)).collect();
-                let closes: String = new.iter().rev().map(|(_, c)| control_close(&self.w, c)).collect();
+                let closes: String = new.iter().rev().map(|(_, c)| control_close(&self.cx, c)).collect();
                 text.push_str(&opens);
                 text.push_str(&self.table_xml(None, t)?);
                 text.push_str(&closes);
@@ -2815,7 +2815,7 @@ impl<'a, 'i> Saver<'a, 'i> {
             let keep = open.iter().zip(want).take_while(|(a, b)| a == b).count();
             while open.len() > keep {
                 if let Some(c) = open.pop().and_then(|id| s.controls.get(&id)) {
-                    out.push_str(&control_close(&s.w, c));
+                    out.push_str(&control_close(&s.cx, c));
                 }
             }
             for id in &want[keep..] {
@@ -3067,7 +3067,7 @@ impl<'a, 'i> Saver<'a, 'i> {
                 out.push_str(&emit(self, &[], &[], &std::mem::take(&mut new))?);
             }
             while open.len() > keep {
-                out.push_str(&open.pop().and_then(|c| self.controls.get(&c)).map(|k| control_close(&self.w, k)).unwrap_or_default());
+                out.push_str(&open.pop().and_then(|c| self.controls.get(&c)).map(|k| control_close(&self.cx, k)).unwrap_or_default());
             }
             for r in loose.by_ref().take(before) {
                 out.push_str(&self.src_text(r.clone()));
@@ -3096,7 +3096,7 @@ impl<'a, 'i> Saver<'a, 'i> {
         }
         out.push_str(&emit(self, &[], &[], &new)?);
         for c in open.into_iter().rev() {
-            out.push_str(&self.controls.get(&c).map(|k| control_close(&self.w, k)).unwrap_or_default());
+            out.push_str(&self.controls.get(&c).map(|k| control_close(&self.cx, k)).unwrap_or_default());
         }
         for r in loose {
             out.push_str(&self.src_text(r.clone()));
@@ -4380,7 +4380,7 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
                 let code = matches!(i, Inline::Text(..)) && fields.last() == Some(&true);
                 let pr = match i {
                     Inline::Sym { control: Some(c), .. } => {
-                        s.controls.get(c).filter(|k| !k.as_read()).map(|k| sdt_pr(&control_open(&s.cx, *c, k), &s.w).to_string())
+                        s.controls.get(c).filter(|k| !k.as_read()).map(|k| sdt_pr(&s.cx, &control_open(&s.cx, *c, k)).to_string())
                     }
                     _ => None,
                 };
@@ -4506,7 +4506,7 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
             .filter_map(|id| {
                 let k = s.controls.get(id).filter(|k| !k.as_read())?;
                 let r = sdts.get(&sdt_of(id)?)?.1.clone()?;
-                Some((r, sdt_pr(&control_open(&s.cx, *id, k), &s.w).to_string()))
+                Some((r, sdt_pr(&s.cx, &control_open(&s.cx, *id, k)).to_string()))
             })
             .filter(|(_, x)| !x.is_empty())
             .collect();
@@ -4600,7 +4600,7 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
             let opens: String =
                 now.iter().filter(|c| !prev.contains(c)).filter_map(|c| s.controls.get(c).map(|k| control_open(&s.cx, *c, k))).collect();
             let closes: String =
-                now.iter().rev().filter(|c| !next.contains(c)).filter_map(|c| s.controls.get(c).map(|k| control_close(&s.w, k))).collect();
+                now.iter().rev().filter(|c| !next.contains(c)).filter_map(|c| s.controls.get(c).map(|k| control_close(&s.cx, k))).collect();
             head.0.insert_str(0, &opens);
             head.1.push_str(&closes);
         }
@@ -4991,7 +4991,7 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
             self.fresh_before(first);
             let mut src = self.s.xml[range.clone()].to_string();
             if let Some(pr) = pr {
-                let old = sdt_pr(&src, &self.s.w).to_string();
+                let old = sdt_pr(&self.s.cx, &src).to_string();
                 if !old.is_empty() {
                     src = src.replacen(&old, &pr, 1);
                 }
@@ -5179,7 +5179,7 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
                     self.flush();
                     let level = self.stack.iter().rposition(|o| o.run).unwrap_or(self.stack.len());
                     self.open_to(level);
-                    let x = if start { control_open(&self.s.cx, id, c) } else { control_close(&w, c) };
+                    let x = if start { control_open(&self.s.cx, id, c) } else { control_close(&self.s.cx, c) };
                     self.out.push_str(&x);
                 }
                 Marker::Range(r) => {
@@ -5649,8 +5649,14 @@ fn same_src(a: Option<&Range<usize>>, b: Option<&Range<usize>>) -> bool {
     }
 }
 
-/// The `w:sdtPr` element in a control's markup (empty when there is none).
-fn sdt_pr<'s>(xml: &'s str, w: &str) -> &'s str {
+/// The `w:sdtPr` element in a control's markup (empty when there is none): a whole control's in any prefix the part
+/// `cx` describes binds, else (a start markup [`control_open`] writes) in the part's prefix.
+fn sdt_pr<'s>(cx: &Cx, xml: &'s str) -> &'s str {
+    let parsed = cx.parse(xml, |_, el| child(el, "sdtPr").map(|p| p.range().start - el.range().start..p.range().end - el.range().start));
+    if let Some(at) = parsed {
+        return at.and_then(|r| xml.get(r)).unwrap_or_default();
+    }
+    let w = &cx.w;
     let close = format!("</{w}sdtPr>");
     match (xml.find(&format!("<{w}sdtPr")), xml.find(&close)) {
         (Some(a), Some(b)) if a < b => &xml[a..b + close.len()],
@@ -5995,9 +6001,10 @@ impl Saver<'_, '_> {
             ));
             ctl.props.kind_xml = Some(KindXml { xml, kind: ctl.props.kind.clone() });
             return Some(format!(
-                "{PARA_LEVEL}{}<{w}r>{rpr}<{w}t>{}</{w}t></{w}r></{w}sdtContent></{w}sdt>",
+                "{PARA_LEVEL}{}<{w}r>{rpr}<{w}t>{}</{w}t></{w}r></{cw}sdtContent></{cw}sdt>",
                 control_open(&self.cx, *c, &ctl),
-                props::esc_text(ch.encode_utf8(&mut [0; 4]))
+                props::esc_text(ch.encode_utf8(&mut [0; 4])),
+                cw = self.cx.w
             ));
         }
         // A copy pasted into the part it came from: its source XML (its relationships are this part's), at its size now,
@@ -7384,7 +7391,8 @@ fn kept_part_xml(k: &super::model::KeptKind, w: &str) -> Option<String> {
 }
 
 /// The end markup matching [`control_open`].
-pub(crate) fn control_close(w: &str, c: &Control) -> String {
+pub(crate) fn control_close(cx: &Cx, c: &Control) -> String {
+    let w = cx.w.as_str();
     if c.as_read() { c.close().to_string() } else { format!("</{w}sdtContent></{w}sdt>") }
 }
 

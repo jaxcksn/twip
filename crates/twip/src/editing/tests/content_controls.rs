@@ -609,3 +609,40 @@ fn a_date_control_without_its_xml_keeps_its_locale_when_its_calendar_is_set() {
     let s = date_settings(&again.document().controls[&k].props).expect("a date control");
     assert_eq!((s.locale.as_deref(), s.calendar.as_str()), (Some("de-DE"), "hijri"));
 }
+
+/// A part whose root binds the main namespace as the default one and as `w:`.
+fn default_and_prefixed(body: &str) -> Vec<u8> {
+    use std::io::{Read, Write};
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(blank_body(body))).expect("a zip");
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).expect("an entry");
+        let name = f.name().expect("a name").to_string();
+        let mut data = Vec::new();
+        f.read_to_end(&mut data).expect("reads");
+        if name == "word/document.xml" {
+            let w = crate::docx::xml::W;
+            data = String::from_utf8(data).expect("text").replacen("<w:document ", &format!("<w:document xmlns=\"{w}\" "), 1).into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default()).expect("starts");
+        out.write_all(&data).expect("writes");
+    }
+    out.finish().expect("finishes").into_inner()
+}
+
+#[test]
+fn a_written_control_opens_and_closes_in_one_prefix() {
+    let body = "<w:p><w:r><w:t xml:space=\"preserve\">Hi </w:t></w:r><w:sdt><w:sdtPr><w:alias w:val=\"C\"/><w:id w:val=\"5\"/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt></w:p>";
+    let mut e = Editor::open(&default_and_prefixed(body), fonts()).expect("opens");
+    let id = api(by_alias(&e, "C"));
+    ok(&cmd(&mut e, json!({ "type": "setControl", "id": id, "tag": "t" })));
+    caret(&mut e, 0, 3);
+    ok(&cmd(&mut e, json!({ "type": "insertControl", "kind": "plainText", "tag": "new" })));
+    let xml = doc_xml(&e);
+    assert!(roxmltree::Document::parse(&xml).is_ok(), "{xml}");
+    let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
+    let again = Editor::open(&saved, fonts()).expect("reopens");
+    let mut tags: Vec<_> = again.document().controls.values().map(|c| (c.props.alias.clone(), c.props.tag.clone())).collect();
+    tags.sort();
+    assert_eq!(tags, [(None, Some("new".into())), (Some("C".into()), Some("t".into()))], "{xml}");
+}
