@@ -856,6 +856,17 @@ fn generating_names_what_it_cannot_write() {
     doc.footnotes.insert(0, Vec::new());
     assert_eq!(unsupported(&doc), GenerateError::Unsupported("a note numbered as a separator"));
 
+    // A compatibility option the reader knows by no name; an opening view with more than the markup it shows
+    let mut doc = built();
+    doc.settings.policy.other = true;
+    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a compatibility option"));
+    let mut doc = built();
+    doc.settings.revision_view_raw = crate::docx::model::Raw(Some(Rc::from(r#"<w:revisionView w:markup="0"/>"#)));
+    assert_eq!(unsupported(&doc), GenerateError::Unsupported("an opening view kept as read"));
+    doc.settings.revision_view_raw = crate::docx::model::Raw(Some(Rc::from(r#"<w:revisionView w:markup="1" w:insDel="0"/>"#)));
+    doc.settings.revision_view.insertions_deletions = false;
+    crate::docx::write::generate(&doc).expect("the markup it shows generates");
+
     // Extensible data beyond the durable id and date
     let mut doc = commented(fonts()).document().clone();
     let raw = r#"<w16cex:commentExtensible w16cex:durableId="1" w16cex:intelligentPlaceholder="1"/>"#;
@@ -1742,4 +1753,116 @@ fn every_family_at_once_generates_a_package_that_reads_back_the_same() {
             .count()
     };
     assert_eq!(floating(back.document()), 1, "the floating picture control");
+}
+
+// Settings
+
+/// The fixture `name` (`tests/fixtures`) with each `(part, from, to)` replacement made in its part.
+fn edited_fixture(name: &str, edits: &[(&str, &str, &str)]) -> Vec<u8> {
+    let src = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)).expect("the fixture");
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(src)).expect("a package");
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).expect("an entry");
+        let name = f.name().expect("a name").to_string();
+        let mut data = Vec::new();
+        f.read_to_end(&mut data).expect("reads");
+        for (part, from, to) in edits.iter().filter(|(p, _, _)| *p == name) {
+            let text = String::from_utf8(data).expect("text");
+            assert!(text.contains(from), "{part} holds {from}");
+            data = text.replacen(from, to, 1).into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default()).expect("writes");
+        out.write_all(&data).expect("writes");
+    }
+    out.finish().expect("writes").into_inner()
+}
+
+/// `d`'s settings, but the notes listed (which follow the separator stories written) and what is kept as read.
+fn settings_of(d: &Document) -> String {
+    let s = crate::docx::model::Settings {
+        listed_notes: Vec::new(),
+        protection: None,
+        revision_view_raw: crate::docx::model::Raw(None),
+        ..d.settings.clone()
+    };
+    format!("{s:?} {:?}", d.definitions.as_deref().map(|r| r.cascade().rules))
+}
+
+/// The built document with every setting the model holds set apart from a new document's, by typed value (no command
+/// sets them): Word 2010's compatibility mode with options written as elements and as compatibility settings (those
+/// the styles' rules follow from as they were); the default tab stop, hyphenation, punctuation compression, strict line
+/// breaking, the formula symbols, the document variables, page and print settings, the formatting locks, the tracking
+/// options, the opening view, the page background shown. Tracking is turned on through the editor.
+fn with_settings() -> Editor {
+    use crate::document::policy::LayoutPolicy;
+    let mut doc = built();
+    let s = &mut doc.settings;
+    s.policy = LayoutPolicy {
+        mode: 14,
+        no_leading: true,
+        do_not_use_html_paragraph_auto_spacing: true,
+        split_pg_break_and_para_mark: true,
+        allow_hyphenation_at_track_bottom: true,
+        allow_text_after_floating_table_break: true,
+        word2013_track_bottom_hyphenation_off: true,
+        ..LayoutPolicy::default()
+    };
+    (s.default_tab, s.auto_hyphenation, s.hyphenation_zone, s.consecutive_hyphen_limit, s.do_not_hyphenate_caps) = (42.5, true, 21.6, 2, true);
+    (s.compress_punctuation, s.strict_kinsoku, s.decimal_symbol, s.list_separator) = (true, true, Some(','), Some(';'));
+    s.variables = vec![("Client".into(), "Ada & Co".into())];
+    (s.mirror_margins, s.gutter_at_top, s.book_fold, s.even_and_odd) = (true, true, Some(true), true);
+    (s.borders_do_not_surround_header, s.borders_do_not_surround_footer) = (true, true);
+    (s.no_form_shading, s.auto_format_override, s.style_lock_theme, s.style_lock_style_set) = (true, true, true, true);
+    (s.do_not_track_moves, s.do_not_track_formatting) = (true, true);
+    s.default_table_style = Some("TableGrid".into());
+    s.revision_view = crate::docx::review::ShowMarkup { formatting: false, comments: false, ..Default::default() };
+    (s.hides_page_boundaries, s.display_background_shape) = (true, true);
+    let fonts = fonts();
+    let mut e = labelled(doc, fonts);
+    e.complete(fonts);
+    e.execute(C::SetTrackChanges(true), fonts);
+    e.complete(fonts);
+    e
+}
+
+/// The built document with its settings, generated: the schema check validates it.
+pub(crate) fn generated_settings_package() -> Vec<u8> {
+    crate::docx::write::generate(with_settings().document()).expect("generates")
+}
+
+/// The generated package of a document with every setting set reads back with the same settings, field by field, and
+/// the same styles' rules, and lays out alike; so do the compatibility options of documents read, in both modes.
+#[test]
+fn built_settings_generate_a_package_that_reads_back_the_same() {
+    let mut e = with_settings();
+    assert!(e.document().settings.track_revisions, "tracking on");
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut back = Editor::open(&bytes, fonts()).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    assert_eq!(settings_of(back.document()), settings_of(e.document()), "the settings read back");
+    for name in ["layout/compat-options-c15.docx", "layout/compat-options-c12.docx"] {
+        let e = Editor::open(&edited_fixture(name, &[]), fonts()).expect("opens");
+        assert!(e.document().settings.policy.any_option(), "{name} has options");
+        let back = Editor::open(&crate::docx::write::generate(e.document()).expect("generates"), fonts()).expect("reads back");
+        assert_eq!(settings_of(back.document()), settings_of(e.document()), "{name}'s settings read back");
+    }
+}
+
+/// Saving a read document after an edit leaves its settings part as it was: each setting is written only when it
+/// differs from what was read.
+#[test]
+fn saving_an_edited_document_keeps_its_settings_part() {
+    let src = edited_fixture("layout/compat-options-c15.docx", &[]);
+    let part = |bytes: &[u8]| {
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("a package");
+        let mut s = String::new();
+        z.by_name("word/settings.xml").expect("settings").read_to_string(&mut s).expect("text");
+        s
+    };
+    let mut e = Editor::open(&src, fonts()).expect("opens");
+    at_end_of(&mut e, 0);
+    changes(&mut e, serde_json::json!({ "type": "insertText", "value": "more" }));
+    let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
+    assert_eq!(part(&saved), part(&src));
 }

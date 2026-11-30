@@ -38,6 +38,7 @@ mod glossary;
 mod numbering;
 pub mod props;
 mod revisions;
+mod settings;
 mod styles;
 
 use super::anchor;
@@ -417,7 +418,7 @@ const BEFORE: &[&str] = &[
 const BEFORE_DEFAULT_TAB: &[&str] =
     &["trackRevisions", "doNotTrackMoves", "doNotTrackFormatting", "documentProtection", "autoFormatOverride", "styleLockTheme", "styleLockQFSet"];
 
-/// CT_Settings' children from `w:defaultTabStop` on, as far as the settings written go, in order.
+/// CT_Settings' children from `w:defaultTabStop` to `w:listSeparator`, in order.
 const TAB_AND_HYPHENATION: &[&str] = &[
     "defaultTabStop",
     "autoHyphenation",
@@ -463,6 +464,22 @@ const TAB_AND_HYPHENATION: &[&str] = &[
     "endnotePr",
     "compat",
     "docVars",
+    "rsids",
+    "mathPr",
+    "attachedSchema",
+    "themeFontLang",
+    "clrSchemeMapping",
+    "doNotIncludeSubdocsInStats",
+    "doNotAutoCompressPictures",
+    "forceUpgrade",
+    "captions",
+    "readModeInkLockDown",
+    "smartTagType",
+    "schemaLibrary",
+    "shapeDefaults",
+    "doNotEmbedSmartTags",
+    "decimalSymbol",
+    "listSeparator",
 ];
 
 /// The settings part with the default tab spacing and the hyphenation settings, where they changed since reading; a
@@ -562,6 +579,7 @@ fn settings_part(doc: &Document, session: &Session, parts: &mut Vec<(String, Vec
             set_setting(&mut out, name, is.then(|| format!("<{w}{name}/>")))?;
         }
     }
+    settings::document_settings(doc, &xml, &read, &w, &mut out)?;
     // A new part: tracking too, which the review parts set only in a part there is.
     if existing.is_none() && now.track_revisions {
         out = with_track_revisions(&out, true)?;
@@ -829,7 +847,9 @@ fn set_setting(xml: &mut String, name: &str, el: Option<String>) -> Result<(), S
     }
     let all: Vec<&str> = BEFORE.iter().chain(BEFORE_DEFAULT_TAB).chain(TAB_AND_HYPHENATION).copied().collect();
     let before: Vec<&str> = all.iter().take_while(|n| **n != name).copied().collect();
-    let after = root.children().rfind(|c| c.is_element() && before.iter().any(|b| is_w(*c, b))).map(|c| c.range().end);
+    // The math and schema library settings are of their own namespaces.
+    let named = |c: Node, b: &str| is_w(c, b) || matches!(b, "mathPr" | "schemaLibrary") && c.is_element() && c.tag_name().name() == b;
+    let after = root.children().rfind(|c| c.is_element() && before.iter().any(|b| named(*c, b))).map(|c| c.range().end);
     let r = root.range();
     let tag = xml[r.clone()].to_string();
     drop(dom);
