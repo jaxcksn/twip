@@ -14,8 +14,8 @@ use std::rc::Rc;
 
 use super::super::Session;
 use super::super::model::{
-    Block, Cell, Control, ControlId, ControlKind, ControlProps, ControlRun, Document, Float, HeaderFooterId, Inline, KeptKind, NoteKind, Origin,
-    Paragraph, Picture, ResourceId, Row, Run, RunStyle, Section, Table,
+    Block, Cell, Control, ControlId, ControlKind, ControlProps, ControlRun, DataPart, Document, Float, HeaderFooterId, Inline, KeptKind, NoteKind,
+    Origin, Paragraph, Picture, ResourceId, Row, Run, RunStyle, Section, Table,
 };
 use super::super::para_props::ParaDirect;
 use super::super::review::{Comment, Comments, Permission, RangeKind, RangeMark};
@@ -53,8 +53,8 @@ impl std::error::Error for GenerateError {}
 /// stories); comments (their ranges and references, authors, dates, threads, done state and bodies); pictures, inline
 /// and floating, with their images; bookmarks, editable ranges and the document's protection; content controls; the
 /// styles, document defaults, latent styles, list definitions and lists, each written from its definition; the settings
-/// (compatibility mode and options among them), the theme and its colour map and the page background. Anything else is
-/// an error that names it; nothing is left out.
+/// (compatibility mode and options among them), the theme and its colour map, the page background and the custom XML
+/// parts. Anything else is an error that names it; nothing is left out.
 pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     let (blank, blank_session) = super::super::read_editable(&super::super::blank::blank_docx()).map_err(GenerateError::Write)?;
     let (Some(src), Some(new_res)) = (blank_session.source, blank.definitions.as_deref()) else {
@@ -92,6 +92,7 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     // The separator stories are listed as the writer lists those it writes.
     let mut settings = doc.settings.clone();
     settings.listed_notes = Vec::new();
+    let data_parts = doc.data_parts.iter().map(|p| DataPart { src: None, changed: true, ..p.clone() }).collect();
     let out = Document {
         sections,
         stories: headers_footers,
@@ -110,6 +111,7 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
         page_colour: doc.page_colour,
         page_fill: doc.page_fill.clone(),
         page_colour_theme: doc.page_colour_theme,
+        data_parts,
         ..Default::default()
     };
     let session = Session { source: Some(src), edited_sections, section_sources, ..Default::default() };
@@ -125,6 +127,7 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     settings_read_back(&out, &back)?;
     theme_read_back(&out, &back)?;
     background_read_back(&out, &back)?;
+    data_read_back(&out, &back)?;
     Ok(bytes)
 }
 
@@ -439,7 +442,8 @@ const SEPARATORS: [&str; 6] = [
 ];
 
 /// The document-wide state generating writes, or keeps as a new document has it: sections, the headers and footers
-/// they show, and nothing else outside the body but its notes and comments, its settings, theme and page background.
+/// they show, and nothing else outside the body but its notes and comments, its settings, theme, page background and
+/// custom XML parts.
 fn covered(doc: &Document, res: &Definitions) -> Result<(), GenerateError> {
     let fail = |what| Err(GenerateError::Unsupported(what));
     if doc.sections.is_empty() {
@@ -469,9 +473,6 @@ fn covered(doc: &Document, res: &Definitions) -> Result<(), GenerateError> {
     }
     if !doc.alt_chunks.is_empty() {
         return fail("imported content");
-    }
-    if !doc.data_parts.is_empty() {
-        return fail("a custom XML part");
     }
     if !res.cascade().lists.pictures.is_empty() {
         return fail("a picture bullet");
@@ -635,6 +636,15 @@ fn background_read_back(out: &Document, back: &Document) -> Result<(), GenerateE
     };
     if (out.page_colour, out.page_colour_theme) != (back.page_colour, back.page_colour_theme) || fill(out) != fill(back) {
         return Err(GenerateError::Unsupported("a page background that reads back otherwise"));
+    }
+    Ok(())
+}
+
+/// `back`, the package written, holds `out`'s custom XML parts, in order: each one's namespace, item id and XML.
+fn data_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
+    let parts = |d: &Document| d.data_parts.iter().map(|p| (p.namespace.clone(), p.item_id.clone(), p.xml.clone())).collect::<Vec<_>>();
+    if parts(out) != parts(back) {
+        return Err(GenerateError::Unsupported("a custom XML part that reads back otherwise"));
     }
     Ok(())
 }

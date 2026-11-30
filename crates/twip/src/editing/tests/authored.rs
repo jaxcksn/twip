@@ -1996,3 +1996,46 @@ fn a_page_background_generates_a_package_that_reads_back_the_same() {
     let refused = crate::docx::write::generate(e.document()).expect_err("not generated");
     assert_eq!(refused, GenerateError::Unsupported("a page background that reads back otherwise"));
 }
+
+// Custom XML parts
+
+/// The built document with two custom XML parts written through `writeDataPart`, one given an item id.
+fn with_data() -> Editor {
+    let fonts = fonts();
+    let mut e = labelled(built(), fonts);
+    e.complete(fonts);
+    let case = r#"<case xmlns="urn:case"><name>Ada &amp; Co</name><opened>2026-01-05</opened></case>"#;
+    changes(&mut e, serde_json::json!({ "type": "writeDataPart", "namespace": "urn:case", "xml": case }));
+    let id = "{6F2A1C3E-0B5D-4E8A-9C7F-2D4B6A8E0F13}";
+    let terms = r#"<t:terms xmlns:t="urn:terms"><t:term t:lang="en">Net 30</t:term></t:terms>"#;
+    changes(&mut e, serde_json::json!({ "type": "writeDataPart", "namespace": "urn:terms", "itemId": id, "xml": terms }));
+    e.complete(fonts);
+    e
+}
+
+/// The built document with custom XML parts, generated: the schema check validates it.
+pub(crate) fn generated_data_package() -> Vec<u8> {
+    crate::docx::write::generate(with_data().document()).expect("generates")
+}
+
+/// `d`'s custom XML parts, in order: each one's namespace, item id and XML.
+fn data_of(d: &Document) -> Vec<(Option<String>, String, String)> {
+    d.data_parts.iter().map(|p| (p.namespace.clone(), p.item_id.clone(), p.xml.clone())).collect()
+}
+
+/// The generated package of a document given custom XML parts through the editor reads back with the same parts, in
+/// order, and lays out alike; so does a document read with one.
+#[test]
+fn custom_xml_parts_generate_a_package_that_reads_back_the_same() {
+    let mut e = with_data();
+    assert_eq!(e.document().data_parts.len(), 2);
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut back = Editor::open(&bytes, fonts()).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    assert_eq!(data_of(back.document()), data_of(e.document()), "the parts read back");
+    let mut e = Editor::open(&edited_fixture("editor/merge-set/inv-10-output-director.docx", &[]), fonts()).expect("opens");
+    assert!(!e.document().data_parts.is_empty(), "a part");
+    let mut back = Editor::open(&crate::docx::write::generate(e.document()).expect("generates"), fonts()).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the read document, laid out alike");
+    assert_eq!(data_of(back.document()), data_of(e.document()), "its part reads back");
+}
