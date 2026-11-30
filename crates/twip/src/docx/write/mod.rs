@@ -5351,6 +5351,10 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
                 self.flush_text();
                 self.pend.push_str(&format!("<{w}br {w}type=\"page\"/>"));
             }
+            (Some('\u{ad}'), _) => {
+                self.flush_text();
+                self.pend.push_str(&format!("<{w}softHyphen/>"));
+            }
             (Some(c @ '\u{1}'..='\u{3}'), _) => {
                 self.flush_text();
                 let clear = ["left", "right", "all"][c as usize - 1];
