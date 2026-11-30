@@ -7,6 +7,7 @@
 
 pub mod anchor;
 pub mod authored;
+mod blank;
 pub mod content;
 pub mod definitions;
 pub mod fonts;

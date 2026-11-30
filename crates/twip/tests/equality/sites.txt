@@ -1,6 +1,4 @@
 # relation	file	function	type	line (see audit.py for the relations)
-none	crates/twip/src/docx/merge_tests.rs	controls_read_with_their_properties	Inline	assert!(p.iter().any(|p| p.inlines.contains(&Inline::ControlStart(name)) && p.inlines.contains(&Inline::ControlEnd(name))));
-none	crates/twip/src/docx/merge_tests.rs	controls_read_with_their_properties	Inline	assert!(p.iter().any(|p| p.inlines.contains(&Inline::ControlStart(name)) && p.inlines.contains(&Inline::ControlEnd(name)))); (2)
 derive	crates/twip-document/src/model.rs	-	Edge	#[derive(PartialEq)]
 derive	crates/twip-document/src/model.rs	-	SectionPage	#[derive(PartialEq)]
 A	crates/twip-document/src/model.rs	authored_eq	&Section	self == o
@@ -12,6 +10,7 @@ A	crates/twip-document/src/model.rs	authored_eq	RowRevisions	&& self.rev == o.re
 L	crates/twip-document/src/model.rs	layout_eq	Option<Rc<ParaChange>>	&& *change == o.change
 L	crates/twip-document/src/model.rs	layout_eq	RunRevisions	&& *rev == o.rev
 none	crates/twip/src/docx/merge_tests.rs	controls_read_with_their_properties	Inline	assert!(p.iter().any(|p| p.inlines.contains(&Inline::ControlStart(name)) && p.inlines.contains(&Inline::ControlEnd(name))));
+none	crates/twip/src/docx/merge_tests.rs	controls_read_with_their_properties	Inline	assert!(p.iter().any(|p| p.inlines.contains(&Inline::ControlStart(name)) && p.inlines.contains(&Inline::ControlEnd(name)))); (2)
 L	crates/twip/src/docx/origin.rs	same_but_story	Vec<GroupPart>	&& *parts == o.parts
 L	crates/twip/src/docx/resolve.rs	check	ParaStyle	assert_eq!(*p.style, r.style, "{what}: paragraph {:?}", p.id);
 L	crates/twip/src/docx/resolve.rs	check	RunStyle	assert_eq!(**run, *res.rerun(&r.base, run, cx), "{what}: run {t:?} of {:?}", p.id);
@@ -71,6 +70,9 @@ A	crates/twip/src/editing/tests/basics.rs	live_layout_lays_the_dragged_float_out
 A	crates/twip/src/editing/tests/basics.rs	live_layout_lays_the_dragged_float_out_where_the_pointer_is	Vec<Float>	assert_ne!(body_floats(&r.e), was);
 A	crates/twip/src/editing/tests/field_control_edits.rs	an_argument_holding_a_nested_field_is_not_rewritten	Vec<Inline>	assert_eq!(inlines(&e, 0), before);
 none	crates/twip/src/editing/tests/fields.rs	spanning_fields_ending_in_one_run_keep_each_its_own_end	FieldEdge	Inline::FieldEdge { edge, .. } if edge.kind == crate::docx::FieldEdge::End => {
+L	crates/twip/src/editing/tests/new_document.rs	a_new_document_resolves_as_the_blank_package_reads	Option<Rc<RunStyle>>	assert_eq!(read.line_number_run, new.line_number_run, "line numbers");
+L	crates/twip/src/editing/tests/new_document.rs	a_new_document_resolves_as_the_blank_package_reads	SectionPage	assert_eq!(read.sections[0].page(), new.sections[0].page(), "the page");
+L	crates/twip/src/editing/tests/new_document.rs	a_new_document_resolves_as_the_blank_package_reads	Vec<(Rc<ParaStyle>, Rc<RunStyle>, usize)>	assert_eq!(ids(&read.sections[0]), ids(&new.sections[0]), "the body");
 A	crates/twip/src/editing/tests/objects.rs	object_property_setters_respect_protection	Option<&Picture>	assert_eq!(selected_picture(&e), Some(&was));
 A	crates/twip/src/editing/tests/objects.rs	object_property_setters_respect_protection	Option<Float>	assert_eq!(e.float_of(FloatId(f)).cloned(), was);
 L	crates/twip/src/editing/tests/picture_controls.rs	an_inserted_floating_picture_control_reads_back_as_it_was	(Float, Option<Vec<u8>>)	assert_eq!(bare(&r.e), bare(&back), "the box reads back");

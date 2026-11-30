@@ -22,6 +22,18 @@ pub struct Theme {
 const DEFAULT_COLOURS: [u32; 12] =
     [0x000000, 0xFFFFFF, 0x0E2841, 0xE8E8E8, 0x156082, 0xE97132, 0x196B24, 0x0F9ED5, 0xA02B93, 0x4EA72E, 0x467886, 0x96607D];
 
+impl Theme {
+    /// The theme of a document that has none of its own: the Office theme with Word's built-in line widths (1, 1.5
+    /// and 2 points).
+    pub fn built_in() -> Theme {
+        let mut t = Theme::default();
+        for (l, w) in t.lines.iter_mut().zip([12700, 19050, 25400]) {
+            l.width = Some(Emu(w));
+        }
+        t
+    }
+}
+
 impl Default for Theme {
     /// The Office theme: its colours and its format scheme's fills, lines and effects.
     fn default() -> Theme {
