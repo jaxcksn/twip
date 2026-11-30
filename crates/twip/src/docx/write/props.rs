@@ -283,13 +283,13 @@ impl Cx {
 }
 
 /// A child's key in [`Props`]: its local name in WordprocessingML, `w14:` and its name in Word 2010's namespace, else its
-/// expanded name (so `w14:shadow` is not `w:shadow`).
+/// expanded name (so `w14:shadow` is not `w:shadow`, nor one in no namespace).
 fn key(c: roxmltree::Node) -> String {
     match c.tag_name().namespace() {
-        Some(W_NS) | None => c.tag_name().name().to_string(),
+        Some(W_NS) => c.tag_name().name().to_string(),
         Some("http://schemas.microsoft.com/office/word/2010/wordml") => format!("w14:{}", c.tag_name().name()),
         Some("http://schemas.microsoft.com/office/word/2012/wordml") => format!("w15:{}", c.tag_name().name()),
-        Some(ns) => format!("{{{ns}}}{}", c.tag_name().name()),
+        ns => format!("{{{}}}{}", ns.unwrap_or_default(), c.tag_name().name()),
     }
 }
 
