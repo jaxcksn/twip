@@ -44,6 +44,18 @@ fn control_characters_keep_the_saved_file_readable() {
 }
 
 #[test]
+fn an_optional_hyphen_in_edited_text_reads_back_as_one() {
+    let mut e = Editor::open(&blank_body("<w:p><w:r><w:t>co</w:t><w:softHyphen/><w:t>operate</w:t></w:r></w:p>"), fonts()).unwrap();
+    e.complete(fonts());
+    let p = texts_ids(&e)[0];
+    e.select_range(p, Unit(0), Unit(0), fonts());
+    e.execute(Command::InsertText("Re".into()), fonts());
+    let saved = crate::docx::write::save(e.document(), e.docx()).unwrap();
+    let back = Editor::open(&saved, fonts()).unwrap();
+    assert_eq!(super::texts(&back), ["Reco\u{ad}operate"]);
+}
+
+#[test]
 fn checkbox_face_is_escaped_when_toggled() {
     let src = blank_body(concat!(
         "<w:p xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\"><w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val=\"0\"/><w14:checkedState w14:val=\"0026\" w14:font=\"MS Gothic\"/>",
