@@ -14,11 +14,15 @@ use std::rc::Rc;
 
 use super::super::Session;
 use super::super::model::{
-    Block, Cell, Control, ControlId, ControlKind, ControlProps, ControlRun, DataPart, Document, Float, HeaderFooterId, Inline, KeptKind, NoteKind,
-    Origin, Paragraph, Picture, ResourceId, Row, Run, RunStyle, Section, Table,
+    Block, Cell, Columns, Control, ControlId, ControlKind, ControlProps, ControlRun, DataPart, Document, Float, HeaderFooterId, Inline, KeptKind,
+    NoteKind, Origin, ParaStyle, Paragraph, Picture, Raw, ResourceId, Row, Run, RunStyle, Section, SectionPage, Table, VMerge,
 };
 use super::super::para_props::ParaDirect;
-use super::super::review::{Comment, Comments, Permission, RangeKind, RangeMark};
+use super::super::review::run_in;
+use super::super::review::{
+    CellMarkKind, Comment, Comments, FormatChange, MarkKind, MarkupView, ParaChange, Permission, PreviousDirect, PreviousProps, RangeKind, RangeMark,
+    RevisionMark, RowRevisions, RunRevisions, SectionChange, TableChange,
+};
 use super::super::run_xml;
 use super::super::table_props::{CellDirect, ExceptionsDirect, RowDirect, TableDirect};
 use super::props::Cx;
@@ -51,10 +55,12 @@ impl std::error::Error for GenerateError {}
 /// the new document's section's page) with the headers and footers they show, of the same content, each written as a
 /// new part; footnotes and endnotes of the same content (their references, numbers, note properties and separator
 /// stories); comments (their ranges and references, authors, dates, threads, done state and bodies); pictures, inline
-/// and floating, with their images; bookmarks, editable ranges and the document's protection; content controls; the
-/// styles, document defaults, latent styles, list definitions and lists, each written from its definition; the settings
-/// (compatibility mode and options among them), the theme and its colour map, the page background and the custom XML
-/// parts. Anything else is an error that names it; nothing is left out.
+/// and floating, with their images; bookmarks, editable ranges and the document's protection; content controls; tracked
+/// changes (insertions, deletions and moves of text, paragraph marks, rows and cells, merges, and changes of
+/// character, paragraph, list numbering, section, table, grid, row and cell properties, with their authors, dates and
+/// earlier properties); the styles, document defaults, latent styles, list definitions and lists, each written from
+/// its definition; the settings (compatibility mode and options among them), the theme and its colour map, the page
+/// background and the custom XML parts. Anything else is an error that names it; nothing is left out.
 pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     let (blank, blank_session) = super::super::read_editable(&super::super::blank::blank_docx()).map_err(GenerateError::Write)?;
     let (Some(src), Some(new_res)) = (blank_session.source, blank.definitions.as_deref()) else {
@@ -67,7 +73,8 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     for s in every_story(doc) {
         picture_boxes(s, &controls)?;
     }
-    let sections = doc.sections.iter().map(|s| page(s, &blank.sections[0], blocks(&s.blocks, res, &cx, None)?)).collect::<Result<Vec<_>, _>>()?;
+    let sections =
+        doc.sections.iter().map(|s| page(s, &blank.sections[0], blocks(&s.blocks, res, &cx, None)?, &cx)).collect::<Result<Vec<_>, _>>()?;
     let (footnotes, endnotes, separators) =
         (stories(&doc.footnotes, res, &cx)?, stories(&doc.endnotes, res, &cx)?, stories(&doc.separators, res, &cx)?);
     let story_cx = Cx::of_xml(&format!("<w:hdr {}/>", super::STORY_NS));
@@ -84,6 +91,7 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     let edited = |s: &Section| {
         s.read_page().is_some_and(|was| !super::super::page_borders::same_page(was, &s.page()))
             || (s.line_grid, s.rtl_gutter) != (blank.sections[0].line_grid, blank.sections[0].rtl_gutter)
+            || s.change.is_some()
     };
     let edited_sections = sections.iter().enumerate().filter(|(_, s)| edited(s)).map(|(k, _)| k).collect();
     // Every section but the last made before the new document's one
@@ -128,6 +136,7 @@ pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     theme_read_back(&out, &back)?;
     background_read_back(&out, &back)?;
     data_read_back(&out, &back)?;
+    revisions_read_back(&out, &back)?;
     Ok(bytes)
 }
 
@@ -178,31 +187,30 @@ fn bare_extensible(raw: &str) -> bool {
 /// properties write them; its cells' content in their table style regions.
 fn table(t: &Table, res: &Definitions, cx: &Cx) -> Result<Table, GenerateError> {
     let fail = |what| Err(GenerateError::Unsupported(what));
-    if t.change.is_some() || t.grid_change.is_some() {
-        return fail("a tracked change");
-    }
     let mut own = (**t.direct.get()).clone();
     if own.style.is_none() {
         own.style = t.style_id.as_deref().map(Into::into);
     }
-    let mut out = Table { origin: Origin::NONE, direct: TableDirect::typed(Rc::new(own)), ..t.clone() };
+    let change = t.change.as_deref().map(earlier_table);
+    let mut out = Table { origin: Origin::NONE, direct: TableDirect::typed(Rc::new(own)), change, ..t.clone() };
     for (ri, row) in out.rows.iter_mut().enumerate() {
-        if row.rev.ins.is_some() || row.rev.del.is_some() || row.rev.change.is_some() || row.rev.ex_change.is_some() {
-            return fail("a tracked change");
-        }
         if row.div.is_some() {
             return fail("an HTML division");
         }
+        let rev = RowRevisions {
+            change: row.rev.change.as_deref().map(earlier_table),
+            ex_change: row.rev.ex_change.as_deref().map(earlier_table),
+            ..row.rev.clone()
+        };
         *row = Row {
             origin: Origin::NONE,
             direct: RowDirect::typed(row.direct.get().clone()),
             exceptions: ExceptionsDirect::typed(row.exceptions.get().clone()),
+            rev,
             ..row.clone()
         };
         for (ci, cell) in row.cells.iter_mut().enumerate() {
-            if cell.rev.structural.is_some() || cell.rev.change.is_some() {
-                return fail("a tracked change");
-            }
+            cell.rev.change = cell.rev.change.as_deref().map(earlier_table);
             let region = res.cascade().region_of(t, ri, ci);
             let content = blocks(&cell.blocks, res, cx, Some(&region))?;
             // Its own properties, an empty element for none: the writer adds its width, span and merge to them.
@@ -218,9 +226,34 @@ fn table(t: &Table, res: &Definitions, cx: &Cx) -> Result<Table, GenerateError> 
     Ok(out)
 }
 
+/// A tracked change of a table's, a row's exceptions', a row's or a cell's properties, its earlier properties typed: a
+/// table's with its table style reference among them, a cell's with its width, as the table's and cell's own are
+/// written.
+fn earlier_table(c: &TableChange) -> Rc<TableChange> {
+    let previous_direct = match &c.previous_direct {
+        PreviousDirect::Table(d) => {
+            let mut own = (**d.get()).clone();
+            if let (None, Some(PreviousProps::Table { style_id: Some(id), .. })) = (&own.style, &c.previous) {
+                own.style = Some(id.as_str().into());
+            }
+            PreviousDirect::Table(TableDirect::typed(Rc::new(own)))
+        }
+        PreviousDirect::Exceptions(d) => PreviousDirect::Exceptions(ExceptionsDirect::typed(d.get().clone())),
+        PreviousDirect::Row(d) => PreviousDirect::Row(RowDirect::typed(d.get().clone())),
+        PreviousDirect::Cell(d) => {
+            let mut own = (**d.get()).clone();
+            if let (None, Some(PreviousProps::Cell { width: Some(w), .. })) = (&own.width, &c.previous) {
+                own.width = Some(*w);
+            }
+            PreviousDirect::Cell(CellDirect::typed(Rc::new(own)))
+        }
+    };
+    Rc::new(TableChange { previous_direct, ..c.clone() })
+}
+
 /// `s`'s page setup, headers and footers and `blocks` on the new document's section `blank`: written as an edit of its
-/// page.
-fn page(s: &Section, blank: &Section, blocks: Vec<Block>) -> Result<Section, GenerateError> {
+/// page; its tracked change with its earlier page, written from it as its page is (in the part `cx` describes).
+fn page(s: &Section, blank: &Section, blocks: Vec<Block>, cx: &Cx) -> Result<Section, GenerateError> {
     let fail = |what| Err(GenerateError::Unsupported(what));
     if s.line_grid.is_some_and(|g| super::line_grid_of(super::line_pitch(g)) != g) {
         return fail("a line grid");
@@ -246,7 +279,52 @@ fn page(s: &Section, blank: &Section, blocks: Vec<Block>) -> Result<Section, Gen
         return fail("page borders drawn with pictures");
     }
     let borders = super::super::page_borders::PageBordersDirect::typed(s.page_borders_direct.get().clone());
-    Ok(Section { blocks, page_borders_direct: borders, change: None, origin: Origin::new(blank.page()), ..s.clone() })
+    let change = match s.change.as_deref() {
+        Some(c) if !earlier_page(c, s, cx) => return fail("a section's earlier properties kept as read"),
+        Some(c) => {
+            let page = super::super::page_borders::PageBordersDirect::typed(c.previous.page_borders_direct.get().clone());
+            let previous = super::super::SectionPage { page_borders_direct: page, ..c.previous.clone() };
+            Some(Rc::new(SectionChange { previous, previous_raw: Raw::default(), ..c.clone() }))
+        }
+        None => None,
+    };
+    Ok(Section { blocks, page_borders_direct: borders, change, origin: Origin::new(blank.page()), ..s.clone() })
+}
+
+/// Whether section change `c` records nothing of the earlier `w:sectPr` but its typed page and what `s` holds of it
+/// (its line grid and right-to-left gutter), read in the part `cx` describes.
+fn earlier_page(c: &SectionChange, s: &Section, cx: &Cx) -> bool {
+    // CT_SectPr's children its typed page and its section hold
+    const HELD: [&str; 19] = [
+        "headerReference",
+        "footerReference",
+        "footnotePr",
+        "endnotePr",
+        "type",
+        "pgSz",
+        "pgMar",
+        "pgBorders",
+        "lnNumType",
+        "pgNumType",
+        "cols",
+        "formProt",
+        "vAlign",
+        "noEndnote",
+        "titlePg",
+        "textDirection",
+        "rtlGutter",
+        "docGrid",
+        "footnoteColumns",
+    ];
+    let Some(raw) = c.previous_raw.0.as_deref() else { return true };
+    cx.parse(raw, |_, el| {
+        let grid = crate::docx::xml::child(el, "docGrid")
+            .filter(|g| matches!(crate::docx::xml::attr(*g, "type"), Some("lines" | "linesAndChars" | "snapToChars")))
+            .map(|g| super::line_grid_of(crate::docx::xml::int(crate::docx::xml::attr(g, "linePitch")).unwrap_or(0)));
+        let rtl = crate::docx::xml::flag(el, "rtlGutter").unwrap_or(false);
+        el.children().filter(roxmltree::Node::is_element).all(|k| HELD.contains(&k.tag_name().name())) && (grid, rtl) == (s.line_grid, s.rtl_gutter)
+    })
+    .unwrap_or(false)
 }
 
 /// `back`, the package written, reads back with `out`'s sections, each with its page setup and its tables as they are.
@@ -409,13 +487,21 @@ fn marks(blocks: &[Block], notes: bool) -> Vec<Mark> {
 /// but the identity of what they were read from, and of their paragraphs, whose formatting is checked as they are
 /// written.
 fn same_tables(a: &[Block], b: &[Block]) -> bool {
+    // Their tracked changes by their authors' names, as [`revisions_read_back`] compares them
     let bare = |t: &Table| Table {
         origin: Origin::NONE,
         id: 0,
+        change: None,
+        grid_change: None,
         rows: t
             .rows
             .iter()
-            .map(|r| Row { origin: Origin::NONE, cells: r.cells.iter().map(|c| Cell { blocks: Vec::new(), ..c.clone() }).collect(), ..r.clone() })
+            .map(|r| Row {
+                origin: Origin::NONE,
+                rev: RowRevisions::default(),
+                cells: r.cells.iter().map(|c| Cell { blocks: Vec::new(), rev: Default::default(), ..c.clone() }).collect(),
+                ..r.clone()
+            })
             .collect(),
         ..t.clone()
     };
@@ -458,9 +544,6 @@ fn covered(doc: &Document, res: &Definitions) -> Result<(), GenerateError> {
     }
     if refs(false).any(|id| refs(true).any(|r| r == id)) {
         return fail("a header shown as a footer");
-    }
-    if doc.sections.iter().any(|s| s.change.is_some()) {
-        return fail("a tracked change");
     }
     if doc.footnotes.keys().chain(doc.endnotes.keys()).any(|id| *id < 1) {
         return fail("a note numbered as a separator");
@@ -660,9 +743,6 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
     if p.div.is_some() {
         return fail("an HTML division");
     }
-    if p.style.change.is_some() {
-        return fail("a tracked change");
-    }
     let mut props = (**p.style.direct.get()).clone();
     if let Some(crate::format::ListChoice::In(id)) = props.list
         && !c.lists.lists.contains_key(&id)
@@ -681,10 +761,13 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
     let again = crate::docx::para_xml::with(res, ParaDirect::typed(Rc::new(props)), mark, region);
     let mut style = (*p.style).clone();
     style.direct = again.style.direct.clone();
-    if !style.layout_eq(&again.style) {
+    style.change = p.style.change.as_deref().map(|ch| earlier_para(ch, c.styles.default_paragraph.as_deref()));
+    let base = again.base.clone();
+    // Its tracked change's earlier formatting resolved again from its typed properties
+    let again = crate::docx::para_xml::again(res, &style, again.style, region, cx);
+    if !style.layout_eq(&again) {
         return fail("paragraph formatting that is not its own");
     }
-    let base = again.base.clone();
     let inlines = p
         .inlines
         .iter()
@@ -704,6 +787,7 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
             Inline::Picture(pic, r) => Ok(Inline::Picture(picture(pic)?, run(r, res, &base, cx)?)),
             Inline::Float(f, r) => Ok(Inline::Float(Box::new(float(f, res, cx)?), run(r, res, &base, cx)?)),
             Inline::Range(r) if r.bookmark().is_some() || r.permission().is_some() => Ok(Inline::Range(range(r))),
+            Inline::Range(m) if is_move(m.kind) => Ok(i.clone()),
             Inline::ControlStart(_) | Inline::ControlEnd(_) => Ok(i.clone()),
             Inline::Sym { ch, font, run: r, control: Some(c) } => {
                 Ok(Inline::Sym { ch: *ch, font: font.clone(), run: run(r, res, &base, cx)?, control: Some(*c) })
@@ -712,7 +796,7 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
         })
         .collect::<Result<_, _>>()?;
     Ok(Paragraph {
-        style: Rc::new(again.style),
+        style: Rc::new(again),
         mark: run(&p.mark, res, &base, cx)?,
         list: p.list.clone(),
         inlines,
@@ -723,19 +807,47 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
     })
 }
 
-/// `r` with its authored properties written where `cx` describes, once its formatting is known to follow from them
-/// over `base`.
-fn run(r: &Run, res: &Definitions, base: &crate::format::CharProps, cx: &Cx) -> Result<Run, GenerateError> {
-    if !r.rev.is_empty() {
-        return Err(GenerateError::Unsupported("a tracked change"));
+/// A paragraph's tracked property change, its earlier properties typed, their paragraph style among them as a
+/// paragraph's own are written (`default`, the default paragraph style, which none names).
+fn earlier_para(c: &ParaChange, default: Option<&str>) -> Rc<ParaChange> {
+    let mut own = (**c.previous.direct.get()).clone();
+    if c.properties
+        && own.style.is_none()
+        && let Some(id) = c.previous.style_id.as_deref().filter(|id| Some(*id) != default)
+    {
+        own.style = Some(id.into());
     }
-    if !run_xml::resolve(res, base, r.direct.clone(), r.toc).layout_eq(r) {
+    let previous = Rc::new(ParaStyle { direct: ParaDirect::typed(Rc::new(own)), ..(*c.previous).clone() });
+    Rc::new(ParaChange { previous, ..c.clone() })
+}
+
+/// `r` with its authored properties written where `cx` describes, once its formatting is known to follow from them
+/// over `base`; its tracked changes kept, a formatting change's earlier formatting written from its typed properties
+/// once it is known to follow from them too.
+fn run(r: &Run, res: &Definitions, base: &crate::format::CharProps, cx: &Cx) -> Result<Run, GenerateError> {
+    let own = |r: &RunStyle| {
+        let mut again = run_xml::resolve(res, base, r.direct.clone(), r.toc);
+        again.rev = r.rev.clone();
+        again.layout_eq(r)
+    };
+    if !own(r) || r.rev.fmt.as_ref().is_some_and(|f| !own(&f.previous)) {
         return Err(GenerateError::Unsupported("character formatting that is not its own"));
     }
+    let fmt = r.rev.fmt.as_ref().map(|f| {
+        let previous = RunStyle { direct: crate::format::RunDirect::typed(f.previous.direct.get().clone()), ..(*f.previous).clone() };
+        Rc::new(FormatChange { previous: Rc::new(previous), ..(**f).clone() })
+    });
+    let rev = RunRevisions { fmt, ..r.rev.clone() };
     Ok(match r.direct.moved_to(cx) {
-        Some(direct) => Rc::new(RunStyle { direct, ..(**r).clone() }),
-        None => r.clone(),
+        Some(direct) => Rc::new(RunStyle { direct, rev, ..(**r).clone() }),
+        None if r.rev.fmt.is_none() => r.clone(),
+        None => Rc::new(RunStyle { rev, ..(**r).clone() }),
     })
+}
+
+/// Whether a range marker is a move's.
+fn is_move(k: RangeKind) -> bool {
+    matches!(k, RangeKind::MoveFromStart | RangeKind::MoveFromEnd | RangeKind::MoveToStart | RangeKind::MoveToEnd)
 }
 
 /// What an inline generating does not cover is.
@@ -1061,4 +1173,243 @@ fn bare_control(p: &ControlProps, numbered: bool) -> ControlProps {
         run: p.run.as_ref().map(|r| ControlRun { props: r.props.clone(), xml: "".into() }),
         ..p.clone()
     }
+}
+
+/// A tracked change's mark as it reads back in another package: its id, its author by name, its date as written, what
+/// it does and the move it is part of.
+#[derive(Debug, PartialEq)]
+struct Tracked(i64, Option<Rc<str>>, Option<Rc<str>>, MarkKind, Option<Rc<str>>);
+
+/// A tracked change of properties' earlier ones as written, compared by their typed value (but what reading keeps of
+/// their written form).
+#[derive(Debug)]
+struct Earlier(PreviousDirect);
+
+impl PartialEq for Earlier {
+    fn eq(&self, o: &Earlier) -> bool {
+        use crate::format::{CellProps, RowProps, TableProps};
+        let own = |p: &TableProps| TableProps { foreign: None, ..p.clone() };
+        match (&self.0, &o.0) {
+            (PreviousDirect::Table(a), PreviousDirect::Table(b)) => own(a.get()) == own(b.get()),
+            (PreviousDirect::Exceptions(a), PreviousDirect::Exceptions(b)) => own(a.get()) == own(b.get()),
+            (PreviousDirect::Row(a), PreviousDirect::Row(b)) => {
+                RowProps { foreign: None, ..(**a.get()).clone() } == RowProps { foreign: None, ..(**b.get()).clone() }
+            }
+            (PreviousDirect::Cell(a), PreviousDirect::Cell(b)) => {
+                CellProps { foreign: None, ..(**a.get()).clone() } == CellProps { foreign: None, ..(**b.get()).clone() }
+            }
+            _ => false,
+        }
+    }
+}
+
+/// A section's page, compared by its typed value, its headers and footers aside (their parts read back as new stories).
+#[derive(Debug)]
+struct Page(SectionPage);
+
+impl PartialEq for Page {
+    fn eq(&self, o: &Page) -> bool {
+        let page = |p: &SectionPage| SectionPage { headers: Default::default(), footers: Default::default(), ..p.clone() };
+        page(&self.0).authored_eq(&page(&o.0))
+    }
+}
+
+/// Formatting, compared as layout draws it.
+#[derive(Debug)]
+struct Look<T>(T);
+
+impl PartialEq for Look<Run> {
+    fn eq(&self, o: &Look<Run>) -> bool {
+        self.0.layout_eq(&o.0)
+    }
+}
+
+impl PartialEq for Look<Rc<ParaStyle>> {
+    fn eq(&self, o: &Look<Rc<ParaStyle>>) -> bool {
+        self.0.layout_eq(&o.0)
+    }
+}
+
+/// A DOCX remainder as read: its payload and the bindings it uses undeclared.
+type Kept = (Rc<str>, Rc<[(Rc<str>, Rc<str>)]>);
+
+/// A tracked change in a story, in document order, by what it marks.
+#[derive(Debug, PartialEq)]
+enum Revision {
+    /// A run's (or paragraph mark's) insertion, deletion and formatting change, with the earlier formatting resolved
+    /// and its authored properties (but what reading keeps of their written form).
+    Run(Option<Tracked>, Option<Tracked>, Option<(Tracked, Look<Run>, Option<crate::format::CharProps>)>),
+    /// A paragraph's property change: its earlier formatting, whether it records earlier properties, and its list's
+    /// numbering change.
+    Para(Tracked, Look<Rc<ParaStyle>>, bool, Option<Kept>),
+    /// A move range's marker: what it marks, its id and the move's name.
+    Move(RangeKind, i64, Option<Rc<str>>),
+    /// A table's, a row's exceptions', a row's or a cell's property change: the earlier properties resolved and as
+    /// written.
+    Props(Tracked, Option<PreviousProps>, Earlier),
+    /// A table's column grid change: the earlier widths.
+    Grid(Tracked, Vec<f64>),
+    /// A row's insertion and deletion.
+    Row(Option<Tracked>, Option<Tracked>),
+    /// A cell's insertion, deletion or merge.
+    Cell(Tracked, CellMarkKind),
+    /// A section's page change: the earlier page.
+    Section(Tracked, Page),
+}
+
+/// How deep [`each_block`] walks stories in stories (a cell's in a text box's in a cell's), as deep as reading nests
+/// them.
+const MAX_STORY_DEPTH: usize = 64;
+
+/// Each block of `d`'s stories (as [`every_story`] lists them), in document order: those in cells and in floats' and
+/// shapes' stories too, each after the block holding it.
+fn each_block(d: &Document, f: &mut dyn FnMut(&Block)) -> Result<(), GenerateError> {
+    fn walk(blocks: &[Block], depth: usize, f: &mut dyn FnMut(&Block)) -> Result<(), GenerateError> {
+        if depth > MAX_STORY_DEPTH {
+            return Err(GenerateError::Unsupported("stories nested too deep"));
+        }
+        for b in blocks {
+            f(b);
+            match b {
+                Block::Para(p) => {
+                    for (_, tb) in p.inlines.iter().filter_map(Inline::story) {
+                        walk(&tb.blocks, depth + 1, f)?;
+                    }
+                }
+                Block::Table(t) => {
+                    for c in t.rows.iter().flat_map(|r| &r.cells) {
+                        walk(&c.blocks, depth + 1, f)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    every_story(d).into_iter().try_for_each(|s| walk(s, 0, f))
+}
+
+/// The tracked changes in `d`: each section's, then every story's, in document order, then the moves' range markers
+/// in document order.
+fn revisions(d: &Document) -> Result<Vec<Revision>, GenerateError> {
+    let who = |m: &RevisionMark| {
+        Tracked(m.id.0, d.people.get(m.author).map(|p| p.name.clone()), m.date.as_ref().map(|t| t.raw.clone()), m.kind, m.move_name.clone())
+    };
+    let run = |r: &RunStyle| {
+        let authored = |r: &RunStyle| r.direct.get().as_deref().map(|p| crate::format::CharProps { foreign: None, ..p.clone() });
+        let fmt = r.rev.fmt.as_ref().map(|f| (who(&f.mark), Look(f.previous.clone()), authored(&f.previous)));
+        (!r.rev.is_empty()).then(|| Revision::Run(r.rev.ins.as_deref().map(who), r.rev.del.as_deref().map(who), fmt))
+    };
+    let props = |c: &Rc<TableChange>| Revision::Props(who(&c.mark), c.previous.clone(), Earlier(c.previous_direct.clone()));
+    let mut out: Vec<Revision> =
+        d.sections.iter().filter_map(|s| s.change.as_ref()).map(|c| Revision::Section(who(&c.mark), Page(c.previous.clone()))).collect();
+    let mut moves = Vec::new();
+    each_block(d, &mut |b| match b {
+        Block::Para(p) => {
+            let kept = |c: &ParaChange| c.numbering_change.as_ref().map(|f| (f.payload.clone(), f.bindings.clone()));
+            out.extend(p.style.change.as_ref().map(|c| Revision::Para(who(&c.mark), Look(c.previous.clone()), c.properties, kept(c))));
+            out.extend(run(&p.mark));
+            for i in &p.inlines {
+                match i {
+                    // A move range's end is known by its id alone; a moved paragraph mark's is written after it.
+                    Inline::Range(m) if is_move(m.kind) => {
+                        let start = matches!(m.kind, RangeKind::MoveFromStart | RangeKind::MoveToStart);
+                        moves.push(Revision::Move(m.kind, m.id, m.name.clone().filter(|_| start)));
+                    }
+                    // Empty text holds no change
+                    Inline::Text(t, _) if t.is_empty() => {}
+                    _ => out.extend(i.run().and_then(|r| run(r))),
+                }
+            }
+        }
+        Block::Table(t) => {
+            out.extend(t.change.as_ref().map(props));
+            out.extend(t.grid_change.as_ref().map(|g| Revision::Grid(who(&g.mark), g.previous.clone())));
+            for r in &t.rows {
+                if r.rev.ins.is_some() || r.rev.del.is_some() {
+                    out.push(Revision::Row(r.rev.ins.as_deref().map(who), r.rev.del.as_deref().map(who)));
+                }
+                out.extend([&r.rev.change, &r.rev.ex_change].into_iter().flatten().map(props));
+                for c in &r.cells {
+                    out.extend(c.rev.structural.as_ref().map(|(m, k)| Revision::Cell(who(m), k.clone())));
+                    out.extend(c.rev.change.as_ref().map(props));
+                }
+            }
+        }
+    })?;
+    out.append(&mut moves);
+    Ok(out)
+}
+
+/// What a markup view shows of a document, as layout draws it from the model.
+#[derive(Debug, PartialEq)]
+enum Shown {
+    /// A section's page size, margins, columns and different first page.
+    Page([f64; 9], Columns, bool),
+    /// A table's column grid.
+    Grid(Vec<f64>),
+    /// A cell's place in a vertical merge.
+    Merge(VMerge),
+    /// A paragraph's formatting, its tracked change aside.
+    Para(Look<Rc<ParaStyle>>),
+    /// A run the view shows: its text and formatting, its tracked changes aside.
+    Run(Option<String>, Look<Run>),
+}
+
+/// What `view` shows of `d` where a tracked change makes the views differ: each changed section's page, then in every
+/// story in document order each table's changed grid and its merged cells' places in their merges, and each
+/// paragraph's changed formatting, its mark's and its tracked runs' that the view shows, with their text.
+fn in_view(d: &Document, view: MarkupView) -> Result<Vec<Shown>, GenerateError> {
+    let run = |r: &Run| Look(Rc::new(RunStyle { rev: RunRevisions::default(), ..(**run_in(r, view)).clone() }));
+    let mut out: Vec<Shown> = d
+        .sections
+        .iter()
+        .filter(|s| s.change.is_some())
+        .map(|s| {
+            let p = s.section_in(view);
+            Shown::Page([p.page_w, p.page_h, p.top, p.bottom, p.left, p.right, p.header, p.footer, p.gutter], p.columns.clone(), p.title_pg)
+        })
+        .collect();
+    each_block(d, &mut |b| match b {
+        Block::Para(p) => {
+            if p.style.change.is_some() {
+                out.push(Shown::Para(Look(Rc::new(ParaStyle { change: None, ..(**p.para_style_in(view)).clone() }))));
+            }
+            if !p.mark.rev.is_empty() {
+                out.push(Shown::Run(None, run(p.mark_in(view))));
+            }
+            for i in &p.inlines {
+                let Some(r) = i.run().filter(|r| !r.rev.is_empty() && !view.hides(&r.rev)) else { continue };
+                let text = match i {
+                    Inline::Text(t, _) if t.is_empty() => continue,
+                    Inline::Text(t, _) => Some(t.clone()),
+                    _ => None,
+                };
+                out.push(Shown::Run(text, run(r)));
+            }
+        }
+        Block::Table(t) => {
+            if t.grid_change.is_some() {
+                out.push(Shown::Grid(t.table_grid_in(view).to_vec()));
+            }
+            let merged = t.rows.iter().flat_map(|r| &r.cells).filter(|c| matches!(c.rev.structural, Some((_, CellMarkKind::Merge { .. }))));
+            out.extend(merged.map(|c| Shown::Merge(c.v_merge_in(view))));
+        }
+    })?;
+    Ok(out)
+}
+
+/// The tracked changes in `back`, the package written, are `out`'s, in every story and in document order: each mark's
+/// kind, id, author (by name), date and move, the earlier formatting of each change of properties, and the moves'
+/// range markers; and the original and the document with no markup show the same, as the views draw them.
+fn revisions_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
+    let fail = Err(GenerateError::Unsupported("a tracked change that reads back otherwise"));
+    if revisions(out)? != revisions(back)? {
+        return fail;
+    }
+    for view in [MarkupView::Original, MarkupView::NoMarkup] {
+        if in_view(out, view)? != in_view(back, view)? {
+            return fail;
+        }
+    }
+    Ok(())
 }

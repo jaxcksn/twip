@@ -821,9 +821,13 @@ fn a_built_table_and_page_setup_generate_a_package_that_reads_back_the_same() {
 #[test]
 fn generating_names_what_it_cannot_write() {
     let unsupported = |d: &Document| crate::docx::write::generate(d).expect_err("not generated");
+    // A section change whose earlier properties hold what the model doesn't (the paper's tray)
+    let earlier = r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:sectPrChange w:id="1" w:author="A"><w:sectPr><w:pgSz w:w="15840" w:h="12240"/><w:paperSrc w:first="1"/></w:sectPr></w:sectPrChange></w:sectPr></w:pPr></w:p><w:p/>"#;
+    let doc = crate::docx::read(&with_strong_style(earlier)).expect("reads");
+    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a section's earlier properties kept as read"));
+    // A tracked row, which is written
     let table = r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:trPr><w:ins w:id="1" w:author="A"/></w:trPr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>"#;
-    let doc = crate::docx::read(&with_strong_style(table)).expect("reads");
-    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a tracked change"));
+    crate::docx::write::generate(&crate::docx::read(&with_strong_style(table)).expect("reads")).expect("a tracked row generates");
 
     let mut doc = built();
     doc.sections[0].headers[0] = Some(crate::docx::HeaderFooterId::next());
@@ -2038,4 +2042,275 @@ fn custom_xml_parts_generate_a_package_that_reads_back_the_same() {
     let mut back = Editor::open(&crate::docx::write::generate(e.document()).expect("generates"), fonts()).expect("reads back");
     assert_eq!(dump(&mut e), dump(&mut back), "the read document, laid out alike");
     assert_eq!(data_of(back.document()), data_of(e.document()), "its part reads back");
+}
+
+// Tracked changes
+
+/// The built document with a table, then edited with changes tracked through the editor by two authors: text inserted,
+/// then deleted by the other author (an insertion deleted), other text deleted, text made bold, a paragraph centred,
+/// the page turned landscape, a row inserted and another deleted, a cell shaded, the table's width set, two cells
+/// merged, and a paragraph moved down; then tracking turned off.
+fn tracked(fonts: &crate::font::Fonts) -> Editor {
+    use serde_json::json;
+    let mut e = labelled(built(), fonts);
+    e.complete(fonts);
+    at_end_of(&mut e, 4);
+    changes(&mut e, json!({ "type": "insertTable", "rows": 3, "columns": 2 }));
+    let cell = |e: &Editor, r: usize, c: usize| {
+        let Block::Para(p) = &first_table(e.document()).rows[r].cells[c].blocks[0] else { panic!("a paragraph") };
+        ParaId(p.id)
+    };
+    let at = |e: &mut Editor, r: usize, c: usize| {
+        let p = cell(e, r, c);
+        e.select_range(p, Unit(0), Unit(0), fonts);
+    };
+    at(&mut e, 0, 0);
+    changes(&mut e, json!({ "type": "insertText", "value": "Cell" }));
+    assert!(e.set_tracking(true), "tracking");
+    e.set_author("Ada Lovelace", None);
+    at_end_of(&mut e, 3);
+    changes(&mut e, json!({ "type": "insertText", "value": " inserted" }));
+    let p = ParaId(para(e.document(), 1).id);
+    e.select_range(p, Unit(5), Unit(11), fonts);
+    changes(&mut e, json!({ "type": "setBold", "value": true }));
+    let p = ParaId(para(e.document(), 2).id);
+    e.select_range(p, Unit(0), Unit(0), fonts);
+    assert!(matches!(e.execute(C::SetAlignment(Alignment::Center), fonts), Outcome::Changed(_)), "centred");
+    changes(&mut e, json!({ "type": "setOrientation", "value": "landscape" }));
+    at(&mut e, 0, 0);
+    changes(&mut e, json!({ "type": "setCellShading", "value": { "rgb": "#DDEBF7" } }));
+    changes(&mut e, json!({ "type": "setTableWidth", "kind": "points", "value": 300.0 }));
+    changes(&mut e, json!({ "type": "insertRows", "where": "below" }));
+    e.set_author("Charles Babbage", None);
+    let p = ParaId(para(e.document(), 3).id);
+    e.select_range(p, Unit(5), Unit(14), fonts);
+    changes(&mut e, json!({ "type": "delete", "direction": "forward" }));
+    let p = ParaId(para(e.document(), 4).id);
+    e.select_range(p, Unit(0), Unit(7), fonts);
+    changes(&mut e, json!({ "type": "delete", "direction": "forward" }));
+    at(&mut e, 3, 0);
+    changes(&mut e, json!({ "type": "deleteRows" }));
+    let (a, b) = (cell(&e, 2, 0), cell(&e, 2, 1));
+    e.select_between((a, Unit(0)), (b, Unit(0)), fonts);
+    changes(&mut e, json!({ "type": "mergeCells" }));
+    // By the author whose change comes first, as reading numbers authors (and gives them their colours)
+    e.set_author("Ada Lovelace", None);
+    let p = ParaId(para(e.document(), 0).id);
+    e.select_range(p, Unit(0), Unit(0), fonts);
+    changes(&mut e, json!({ "type": "moveParagraphs", "value": "down" }));
+    // Tracking off again: generating writes a new document's settings
+    assert!(e.set_tracking(false), "tracking off");
+    e.complete(fonts);
+    e
+}
+
+/// The tracked document, generated: the schema check validates it.
+pub(crate) fn generated_revisions_package() -> Vec<u8> {
+    crate::docx::write::generate(tracked(fonts()).document()).expect("generates")
+}
+
+/// A tracked change's mark: what it does, its id, its author by name, its date and its move.
+fn mark_of(d: &Document, m: &crate::docx::review::RevisionMark) -> String {
+    let who = d.people.get(m.author).map_or("?", |p| &p.name);
+    format!("{:?} {} {who} {:?} {:?}", m.kind, m.id.0, m.date.as_ref().map(|t| &t.raw), m.move_name)
+}
+
+/// Every tracked change in `d`, in order: each section's, then in the body, the headers and footers (as the sections
+/// show them) and the notes each paragraph's, its mark's and its runs' (with their text), moves' range markers, and
+/// each table's, row's and cell's, each with the formatting a change of properties records; then the moves' range
+/// markers.
+fn tracked_changes(d: &Document) -> Vec<String> {
+    use crate::docx::review::RangeKind;
+    let mut out = Vec::new();
+    for s in &d.sections {
+        if let Some(c) = &s.change {
+            out.push(format!("section {} was {}x{}", mark_of(d, &c.mark), c.previous.page_w, c.previous.page_h));
+        }
+    }
+    let run = |r: &Run, text: &str, out: &mut Vec<String>| {
+        let m = |m: &Option<Rc<crate::docx::review::RevisionMark>>| m.as_ref().map(|m| mark_of(d, m));
+        if !r.rev.is_empty() {
+            let fmt = r.rev.fmt.as_ref().map(|f| {
+                let p = &f.previous;
+                format!(
+                    "{} was bold {} italic {} size {} {:?}",
+                    mark_of(d, &f.mark),
+                    p.bold,
+                    p.italic,
+                    p.size,
+                    p.direct.props().map(|p| (p.toggles, p.size))
+                )
+            });
+            out.push(format!("{text:?} ins {:?} del {:?} fmt {fmt:?}", m(&r.rev.ins), m(&r.rev.del)));
+        }
+    };
+    fn blocks<'b>(bs: &'b [Block], out: &mut Vec<&'b Block>) {
+        for b in bs {
+            out.push(b);
+            if let Block::Table(t) = b {
+                t.rows.iter().flat_map(|r| &r.cells).for_each(|c| blocks(&c.blocks, out));
+            }
+        }
+    }
+    let mut all = Vec::new();
+    d.sections.iter().for_each(|s| blocks(&s.blocks, &mut all));
+    let shown = d.sections.iter().flat_map(|s| s.headers.iter().chain(&s.footers)).flatten();
+    let mut seen = Vec::new();
+    for id in shown {
+        if !seen.contains(id) {
+            seen.push(*id);
+            blocks(&d.stories[id], &mut all);
+        }
+    }
+    for notes in [&d.footnotes, &d.endnotes] {
+        let mut ids: Vec<_> = notes.keys().collect();
+        ids.sort();
+        ids.into_iter().for_each(|k| blocks(&notes[k], &mut all));
+    }
+    let mut moves = Vec::new();
+    for b in all {
+        match b {
+            Block::Para(p) => {
+                if let Some(c) = &p.style.change {
+                    let was = &c.previous;
+                    let numbering = c.numbering_change.as_ref().map(|f| f.payload.clone());
+                    out.push(format!(
+                        "para {} was {:?} {} {:?} {} {numbering:?}",
+                        mark_of(d, &c.mark),
+                        was.jc,
+                        was.ind_left,
+                        was.style_id,
+                        c.properties
+                    ));
+                }
+                run(&p.mark, "¶", &mut out);
+                for i in &p.inlines {
+                    match i {
+                        // An end by its id: a moved paragraph mark's is after it, at the next paragraph's start
+                        Inline::Range(r) if matches!(r.kind, RangeKind::MoveFromStart | RangeKind::MoveToStart) => {
+                            moves.push(format!("{:?} {} {:?}", r.kind, r.id, r.name));
+                        }
+                        Inline::Range(r) if matches!(r.kind, RangeKind::MoveFromEnd | RangeKind::MoveToEnd) => {
+                            moves.push(format!("{:?} {}", r.kind, r.id))
+                        }
+                        Inline::Text(t, r) if !t.is_empty() => run(r, t, &mut out),
+                        Inline::Text(..) => {}
+                        _ => {
+                            if let Some(r) = i.run() {
+                                run(r, "", &mut out);
+                            }
+                        }
+                    }
+                }
+            }
+            Block::Table(t) => {
+                let change = |c: &crate::docx::review::TableChange| format!("{} was {:?}", mark_of(d, &c.mark), c.previous);
+                out.extend(t.change.as_deref().map(|c| format!("table {}", change(c))));
+                out.extend(t.grid_change.as_ref().map(|g| format!("grid {} was {:?}", mark_of(d, &g.mark), g.previous)));
+                for r in &t.rows {
+                    for (what, m) in [("row ins", &r.rev.ins), ("row del", &r.rev.del)] {
+                        out.extend(m.as_ref().map(|m| format!("{what} {}", mark_of(d, m))));
+                    }
+                    for (what, c) in [("row", &r.rev.change), ("exceptions", &r.rev.ex_change)] {
+                        out.extend(c.as_deref().map(|c| format!("{what} {}", change(c))));
+                    }
+                    for c in &r.cells {
+                        out.extend(c.rev.structural.as_ref().map(|(m, k)| format!("cell {} {k:?}", mark_of(d, m))));
+                        out.extend(c.rev.change.as_deref().map(|c| format!("cell {}", change(c))));
+                    }
+                }
+            }
+        }
+    }
+    out.append(&mut moves);
+    out
+}
+
+/// Generates `e`'s document and reads it back: the same document, laid out alike, with the same tracked changes, and
+/// what the original and the document with no markup show laid out alike too.
+fn revisions_read_back(e: &mut Editor) -> Editor {
+    use crate::docx::review::MarkupView;
+    let fonts = fonts();
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut back = Editor::open(&bytes, fonts).expect("reads back");
+    assert_eq!(dump(e), dump(&mut back), "the same document, laid out alike");
+    assert_eq!(tracked_changes(back.document()), tracked_changes(e.document()), "the same tracked changes");
+    for view in [MarkupView::Original, MarkupView::NoMarkup] {
+        let pages = |e: &mut Editor| {
+            e.set_markup_view(view);
+            crate::layout::dump::page_text(&crate::layout::tests::layout(e.document(), fonts), e.document())
+        };
+        assert_eq!(pages(e), pages(&mut back), "{view:?}");
+        e.set_markup_view(MarkupView::All);
+    }
+    back
+}
+
+#[test]
+fn built_tracked_changes_generate_a_package_that_reads_back_the_same() {
+    use crate::docx::review::{MarkKind, PreviousProps};
+    let mut e = tracked(fonts());
+    let changes = tracked_changes(e.document());
+    let has = |what: &str| changes.iter().any(|c| c.contains(what));
+    for what in [
+        "section ",
+        "\"¶\"",
+        "ins Some(\"Insert",
+        "del Some(\"Delete",
+        "fmt Some(\"Format",
+        "para Format",
+        "MoveFrom",
+        "MoveTo",
+        "MoveFromStart",
+        "MoveToEnd",
+        "row ins",
+        "row del",
+        "cell Format",
+        "table Format",
+    ] {
+        assert!(has(what), "{what}: {changes:#?}");
+    }
+    // An insertion deleted by another author
+    assert!(
+        changes.iter().any(|c| c.contains("Insert") && c.contains("Ada Lovelace") && c.contains("Delete") && c.contains("Charles Babbage")),
+        "{changes:#?}"
+    );
+    let t = first_table(e.document());
+    assert!(matches!(t.change.as_ref().and_then(|c| c.previous.as_ref()), Some(PreviousProps::Table { .. })));
+    let moved = |d: &Document| {
+        all_paras(&d.sections[0].blocks)
+            .iter()
+            .flat_map(|p| p.inlines.iter().filter_map(Inline::run))
+            .filter(|r| r.rev.ins.as_ref().is_some_and(|m| m.kind == MarkKind::MoveTo))
+            .count()
+    };
+    assert!(moved(e.document()) > 0, "moved text");
+    let back = revisions_read_back(&mut e);
+    assert_eq!(moved(back.document()), moved(e.document()));
+    // Generated again from what was read
+    crate::docx::write::generate(back.document()).expect("generates again");
+}
+
+/// The review fixtures read through the editor, in a new document's settings (generating writes no others): each
+/// generates a package with the same tracked changes, laid out alike in every view.
+#[test]
+fn review_fixtures_generate_packages_with_their_tracked_changes() {
+    let fonts = fonts();
+    let new = built();
+    let rules = new.definitions.as_ref().expect("styles").cascade().rules;
+    let mut generated = 0;
+    for name in ["CELLS", "LARGE", "MALFORMED", "MARKS", "MOVES", "RUNS", "SECTIONS", "TABLES"] {
+        let read = super::open(&format!("review/FX-REVIEW-{name}.docx"));
+        let mut doc = read.document().clone();
+        assert!(!tracked_changes(&doc).is_empty(), "{name} has tracked changes");
+        doc.settings = new.settings.clone();
+        if let Some(res) = &mut doc.definitions {
+            Rc::make_mut(res).set_rules(rules);
+        }
+        let mut e = Editor::with_document(doc, fonts);
+        e.complete(fonts);
+        revisions_read_back(&mut e);
+        generated += 1;
+    }
+    assert_eq!(generated, 8);
 }
