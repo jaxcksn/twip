@@ -890,3 +890,27 @@ fn content_referring_to_its_package_is_left_out_of_another_document() {
     });
     assert!(warned, "a warning says so");
 }
+
+#[test]
+fn a_pasted_page_number_saves_as_a_page_number() {
+    let mut e = ed(&format!("<w:p>{}<w:r><w:rPr><w:b/></w:rPr><w:pgNum/></w:r></w:p><w:p>{}</w:p>", t("Page "), t("Again ")));
+    let end = paras(&e)[0].inlines.iter().map(|i| i.units() as u32).sum();
+    select(&mut e, (0, 0), (0, end));
+    let f = e.copy().expect("copies");
+    let again = paras(&e)[1].inlines.iter().map(|i| i.units() as u32).sum();
+    caret(&mut e, (1, again));
+    e.paste_fragment(&f, fonts());
+    let kinds = |e: &Editor| -> Vec<Option<crate::docx::FieldKind>> {
+        paras(e)
+            .iter()
+            .flat_map(|p| &p.inlines)
+            .filter_map(|i| if let Inline::FieldBegin { kind, .. } = i { Some(kind.clone()) } else { None })
+            .collect()
+    };
+    let page = Some(crate::docx::FieldKind::PgNum);
+    assert_eq!(kinds(&e), [page.clone(), page.clone()], "the copy is a page number too");
+    let back = saved(&e);
+    assert_eq!(kinds(&back), [page.clone(), page], "both save as page numbers");
+    let bold = paras(&back)[1].inlines.iter().find_map(|i| if let Inline::FieldBegin { run, .. } = i { Some(run.bold) } else { None });
+    assert_eq!(bold, Some(true), "in its formatting");
+}

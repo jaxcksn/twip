@@ -4403,12 +4403,18 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
             // Whether each open field is still in its code (the innermost decides).
             let mut fields: Vec<bool> = Vec::new();
             let mut pend = Vec::new();
-            for i in &p.inlines {
+            let page_numbers = page_numbers(&p.inlines);
+            for (at, i) in p.inlines.iter().enumerate() {
                 let n = keys.len();
                 unit_keys(i, &mut keys);
                 marker(i, &mut pend);
                 let run = i.run().cloned();
-                let obj = s.object_xml(i);
+                // A page number element's code, separator and end are written with its start.
+                let obj = match page_numbers.iter().find(|&&k| (k..k + 4).contains(&at)) {
+                    Some(&k) if k == at => Some(format!("<{}pgNum/>", s.w)),
+                    Some(_) => Some(String::new()),
+                    None => s.object_xml(i),
+                };
                 let size = picture_size(i);
                 let code = matches!(i, Inline::Text(..)) && fields.last() == Some(&true);
                 let pr = match i {
@@ -5325,7 +5331,9 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
     /// A unit as the model has it now (an insertion, or a unit of an element rewritten from the model).
     fn emit(&mut self, j: usize, ctx: Option<*const RunStyle>) {
         self.markers(j);
-        if self.cur[j].run.is_none() {
+        if self.cur[j].run.is_some() && self.cur[j].obj.as_deref() == Some("") {
+            // Written with the unit before it (a page number's)
+        } else if self.cur[j].run.is_none() {
             self.end_para();
         } else if let Some(x) = self.cur[j].obj.as_deref().and_then(|x| x.strip_prefix(PARA_LEVEL)) {
             // Content that is not a run's (a new content control): written between runs.
@@ -6349,6 +6357,22 @@ fn svg_blips(xml: &str, k: ResourceId, svg: &[u8]) -> Option<(Vec<u8>, String)> 
     }
     out.push_str(rest);
     Some((png, out))
+}
+
+/// Where each page number element (`w:pgNum`) starts among `inlines`: a page number field's start, its code
+/// `PAGE`, its separator and its end, in a row.
+fn page_numbers(inlines: &[Inline]) -> Vec<usize> {
+    let is = |k: usize| match &inlines[k..] {
+        [
+            Inline::FieldBegin { id, kind: Some(super::model::FieldKind::PgNum), .. },
+            Inline::Text(code, _),
+            Inline::FieldSep { id: s, .. },
+            Inline::FieldEnd { id: e, .. },
+            ..,
+        ] => code == "PAGE" && s == id && e == id,
+        _ => false,
+    };
+    (0..inlines.len()).filter(|&k| is(k)).collect()
 }
 
 /// The run content a new object writes as, for those the model can write without a source.
