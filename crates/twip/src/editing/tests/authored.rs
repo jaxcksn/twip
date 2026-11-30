@@ -2679,16 +2679,30 @@ fn drawn_stories(d: &Document) -> Vec<&[Block]> {
 }
 
 /// Each drawing in `d`'s stories, in order: an inline object's or a float's shape tree, its parts' boxes and its
-/// story's text, but the ids reading gives them, with its images.
+/// story's text, but the ids reading gives them, with its images (its pictures' and its picture fills').
 fn drawings(d: &Document) -> Vec<(Option<crate::drawing::Shape>, Vec<[f64; 4]>, String, Vec<Vec<u8>>)> {
     fn bare(s: &crate::drawing::Shape, images: &mut Vec<crate::docx::ResourceId>) -> crate::drawing::Shape {
         let mut s = s.clone();
         s.nv.id = 0;
+        fn fill(f: &mut Option<crate::drawing::paint::Fill>, images: &mut Vec<crate::docx::ResourceId>) {
+            if let Some(crate::drawing::paint::Fill::Blip(b)) = f {
+                images.extend(b.image.take());
+            }
+        }
         fn walk(s: &mut crate::drawing::Shape, images: &mut Vec<crate::docx::ResourceId>) {
             match &mut s.kind {
                 crate::drawing::ShapeKind::Pic(p) => images.extend(p.blip.image.take()),
-                crate::drawing::ShapeKind::Group(g) => g.children.iter_mut().for_each(|c| walk(c, images)),
-                _ => {}
+                crate::drawing::ShapeKind::Sp(sp) => {
+                    fill(&mut sp.fill, images);
+                    if let Some(l) = &mut sp.line {
+                        fill(&mut l.fill, images);
+                    }
+                }
+                crate::drawing::ShapeKind::Group(g) => {
+                    fill(&mut g.fill, images);
+                    g.children.iter_mut().for_each(|c| walk(c, images));
+                }
+                crate::drawing::ShapeKind::Raw(_) => {}
             }
         }
         walk(&mut s, images);
@@ -2790,4 +2804,96 @@ fn read_drawings_generate_packages_that_read_back_the_same() {
         };
         assert_eq!(watermarks(&e), watermarks(&back), "{name}: its watermarks");
     }
+}
+
+/// Shapes and text boxes the object commands make generate packages that read back the same: two named shapes
+/// restacked, one wrapped tight on edited then reset points, reflected, with upright text and a tiled picture fill;
+/// and two text boxes, the text of the first going on in the second.
+#[test]
+fn objects_and_linked_text_boxes_made_by_commands_generate() {
+    use serde_json::json;
+    let fonts = fonts();
+    let select = |e: &mut Editor, f: crate::document::ident::FloatId| {
+        let c: Command =
+            serde_json::from_value(json!({ "type": "selectObject", "object": { "float": f.0.to_string() }, "extend": false })).expect("a command");
+        e.execute(c, fonts);
+        assert_eq!(e.selected_floats(), [f], "selected");
+    };
+    let mut e = labelled(built(), fonts);
+    e.complete(fonts);
+    at_end_of(&mut e, 0);
+    changes(&mut e, json!({ "type": "insertShape", "preset": "star5" }));
+    changes(&mut e, json!({ "type": "setObjectName", "value": "Star" }));
+    let star = e.selected_floats()[0];
+    changes(&mut e, json!({ "type": "insertShape", "preset": "rect" }));
+    changes(&mut e, json!({ "type": "setObjectName", "value": "Box" }));
+    let rect = e.selected_floats()[0];
+    changes(&mut e, json!({ "type": "setObjectHidden", "object": { "float": star.0.to_string() }, "hidden": true }));
+    changes(&mut e, json!({ "type": "undo" }));
+    changes(&mut e, json!({ "type": "restackObject", "object": { "float": star.0.to_string() }, "inFrontOf": { "float": rect.0.to_string() } }));
+    changes(&mut e, json!({ "type": "restackObject", "object": { "float": star.0.to_string() } }));
+    select(&mut e, star);
+    changes(&mut e, json!({ "type": "setObjectWrap", "value": "tight" }));
+    changes(&mut e, json!({ "type": "setWrapPoints", "value": [{ "x": 0, "y": 0 }, { "x": 1, "y": 0 }, { "x": 1, "y": 1 }, { "x": 0, "y": 1 }] }));
+    changes(&mut e, json!({ "type": "resetWrapPoints" }));
+    let reflection = json!({ "size": 0.5, "transparency": 0.5, "blur": 0.5, "distance": 0, "direction": 90, "fadeDirection": 90,
+        "scaleX": 1, "scaleY": -1, "skewX": 0, "skewY": 0, "align": "bottomLeft", "rotateWithShape": false });
+    changes(&mut e, json!({ "type": "setShapeEffects", "reflection": reflection }));
+    changes(&mut e, json!({ "type": "setShapeText", "upright": true }));
+    let image = serde_json::to_value(crate::api::value::Bytes(image_fixture("pixel.png"))).expect("bytes");
+    let tile = json!({ "offsetX": 0, "offsetY": 0, "scaleX": 0.5, "scaleY": 0.5, "align": "topLeft", "mirror": "horizontal" });
+    changes(&mut e, json!({ "type": "setShapeFill", "value": { "type": "picture", "image": image, "tile": tile, "rotateWithShape": true } }));
+    e.complete(fonts);
+    let mut back = Editor::open(&crate::docx::write::generate(e.document()).expect("generates"), fonts).expect("reads back");
+    // Its wrap points as the package holds them, in 21600ths of each side
+    let mut held = e.document().clone();
+    for b in &mut held.sections[0].blocks {
+        if let Block::Para(p) = b {
+            for i in &mut p.inlines {
+                if let Inline::Float(f, _) = i {
+                    f.poly =
+                        f.poly.as_ref().map(|q| q.iter().map(|&(x, y)| ((x * 21600.0).round() / 21600.0, (y * 21600.0).round() / 21600.0)).collect());
+                }
+            }
+        }
+    }
+    let mut held = Editor::with_document(held, fonts);
+    held.complete(fonts);
+    assert_eq!(dump(&mut held), dump(&mut back), "the same document, laid out alike");
+    assert_eq!(drawings(e.document()), drawings(back.document()), "the same drawings");
+    let named = |e: &Editor| -> Vec<(String, bool)> {
+        let d = e.document();
+        all_paras(&d.sections[0].blocks)
+            .into_iter()
+            .flat_map(|p| &p.inlines)
+            .filter_map(|i| if let Inline::Float(f, _) = i { f.shape.as_deref().map(|s| (s.nv.name.clone(), f.behind)) } else { None })
+            .collect()
+    };
+    assert_eq!(named(&e), named(&back), "the shapes' names, in their order");
+
+    let mut e = labelled(built(), fonts);
+    e.complete(fonts);
+    at_end_of(&mut e, 0);
+    assert!(matches!(e.execute(C::InsertTextBox, fonts), Outcome::Changed(_)), "a text box");
+    assert!(matches!(e.execute(C::InsertText("Poured text".into()), fonts), Outcome::Changed(_)), "its text");
+    e.execute(C::Escape, fonts);
+    let first = e.selected_floats()[0];
+    e.execute(C::Escape, fonts);
+    assert!(matches!(e.execute(C::InsertTextBox, fonts), Outcome::Changed(_)), "another text box");
+    e.execute(C::Escape, fonts);
+    let second = e.selected_floats()[0];
+    select(&mut e, first);
+    changes(&mut e, json!({ "type": "linkTextBox", "value": { "float": second.0.to_string() } }));
+    e.complete(fonts);
+    let linked = |e: &Editor| {
+        let d = e.document();
+        all_paras(&d.sections[0].blocks)
+            .into_iter()
+            .flat_map(|p| &p.inlines)
+            .filter(|i| matches!(i, Inline::Float(f, _) if f.shape.as_deref().and_then(|s| s.sp()).is_some_and(|sp| sp.chain.is_some() || matches!(sp.text, crate::drawing::ShapeText::Linked { .. }))))
+            .count()
+    };
+    assert_eq!(linked(&e), 2, "two boxes in a chain");
+    let back = drawn_back(&mut e);
+    assert_eq!(linked(&back), 2, "the chain read back");
 }
