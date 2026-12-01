@@ -781,24 +781,25 @@ impl Editor {
     /// The selected object (or objects) as a paragraph to copy: an inline object as its place in its paragraph, the
     /// selected floats in their anchor's paragraph, a selected group child as a float of its own where it is drawn.
     pub(super) fn copy_object(&mut self, o: ObjectRef) -> Option<Paragraph> {
-        let (para, inlines) = match o {
+        let (para, inlines, joined) = match o {
             ObjectRef::Inline { para, offset } => {
                 let p = self.index.para(&self.doc, para)?;
-                (para, super::clipboard::slice(p, offset, Unit(offset.0 + 1)))
+                let joined = super::step::joins_within(&p.joined, offset.0, offset.0 + 1);
+                (para, super::clipboard::slice(p, offset, Unit(offset.0 + 1)), joined)
             }
             ObjectRef::Floating(f) => {
                 let inlines = match self.object_child.clone().filter(|(g, c)| *g == f && !c.is_empty()) {
                     Some((g, path)) => vec![self.child_float(g, &path)?],
                     None => self.selected_floats().into_iter().filter_map(|g| self.float_inline_of(g)).collect(),
                 };
-                (self.index.float_anchor(f)?, inlines)
+                (self.index.float_anchor(f)?, inlines, Default::default())
             }
         };
         if inlines.is_empty() {
             return None;
         }
         let mut q = self.index.para(&self.doc, para)?.clone();
-        q.inlines = inlines;
+        (q.inlines, q.joined) = (inlines, joined);
         Some(q)
     }
 

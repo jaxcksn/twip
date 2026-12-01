@@ -342,7 +342,24 @@ impl Recording {
                     return None;
                 }
                 let mut q = p.clone();
-                q.inlines = p.inlines.iter().filter_map(|i| self.del_inline(i, remove, ids, notes)).collect();
+                // The units of the own insertions taken out
+                let (mut at, mut gone) = (0u32, Vec::new());
+                q.inlines = p
+                    .inlines
+                    .iter()
+                    .filter_map(|i| {
+                        let n = i.units() as u32;
+                        let kept = self.del_inline(i, remove, ids, notes);
+                        if kept.is_none() && n > 0 {
+                            gone.push(at..at + n);
+                        }
+                        at += n;
+                        kept
+                    })
+                    .collect();
+                if !gone.is_empty() && !q.joined.is_empty() {
+                    q.joined = joins_without(&q.joined, &gone);
+                }
                 if !q.inlines.iter().any(|i| i.units() > 0 || matches!(i, Inline::Text(..))) {
                     q.inlines.push(Inline::Text(String::new(), p.mark.clone()));
                 }
@@ -1128,6 +1145,20 @@ fn note(doc: &Document, kind: NoteKind, id: i64) -> Option<&Vec<Block>> {
         NoteKind::Foot => doc.footnotes.get(&id),
         NoteKind::End => doc.endnotes.get(&id),
     }
+}
+
+/// `joined` (a paragraph's [`crate::docx::Paragraph::joined`]) with each end back past the units of `gone` (ranges
+/// of the paragraph, in order) before it.
+fn joins_without(joined: &[crate::docx::JoinedPart], gone: &[Range<u32>]) -> Rc<[crate::docx::JoinedPart]> {
+    let (mut k, mut taken) = (0, 0);
+    let moved = joined.iter().map(|j| {
+        while let Some(g) = gone.get(k).filter(|g| g.end <= j.end) {
+            (taken, k) = (taken + g.end - g.start, k + 1);
+        }
+        let partly = gone.get(k).map_or(0, |g| j.end.saturating_sub(g.start));
+        crate::docx::JoinedPart { end: j.end - taken - partly, ..j.clone() }
+    });
+    moved.collect()
 }
 
 #[cfg(test)]

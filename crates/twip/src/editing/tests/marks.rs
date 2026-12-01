@@ -395,6 +395,46 @@ fn enter_in_a_read_paragraph_vanished_marks_joined_generates_and_undoes() {
     }
 }
 
+/// The ends of the parts joined onto the first paragraph of `blocks` (`None` when it is a table).
+fn part_ends(blocks: &[crate::docx::Block]) -> Option<Vec<u32>> {
+    let Some(crate::docx::Block::Para(p)) = blocks.first() else { return None };
+    Some(p.joined.iter().map(|j| j.end).collect())
+}
+
+/// A copy of part of a paragraph vanished marks joined holds the parts ending in it, where they end in its text.
+#[test]
+fn a_copy_of_a_joined_paragraph_holds_its_parts_where_they_end_in_it() {
+    let read = [para_xml(FIRST, VANISH, "Alpha beta"), para_xml(SECOND, SEPARATOR, "gamma delta"), para_xml(LAST, "", "epsilon zeta eta")].concat();
+    let mut e = lay_package(&in_compat(&read, true));
+    let p = para_id(&e, 0);
+    for (a, b, ends) in [(4, 30, vec![6, 17]), (12, 30, vec![9]), (0, 37, vec![10, 21]), (2, 8, vec![])] {
+        e.select_range(p, Unit(a), Unit(b), fonts());
+        let copied = e.copy_fragment().expect("a copy");
+        assert_eq!(part_ends(&copied.blocks), Some(ends), "{a}..{b}");
+    }
+}
+
+/// A tracked deletion of a paragraph vanished marks joined takes out the insertions its author made in it, and its
+/// parts end where they did before them.
+#[test]
+fn a_tracked_deletion_of_a_joined_paragraph_keeps_its_parts_where_its_text_ends_them() {
+    use super::super::commands::Command;
+    use crate::editing::position::{Position, StoryId};
+    use crate::editing::selection::{Granularity, Selection};
+    let joined = [para_xml(FIRST, VANISH, "Alpha beta"), para_xml(SECOND, SEPARATOR, "gamma delta"), para_xml(LAST, "", "epsilon zeta eta")].concat();
+    let body = format!("{}{joined}{}", para_xml("", "", "Before"), para_xml("", "", "After"));
+    let mut e = lay_package(&in_compat(&body, true));
+    let ends = |e: &Editor| part_ends(&e.document().sections[0].blocks[1..]);
+    e.execute(Command::SetTrackChanges(true), fonts());
+    e.select_range(para_id(&e, 1), Unit(2), Unit(2), fonts());
+    e.execute(Command::InsertText("xyz".into()), fonts());
+    assert_eq!(ends(&e), Some(vec![13, 24]), "past the insertion");
+    let at = |e: &Editor, n, u| Position::text(StoryId::Body, para_id(e, n), Unit(u));
+    e.set_selection(Selection::range(at(&e, 0, 3), at(&e, 2, 2), Granularity::Char));
+    e.execute(Command::Delete(crate::api::command::DeleteOptions { direction: crate::api::value::Direction::Forward, unit: None }), fonts());
+    assert_eq!(ends(&e), Some(vec![10, 21]), "the insertion taken out");
+}
+
 /// Typing over a selection from a paragraph vanished marks joined to another one takes the second one's vanished marks
 /// inside it, as it takes the paragraph marks: the paragraph left has the first one's own properties.
 #[test]

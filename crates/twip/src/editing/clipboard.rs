@@ -968,6 +968,7 @@ impl Editor {
                 let Some(p) = self.index.para(&self.doc, para) else { continue };
                 let mut q = p.clone();
                 q.inlines = slice(p, a, b);
+                q.joined = super::step::joins_within(&p.joined, a.0, b.0);
                 out.push(Block::Para(q));
             }
             return (!out.is_empty()).then_some(Fragment { id, blocks: out, open_end: true, ..Default::default() });
@@ -997,6 +998,7 @@ impl Editor {
                         let to = if k == sb.block { ob } else { para_len(p) };
                         let mut q = p.clone();
                         q.inlines = slice(p, from, to);
+                        q.joined = super::step::joins_within(&p.joined, from.0, to.0);
                         out.push(Block::Para(q));
                     }
                     t @ Block::Table(_) => out.push(t.clone()),
@@ -1012,6 +1014,7 @@ impl Editor {
             if let Some(p) = self.index.para(&self.doc, para) {
                 let mut q = p.clone();
                 q.inlines = slice(p, s, e);
+                q.joined = super::step::joins_within(&p.joined, s.0, e.0);
                 out.push(Block::Para(q));
             }
         }
