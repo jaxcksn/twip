@@ -19,8 +19,6 @@ pub struct ParaSrc {
     /// Made by the reader to close a story that ends without a paragraph: no element, `ranges[0]` is where its XML
     /// goes, an empty range before the story's end tag or the story's whole element when it is written empty.
     pub closing: bool,
-    /// The paragraphs a vanished mark joined onto this one's start, in order (the last of [`Self::ranges`] is its own).
-    pub joined: Vec<JoinedPart>,
 }
 
 /// A paragraph read from DOCX: its place in its part.
@@ -28,19 +26,9 @@ pub(crate) trait ParagraphOrigin {
     /// Where it was read from.
     fn src(&self) -> Option<&ParaSrc>;
 
-    /// The paragraphs a vanished mark joined onto its start as read, in order (its own mark among them when that is
-    /// vanished too).
-    fn joined_parts(&self) -> &[JoinedPart];
-
-    /// The paragraphs a vanished mark joined onto its start as read, when its own mark isn't one of them.
-    fn joined_before(&self) -> &[JoinedPart];
-
     /// How many paragraphs it was read as: more than one when vanished marks joined them, none for one made since.
     #[cfg(test)]
     fn read_parts(&self) -> usize;
-
-    /// The ends of [`Self::joined_parts`] moved by `to` (part, end).
-    fn move_joined(&mut self, to: impl Fn(usize, u32) -> u32);
 }
 
 impl ParagraphOrigin for Paragraph {
@@ -48,26 +36,9 @@ impl ParagraphOrigin for Paragraph {
         self.origin.get()
     }
 
-    fn joined_parts(&self) -> &[JoinedPart] {
-        self.src().map_or(&[][..], |s| &s.joined[..])
-    }
-
-    fn joined_before(&self) -> &[JoinedPart] {
-        self.src().filter(|s| s.joined.len() + 1 == s.ranges.len()).map_or(&[][..], |s| &s.joined[..])
-    }
-
     #[cfg(test)]
     fn read_parts(&self) -> usize {
         self.src().map_or(0, |s| s.ranges.len())
-    }
-
-    fn move_joined(&mut self, to: impl Fn(usize, u32) -> u32) {
-        let Some(s) = self.src() else { return };
-        let mut s = s.clone();
-        for (k, j) in s.joined.iter_mut().enumerate() {
-            j.end = to(k, j.end);
-        }
-        self.origin = Origin::new(s);
     }
 }
 

@@ -553,7 +553,7 @@ fn a_paragraph_joined_by_a_hidden_mark_keeps_its_parts_after_its_first_part_is_e
 
 #[test]
 fn a_paragraph_joined_by_a_hidden_mark_keeps_its_parts_through_an_undone_delete_across_them() {
-    let ends = |e: &Editor| first_para(e).origin.is_some().then(|| first_para(e).joined_parts().iter().map(|j| j.end).collect::<Vec<_>>());
+    let ends = |e: &Editor| Some(first_para(e).joined.iter().map(|j| j.end).collect::<Vec<_>>());
     let mut e = joined();
     let read = ends(&e);
     let para = crate::layout::ParaId(first_para(&e).id);

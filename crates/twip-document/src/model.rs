@@ -1190,6 +1190,19 @@ pub struct ListLabel {
     pub legacy: Option<(f64, f64)>,
 }
 
+/// A paragraph a vanished mark joined onto the next one's start as read ([`Paragraph::joined`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct JoinedPart {
+    /// The unit its content ends at in the joined paragraph.
+    pub end: u32,
+    /// Its authored properties.
+    pub ppr: crate::format::ParaDirect,
+    /// Its mark is a style separator (`w:specVanish`).
+    pub spec_vanish: bool,
+    /// It is the joined paragraph's own: its mark vanished with no paragraph after it to join.
+    pub own: bool,
+}
+
 /// A paragraph.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paragraph {
@@ -1211,9 +1224,25 @@ pub struct Paragraph {
     pub controls: Vec<ControlId>,
     /// What the HTML divisions starting and ending here add.
     pub div: Option<Rc<DivEdge>>,
+    /// The paragraphs vanished marks joined onto its start as read, in order, their ends where edits since moved them
+    /// (empty for one not read so); the last its own when its own mark is vanished too ([`JoinedPart::own`]). Bounded by
+    /// the paragraphs read.
+    pub joined: Rc<[JoinedPart]>,
 }
 
 impl Paragraph {
+    /// The paragraphs vanished marks joined onto its start as read ([`Paragraph::joined`]), when its own mark isn't
+    /// one of them; else none.
+    pub fn joined_before(&self) -> &[JoinedPart] {
+        if self.joined.last().is_some_and(|j| j.own) { &[] } else { &self.joined }
+    }
+
+    /// The ends of [`Paragraph::joined`] moved by `to` (part, end).
+    pub fn move_joined(&mut self, to: impl Fn(usize, u32) -> u32) {
+        let moved = self.joined.iter().enumerate().map(|(k, j)| JoinedPart { end: to(k, j.end), ..j.clone() }).collect();
+        self.joined = moved;
+    }
+
     /// The division edge built again over the paragraph's current style, after the style was replaced.
     pub fn refresh_div(&mut self) {
         if let Some(d) = self.div.as_ref().filter(|d| !Rc::ptr_eq(&d.from, &self.style)) {
@@ -1916,9 +1945,10 @@ impl Paragraph {
         self.detach();
     }
 
-    /// No origin: saved as a new paragraph.
+    /// No origin and no joins: saved as a new paragraph.
     pub fn detach(&mut self) {
         self.origin = Origin::NONE;
+        self.joined = Rc::from([]);
     }
 }
 

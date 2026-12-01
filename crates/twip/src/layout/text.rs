@@ -1,7 +1,6 @@
 //! Paragraph shaping
 
 use crate::docx::origin::FloatOrigin;
-use crate::docx::origin::ParagraphOrigin;
 use crate::docx::origin::PictureOrigin;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -1957,11 +1956,11 @@ fn continues_after_break(para: &Paragraph, space: &ShapeSpace) -> bool {
 }
 
 /// While hidden text shows, the paragraphs vanished marks joined into `para` ([`crate::docx::ParaStyle::parts`]), with
-/// where each starts (as editing keeps them, [`Paragraph::joined_parts`]) and the space between each and the next.
+/// where each starts (as editing keeps them, [`Paragraph::joined`]) and the space between each and the next.
 fn shown_parts(para: &Paragraph, text: &TextEnv) -> Option<Parts> {
     use super::paragraph::{gap, space_after, space_before};
     let styles = &para.para_style_in(text.review.view).parts;
-    let ends = para.joined_parts();
+    let ends = &para.joined;
     if !text.review.show_hidden || styles.len() < 2 || ends.len() + 1 != styles.len() {
         return None;
     }

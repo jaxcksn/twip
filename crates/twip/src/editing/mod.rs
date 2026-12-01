@@ -1,6 +1,5 @@
 //! Editor
 
-use crate::docx::origin::ParagraphOrigin;
 pub mod autocorrect;
 mod background;
 mod bindings;
@@ -2522,6 +2521,7 @@ impl Editor {
             id: crate::docx::next_para_id(),
             div: None,
             controls: p.controls.clone(),
+            joined: Default::default(),
         })
     }
 
@@ -2943,6 +2943,7 @@ impl Editor {
                 id: crate::docx::next_para_id(),
                 div: None,
                 controls: Vec::new(),
+                joined: Default::default(),
             };
             cell.blocks = vec![Block::Para(p)];
             cell.v_merge = crate::docx::VMerge::None;
@@ -4453,10 +4454,7 @@ fn seen_text(p: &Paragraph, review: &crate::docx::review::ReviewView) -> text::S
 /// Whether a paragraph joined to `p` through its vanished mark ends at `u`, its parts showing on their own lines while
 /// hidden text shows.
 fn shown_join_at(p: &Paragraph, u: Unit) -> bool {
-    if p.origin.is_none() {
-        return false;
-    }
-    let joined = p.joined_parts();
+    let joined = &p.joined;
     p.style.parts.len() == joined.len() + 1 && joined.iter().any(|j| j.end == u.0)
 }
 

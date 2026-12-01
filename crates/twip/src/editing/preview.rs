@@ -29,6 +29,7 @@ fn paragraph(style: Rc<crate::docx::ParaStyle>, run: Rc<RunStyle>, text: String)
         id: next_para_id(),
         div: None,
         controls: Vec::new(),
+        joined: Default::default(),
     })
 }
 

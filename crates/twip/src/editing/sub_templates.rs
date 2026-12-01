@@ -158,6 +158,7 @@ fn empty_para(doc: &Document) -> Option<Paragraph> {
         id: crate::docx::next_para_id(),
         div: None,
         controls: Vec::new(),
+        joined: Default::default(),
     })
 }
 

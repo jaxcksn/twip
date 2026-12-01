@@ -549,6 +549,7 @@ impl Editor {
             id: 0,
             div: None,
             controls: Vec::new(),
+            joined: Default::default(),
         };
         Some((p, run, cx))
     }

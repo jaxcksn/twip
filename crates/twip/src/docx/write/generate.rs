@@ -1191,6 +1191,7 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
         id: p.id,
         controls: p.controls.clone(),
         div: p.div.clone(),
+        joined: Default::default(),
     };
     // The divisions around it over its formatting as written
     out.refresh_div();

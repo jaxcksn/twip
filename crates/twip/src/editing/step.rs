@@ -16,7 +16,7 @@ pub struct Edges {
     pub lead: u32,
     pub trail: u32,
     pub under: u32,
-    /// The ends of the paragraphs a vanished mark joined onto the paragraph's start ([`crate::docx::JoinedPart`])
+    /// The ends of the paragraphs a vanished mark joined onto the paragraph's start ([`crate::docx::Paragraph::joined`])
     /// once applied, when they aren't where the splice moves them: an undone splice's.
     pub parts: Option<Rc<[u32]>>,
 }
@@ -625,7 +625,7 @@ fn cut(inlines: &mut Vec<Inline>, u: Unit, after_markers: bool) -> usize {
 /// Moves the ends of the paragraphs a vanished mark joined onto `p`'s start past a splice of `range` with `added`
 /// units, or to `exact`: their ends before, when that moved them.
 fn shift_parts(p: &mut Paragraph, range: &Range<Unit>, added: u32, exact: Option<&[u32]>) -> Option<Rc<[u32]>> {
-    let joined = Some(p.joined_parts()).filter(|j| !j.is_empty())?;
+    let joined = Some(&p.joined).filter(|j| !j.is_empty())?;
     let (start, end) = (range.start.0, range.end.0);
     let exact = exact.filter(|e| e.len() == joined.len());
     let moved = |k: usize, at: u32| match exact {
@@ -638,6 +638,10 @@ fn shift_parts(p: &mut Paragraph, range: &Range<Unit>, added: u32, exact: Option
     }
     let before = joined.iter().map(|j| j.end).collect();
     p.move_joined(moved);
+    // Its source copied: saving pairs it with no paragraph as read
+    if let Some(s) = p.src().cloned() {
+        p.origin = crate::docx::Origin::new(s);
+    }
     Some(before)
 }
 

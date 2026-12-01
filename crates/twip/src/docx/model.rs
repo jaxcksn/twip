@@ -5,17 +5,6 @@ use std::collections::HashMap;
 
 pub use crate::document::model::*;
 
-/// A paragraph joined onto the next one's start through its vanished mark, as read ([`Paragraph::joined_parts`]).
-#[derive(Clone, Debug)]
-pub struct JoinedPart {
-    /// The unit its content ends at in the joined paragraph.
-    pub end: u32,
-    /// Its authored properties.
-    pub ppr: super::para_props::ParaDirect,
-    /// Its mark is a style separator (`w:specVanish`).
-    pub spec_vanish: bool,
-}
-
 /// The package an editable document was read from ([`super::read_editable`]).
 pub struct Source {
     pub package: Vec<u8>,
