@@ -3993,6 +3993,8 @@ fn same_para(a: &Paragraph, b: &Paragraph) -> bool {
 
 const ATOM: u64 = 1 << 40;
 const MARK: u64 = u64::MAX;
+/// The character a tab held as text writes as: one no text holds (XML can't), written back as a tab in `w:t`.
+const TEXT_TAB: char = '\u{4}';
 
 /// A unit's identity for the diff and the character it writes as: text as itself, tabs and breaks as control
 /// characters, objects as U+FFFC keyed by what they are (so two different pictures don't swap).
@@ -4000,7 +4002,11 @@ fn unit_keys(i: &Inline, out: &mut Vec<(u64, char)>) {
     use std::hash::{Hash, Hasher};
     match i {
         // Characters XML can't hold are left out (a control character written as text would come back as a break).
-        Inline::Text(s, _) => out.extend(s.chars().filter(|&c| crate::docx::xml::is_char(c)).map(|c| (c as u64, c))),
+        // A tab in text (a literal one in `w:t`) is not a tab: it writes as text (`TEXT_TAB`).
+        Inline::Text(s, _) => out.extend(s.chars().filter(|&c| crate::docx::xml::is_char(c)).map(|c| match c {
+            '\t' => (ATOM | TEXT_TAB as u64, TEXT_TAB),
+            c => (c as u64, c),
+        })),
         Inline::Tab(_) => out.push(('\t' as u64, '\t')),
         Inline::Break(BreakKind::Line, _) => out.push((0xB, '\u{b}')),
         Inline::Break(BreakKind::ClearLeft, _) => out.push((ATOM | BreakKind::ClearLeft as u64, '\u{1}')),
@@ -5459,6 +5465,7 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
                 let clear = ["left", "right", "all"][c as usize - 1];
                 self.pend.push_str(&format!("<{w}br {w}clear=\"{clear}\"/>"));
             }
+            (Some(TEXT_TAB), _) => self.text.push('\t'),
             (Some(c), _) => self.text.push(c),
             (None, Some(r)) => {
                 self.flush_text();

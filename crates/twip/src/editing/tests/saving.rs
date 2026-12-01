@@ -56,6 +56,33 @@ fn an_optional_hyphen_in_edited_text_reads_back_as_one() {
 }
 
 #[test]
+fn a_literal_tab_in_edited_or_generated_text_reads_back_as_text() {
+    use crate::docx::Inline;
+    let body = "<w:p><w:r><w:t xml:space=\"preserve\">a\tb</w:t></w:r><w:r><w:tab/><w:t>c</w:t></w:r></w:p>";
+    let mut e = Editor::open(&blank_body(body), fonts()).unwrap();
+    e.complete(fonts());
+    let p = texts_ids(&e)[0];
+    e.select_range(p, Unit(0), Unit(0), fonts());
+    e.execute(Command::InsertText("Re".into()), fonts());
+    let kinds = |e: &Editor| {
+        let Some(Block::Para(p)) = e.document().sections[0].blocks.first() else { panic!("a paragraph") };
+        p.inlines
+            .iter()
+            .filter_map(|i| match i {
+                Inline::Text(t, _) => Some(t.clone()),
+                Inline::Tab(_) => Some("<tab>".into()),
+                _ => None,
+            })
+            .collect::<String>()
+    };
+    assert_eq!(kinds(&e), "Rea\tb<tab>c");
+    let saved = crate::docx::write::save(e.document(), e.docx()).unwrap();
+    assert_eq!(kinds(&Editor::open(&saved, fonts()).unwrap()), "Rea\tb<tab>c", "saved");
+    let generated = crate::docx::write::generate(e.document()).unwrap();
+    assert_eq!(kinds(&Editor::open(&generated, fonts()).unwrap()), "Rea\tb<tab>c", "generated");
+}
+
+#[test]
 fn a_tracked_cell_formatting_change_keeps_the_earlier_width() {
     let mut e = Editor::open(&blank_body("<w:p/>"), fonts()).unwrap();
     e.complete(fonts());
