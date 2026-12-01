@@ -3080,9 +3080,11 @@ impl Reader {
         let first = e.children().find(|c| is_w(*c, "r"));
         let rpr = first.and_then(|r| child(r, "rPr"));
         let direct = self.direct(rpr);
-        let run = self.typed_run(base, direct, false);
+        // In a table of contents' result its markers and code are formatted as the result's runs are
+        let toc = self.fields.iter().any(|f| f.toc && f.in_result);
+        let run = self.typed_run(base, direct, toc);
         let run = self.tracked(run, base, rpr);
-        let style = self.typed_run(base, RunDirect::default(), false);
+        let style = self.typed_run(base, RunDirect::default(), toc);
         let (mark, segs) = (units_mark(out), self.segs.len());
         let id = FieldId::next();
         let flag = |a: &str| attr(e, a).is_some_and(|v| v == "1" || v == "true" || v == "on");
@@ -3101,7 +3103,7 @@ impl Reader {
         if !code.is_empty() {
             out.push(Inline::Text(code, run.clone()));
         }
-        out.push(Inline::FieldSep { id, run: self.typed_run(base, RunDirect::default(), false) });
+        out.push(Inline::FieldSep { id, run: self.typed_run(base, RunDirect::default(), toc) });
         self.fields.push(OpenField {
             id,
             in_result: true,
