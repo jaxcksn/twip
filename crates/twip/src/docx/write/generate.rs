@@ -830,6 +830,10 @@ fn data_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> 
 fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableRegion>) -> Result<Paragraph, GenerateError> {
     let fail = |what| Err(GenerateError::Unsupported(what));
     let c = res.cascade();
+    // Where each paragraph a hidden mark joined onto it ends is known only from what it was read from
+    if !p.style.parts.is_empty() {
+        return fail("paragraphs joined through a hidden paragraph mark");
+    }
     if p.style.num.is_some_and(|n| !c.lists.lists.contains_key(&n.list)) {
         return fail("a list without its definition");
     }

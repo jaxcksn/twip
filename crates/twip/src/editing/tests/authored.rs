@@ -912,6 +912,10 @@ fn generating_names_what_it_cannot_write() {
     let doc = crate::docx::read(&with_strong_style(chart)).expect("reads");
     assert_eq!(unsupported(&doc), GenerateError::Unsupported("a chart, diagram or graphic frame"));
 
+    // Paragraphs joined through a hidden mark, which reading makes one
+    let joined = fixture("layout/spec-vanish-c12.docx").document().clone();
+    assert_eq!(unsupported(&joined), GenerateError::Unsupported("paragraphs joined through a hidden paragraph mark"));
+
     // Formatting with nothing authored behind it: a centred paragraph, a bold run.
     let res = doc.definitions.clone().expect("styles");
     let centred = paragraph(&res, &ParaProps { jc: Some(Jc::Center), ..Default::default() }, &[("centred", RunProps::default())], next_para_id());
