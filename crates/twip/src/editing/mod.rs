@@ -1416,6 +1416,7 @@ impl Editor {
         {
             return Err(StepError::OutOfRange);
         }
+        let s = self.rejoin(tx, s);
         let s = self.inside_editable_end(s);
         let s = self.inside_placeholder(tx, s);
         if !tx.tracked {
@@ -2094,7 +2095,8 @@ impl Editor {
             if controls(self, pa) != controls(self, pb) {
                 return Ok(Some(Position::text(a.story, pa, oa)));
             }
-            self.step(tx, Step::Join { first: pa, second: pb })?;
+            let rejoined = self.joined_onto(tx, pa, pb, true);
+            self.step(tx, Step::Join { first: pa, second: pb, rejoined })?;
             tx.stale_paras.push(pa);
             return Ok(Some(Position::text(a.story, pa, oa)));
         }
@@ -2375,7 +2377,7 @@ impl Editor {
                 }
                 let Some(second) = self.split_template(para) else { break };
                 let id = ParaId(second.id);
-                if self.step(tx, Step::Split { para, at, second, kept: Vec::new() }).is_err() {
+                if self.step(tx, Step::Split { para, at, second, kept: Vec::new(), rejoined: None }).is_err() {
                     return Err("split failed");
                 }
                 para = id;
@@ -2461,7 +2463,7 @@ impl Editor {
             return Outcome::Unchanged("no paragraph");
         };
         let id = ParaId(second.id);
-        if self.step(&mut tx, Step::Split { para, at, second, kept: Vec::new() }).is_err()
+        if self.step(&mut tx, Step::Split { para, at, second, kept: Vec::new(), rejoined: None }).is_err()
             || self
                 .step(
                     &mut tx,
@@ -2501,7 +2503,7 @@ impl Editor {
         let id = ParaId(second.id);
         let with = vec![Inline::Break(BreakKind::Page, run)];
         if self.step(&mut tx, Step::Text { para, range: at..at, with, edges: Default::default() }).is_err()
-            || self.step(&mut tx, Step::Split { para, at: Unit(at.0 + 1), second, kept: Vec::new() }).is_err()
+            || self.step(&mut tx, Step::Split { para, at: Unit(at.0 + 1), second, kept: Vec::new(), rejoined: None }).is_err()
         {
             self.abort(tx);
             return Outcome::Unchanged("break failed");
@@ -2607,7 +2609,7 @@ impl Editor {
             tx.stale_paras.push(ParaId(second.id));
         }
         let id = ParaId(second.id);
-        if self.step(&mut tx, Step::Split { para, at, second, kept: Vec::new() }).is_err() {
+        if self.step(&mut tx, Step::Split { para, at, second, kept: Vec::new(), rejoined: None }).is_err() {
             self.abort(tx);
             return (Outcome::Unchanged("split failed"), None);
         }
@@ -2798,7 +2800,7 @@ impl Editor {
             Dir::Back => match slot.block.checked_sub(1).and_then(sibling) {
                 Some(Ok((prev, _))) if controls(prev) != controls(para) => Outcome::Unchanged("a block control's edge"),
                 Some(Ok((prev, len))) => {
-                    if self.step(&mut tx, Step::Join { first: prev, second: para }).is_err() {
+                    if self.step(&mut tx, Step::Join { first: prev, second: para, rejoined: None }).is_err() {
                         self.abort(tx);
                         return Outcome::Unchanged("join failed");
                     }
@@ -2813,7 +2815,7 @@ impl Editor {
                 Some(Ok((next, _))) if controls(next) != controls(para) => Outcome::Unchanged("a block control's edge"),
                 Some(Ok((next, _))) => {
                     let from = tx.maps.len();
-                    if self.step(&mut tx, Step::Join { first: para, second: next }).is_err() {
+                    if self.step(&mut tx, Step::Join { first: para, second: next, rejoined: None }).is_err() {
                         self.abort(tx);
                         return Outcome::Unchanged("join failed");
                     }

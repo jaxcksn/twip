@@ -938,7 +938,7 @@ impl Editor {
         // The story's last mark
         let step = match (past, src_last, joins) {
             (Some(_), Some(src), _) => Some(Step::Para { para: copy_last, style: src.style.clone(), mark: src.mark.clone(), list: src.list.clone() }),
-            (None, _, Some(x)) => Some(Step::Join { first: x, second: last }),
+            (None, _, Some(x)) => Some(Step::Join { first: x, second: last, rejoined: None }),
             _ => None,
         };
         if let Some(step) = step {
@@ -1079,7 +1079,7 @@ impl Editor {
         let step = match (dest, at.and_then(|a| a.para_offset())) {
             (Dest::Before(_), _) if let Some((last, len)) = split => {
                 new.inlines = ends;
-                Step::Split { para: last, at: len, second: new, kept: Vec::new() }
+                Step::Split { para: last, at: len, second: new, kept: Vec::new(), rejoined: None }
             }
             (Dest::Before(at), _) => Step::Blocks { container: parts[at.part], range: at.block..at.block, with: vec![Block::Para(new)] },
             // A split of the story's last paragraph
@@ -1087,7 +1087,7 @@ impl Editor {
                 if self.part_block(&parts, c.last).and_then(|b| edge_para_ref(b, true)).is_some_and(|p| p.id == last.0) {
                     new.inlines = ends;
                 }
-                Step::Split { para: last, at: len, second: new, kept: Vec::new() }
+                Step::Split { para: last, at: len, second: new, kept: Vec::new(), rejoined: None }
             }
             (Dest::End, None) => {
                 self.abort(tx);

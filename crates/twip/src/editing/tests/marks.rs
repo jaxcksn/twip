@@ -224,3 +224,192 @@ fn a_paragraph_whose_own_mark_is_vanished_keeps_the_paragraphs_joined_onto_it_th
     again.complete(fonts());
     assert_eq!(indent(&again), indent(&e), "as reading it again gives");
 }
+
+// Paragraphs vanished marks joined, split and joined again
+
+/// A paragraph of authored properties `ppr`, its mark's `mark` (none when empty) and text `text`.
+fn para_xml(ppr: &str, mark: &str, text: &str) -> String {
+    let rpr = if mark.is_empty() { String::new() } else { format!("<w:rPr>{mark}</w:rPr>") };
+    let run = if text.is_empty() { String::new() } else { format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#) };
+    format!("<w:p><w:pPr>{ppr}{rpr}</w:pPr>{run}</w:p>")
+}
+
+const FIRST: &str = r#"<w:spacing w:after="240"/><w:ind w:left="1440"/><w:jc w:val="center"/>"#;
+const SECOND: &str = r#"<w:ind w:left="720"/>"#;
+const LAST: &str = r#"<w:ind w:firstLine="360"/>"#;
+const VANISH: &str = "<w:vanish/>";
+const SEPARATOR: &str = "<w:vanish/><w:specVanish/>";
+
+/// The blank package with `body` for its body, in compatibility mode 15 when `c15`, else 14.
+fn in_compat(body: &str, c15: bool) -> Vec<u8> {
+    use std::io::Read;
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let src = blank_body(body);
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&src[..])).expect("a package");
+    let mut part = |name: &str| {
+        let mut s = String::new();
+        z.by_name(name).expect("a part").read_to_string(&mut s).expect("text");
+        s
+    };
+    let types = part("[Content_Types].xml").replace(
+        "</Types>",
+        r#"<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/></Types>"#,
+    );
+    let rels = part("word/_rels/document.xml.rels")
+        .replace("</Relationships>", &format!(r#"<Relationship Id="rId9" Type="{REL}/settings" Target="settings.xml"/></Relationships>"#));
+    let mode = if c15 { 15 } else { 14 };
+    let settings = format!(
+        r#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="{mode}"/></w:compat></w:settings>"#
+    );
+    let parts = [
+        ("[Content_Types].xml".to_string(), types.into_bytes()),
+        ("word/_rels/document.xml.rels".to_string(), rels.into_bytes()),
+        ("word/settings.xml".to_string(), settings.into_bytes()),
+    ];
+    crate::docx::write::repackage(&src, &parts, zip::CompressionMethod::Deflated).expect("repackages")
+}
+
+/// The document dump, the pages laid out with hidden text not shown and shown, and each paragraph's joins (where each
+/// part ends, whether its mark is a style separator, whether it is the paragraph's own, its authored properties).
+fn as_laid_out(e: &mut Editor) -> String {
+    let dump = crate::editing::inspect::inspect(e, "dump", true);
+    let doc = e.document();
+    let pages = |show_hidden| {
+        let view = crate::docx::review::ReviewView { show_hidden, ..crate::layout::tests::view(doc) };
+        crate::layout::dump::page_text(&crate::layout::layout(doc, &view, fonts()), doc)
+    };
+    let joins: Vec<Vec<_>> = doc.sections[0]
+        .blocks
+        .iter()
+        .filter_map(|b| if let crate::docx::Block::Para(p) = b { Some(p) } else { None })
+        .map(|p| p.joined.iter().map(|j| (j.end, j.spec_vanish, j.own, (**j.ppr.get()).clone())).collect())
+        .collect();
+    let dump = serde_json::to_string_pretty(&dump["dump"]).expect("a dump");
+    format!("{dump}\n{}\n{}\n{joins:#?}", pages(false), pages(true))
+}
+
+fn read_in(body: &str, c15: bool) -> String {
+    as_laid_out(&mut lay_package(&in_compat(body, c15)))
+}
+
+fn lay_package(bytes: &[u8]) -> Editor {
+    let mut e = Editor::open(bytes, fonts()).expect("opens");
+    e.complete(fonts());
+    e
+}
+
+/// Enter in a paragraph three read as one, two vanished marks joining them (the second a style separator): in the
+/// middle of the first part, at the first part's end and in the last, in compat 14 and 15. Each split lays out as the
+/// paragraphs Word writes for it read again, hidden text shown and not: the new mark at the caret, the vanished ones
+/// where they were, the parts before the caret in the first paragraph and the rest in the second. Undone and redone,
+/// Backspace joining them again, and generated and read back, each is what was there.
+#[test]
+fn enter_in_a_paragraph_vanished_marks_joined_splits_its_parts_at_the_caret() {
+    use super::super::commands::Command;
+    use crate::api::command::DeleteOptions;
+    use crate::api::value::Direction;
+    let read = [para_xml(FIRST, VANISH, "Alpha beta"), para_xml(SECOND, SEPARATOR, "gamma delta"), para_xml(LAST, "", "epsilon zeta eta")].concat();
+    let split = [
+        (
+            4,
+            [
+                para_xml(FIRST, "", "Alph"),
+                para_xml(FIRST, VANISH, "a beta"),
+                para_xml(SECOND, SEPARATOR, "gamma delta"),
+                para_xml(LAST, "", "epsilon zeta eta"),
+            ],
+        ),
+        (
+            10,
+            [
+                para_xml(FIRST, VANISH, "Alpha beta"),
+                para_xml(SECOND, "", ""),
+                para_xml(SECOND, SEPARATOR, "gamma delta"),
+                para_xml(LAST, "", "epsilon zeta eta"),
+            ],
+        ),
+        (
+            30,
+            [
+                para_xml(FIRST, VANISH, "Alpha beta"),
+                para_xml(SECOND, SEPARATOR, "gamma delta"),
+                para_xml(LAST, "", "epsilon z"),
+                para_xml(LAST, "", "eta eta"),
+            ],
+        ),
+    ];
+    for c15 in [false, true] {
+        let was = read_in(&read, c15);
+        for (at, written) in &split {
+            let want = read_in(&written.concat(), c15);
+            let case = format!("Enter at {at}, compat {}", if c15 { 15 } else { 14 });
+            let mut e = lay_package(&in_compat(&read, c15));
+            let p = para_id(&e, 0);
+            e.select_range(p, Unit(*at), Unit(*at), fonts());
+            e.execute(Command::InsertParagraph, fonts());
+            assert_eq!(as_laid_out(&mut e), want, "{case}");
+            e.execute(Command::Undo(Default::default()), fonts());
+            assert_eq!(as_laid_out(&mut e), was, "{case}, undone");
+            e.execute(Command::Redo(Default::default()), fonts());
+            assert_eq!(as_laid_out(&mut e), want, "{case}, redone");
+            // Backspace joins rather than takes an indent back
+            e.indent_keys = false;
+            e.execute(Command::Delete(DeleteOptions { direction: Direction::Backward, unit: None }), fonts());
+            assert_eq!(as_laid_out(&mut e), was, "{case}, Backspace");
+            e.execute(Command::Undo(Default::default()), fonts());
+            assert_eq!(as_laid_out(&mut e), want, "{case}, Backspace undone");
+            let bytes = crate::docx::write::generate(e.document()).expect("generates");
+            assert_eq!(as_laid_out(&mut lay_package(&bytes)), want, "{case}, generated and read back");
+        }
+    }
+}
+
+/// The style separator fixtures, compat 12 and 15: Enter in each paragraph vanished marks joined, in its first part
+/// and in its last, generates as paragraphs that read back as they were split; undone, each is as it was read.
+#[test]
+fn enter_in_a_read_paragraph_vanished_marks_joined_generates_and_undoes() {
+    use super::super::commands::Command;
+    for name in ["layout/spec-vanish-c12.docx", "layout/spec-vanish-c15.docx"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name);
+        let mut e = lay_package(&std::fs::read(path).expect("the fixture"));
+        let was = as_laid_out(&mut e);
+        let joined: Vec<(crate::layout::ParaId, u32, u32)> = e.document().sections[0]
+            .blocks
+            .iter()
+            .filter_map(|b| if let crate::docx::Block::Para(p) = b { Some(p) } else { None })
+            .filter(|p| p.joined.iter().any(|j| j.end > 0))
+            .map(|p| (crate::layout::ParaId(p.id), p.joined.iter().find(|j| j.end > 0).map_or(0, |j| j.end), super::super::step::para_len(p).0))
+            .collect();
+        assert!(!joined.is_empty(), "{name}: joined paragraphs");
+        for (para, first_end, len) in joined {
+            for at in [first_end / 2, (first_end + len).div_ceil(2)] {
+                e.select_range(para, Unit(at), Unit(at), fonts());
+                e.execute(Command::InsertParagraph, fonts());
+                let split = as_laid_out(&mut e);
+                let bytes = crate::docx::write::generate(e.document()).expect("generates");
+                assert_eq!(as_laid_out(&mut lay_package(&bytes)), split, "{name}: Enter at {at}, generated and read back");
+                e.execute(Command::Undo(Default::default()), fonts());
+                assert_eq!(as_laid_out(&mut e), was, "{name}: Enter at {at}, undone");
+            }
+        }
+    }
+}
+
+/// Typing over a selection from a paragraph vanished marks joined to another one takes the second one's vanished marks
+/// inside it, as it takes the paragraph marks: the paragraph left has the first one's own properties.
+#[test]
+fn typing_over_joined_paragraphs_takes_the_vanished_marks_it_covers() {
+    use super::super::commands::Command;
+    let right = r#"<w:jc w:val="right"/>"#;
+    let body =
+        [para_xml(FIRST, SEPARATOR, ""), para_xml(SECOND, "", "Head body"), para_xml(LAST, SEPARATOR, ""), para_xml(right, "", "Tail")].concat();
+    for c15 in [false, true] {
+        let mut e = lay_package(&in_compat(&body, c15));
+        let own = |e: &Editor| e.index.para(&e.doc, para_id(e, 0)).map(|p| (**p.style.direct.get()).clone());
+        let first = own(&e);
+        e.execute(Command::SelectAll, fonts());
+        e.execute(Command::InsertText("Replaced".into()), fonts());
+        assert_eq!(super::texts(&e), ["Replaced"], "compat 15: {c15}");
+        assert_eq!(own(&e), first, "the first one's own properties, compat 15: {c15}");
+    }
+}

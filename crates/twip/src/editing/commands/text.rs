@@ -71,7 +71,7 @@ impl Editor {
         let change = s.change.clone();
         let next = crate::layout::ParaId(second.id);
         let back = Box::new(SectionBack { blocks: block + 1, section: new, sources: 0, edited: true });
-        let ok = self.step(&mut tx, Step::Split { para, at: offset, second, kept: Vec::new() }).is_ok()
+        let ok = self.step(&mut tx, Step::Split { para, at: offset, second, kept: Vec::new(), rejoined: None }).is_ok()
             && self.step(&mut tx, Step::SectionBreak { section, back: Some(back) }).is_ok()
             && self.step(&mut tx, Step::SectionPage { section: section + 1, page: Box::new(after), change }).is_ok();
         if !ok {
