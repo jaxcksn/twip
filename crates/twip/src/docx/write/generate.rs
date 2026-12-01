@@ -64,8 +64,8 @@ impl std::error::Error for GenerateError {}
 /// (custom XML elements among them, with the markup they keep); tracked
 /// changes (insertions, deletions and moves of text, paragraph marks, rows and cells, merges, and changes of
 /// character, paragraph, list numbering, section, table, grid, row and cell properties, with their authors, dates and
-/// earlier properties); HTML divisions (those paragraphs and rows are in, and the divisions themselves) and frames in
-/// the flow; fields (simple and complex: their codes, results, lock, dirty state, form field data and
+/// earlier properties); HTML divisions (those paragraphs and rows are in, and the divisions themselves) and frames (in
+/// the flow, and those reading makes floats, as their paragraphs); fields (simple and complex: their codes, results, lock, dirty state, form field data and
 /// formatting, those across paragraphs by their edges), symbols, absolute tabs, date blocks, rubies and foreign
 /// content (an equation, with the namespaces it uses); the styles, document defaults, latent styles, list definitions
 /// and lists, each written from its definition; the settings (compatibility mode and options among them, those no
@@ -1118,7 +1118,15 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
     style.change = p.style.change.as_deref().map(|ch| earlier_para(ch, c.styles.default_paragraph.as_deref()));
     let base = again.base.clone();
     // Its tracked change's earlier formatting resolved again from its typed properties
-    let again = crate::docx::para_xml::again(res, &style, again.style, region, cx);
+    let mut again = crate::docx::para_xml::again(res, &style, again.style, region, cx);
+    // A frame after a page break breaks the page before the paragraph it is anchored at, as reading makes it again
+    let broken = p.inlines.iter().any(|i| match i {
+        Inline::Float(f, _) if crate::docx::origin::FloatOrigin::is_frame(&**f) => {
+            f.text_box.as_ref().and_then(|tb| tb.blocks.first()).is_some_and(|b| matches!(b, Block::Para(q) if q.style.page_break_before))
+        }
+        _ => false,
+    });
+    again.page_break_before |= broken && p.style.page_break_before;
     if !style.layout_eq(&again) {
         return fail("paragraph formatting that is not its own");
     }
@@ -1269,12 +1277,9 @@ fn picture(p: &Picture, res: &Definitions, cx: &Cx) -> Result<Picture, GenerateE
 
 /// `f` unanchored, a floating picture or shape: its image, size, place, wrap and drawing, written as a new float's;
 /// its story and its group's text boxes' unanchored as the body is; a picture without a drawing as the picture it
-/// draws.
+/// draws; a frame as its paragraphs, each with its `w:framePr`, which the writer writes before its anchor.
 fn float(f: &Float, res: &Definitions, cx: &Cx) -> Result<Float, GenerateError> {
     let fail = |what| Err(GenerateError::Unsupported(what));
-    if crate::docx::origin::FloatOrigin::is_frame(f) {
-        return fail("a frame");
-    }
     // A watermark is written as Word writes one; another VML float from its markup, with its story's content.
     if super::super::watermark::of(f).is_some() {
         let shape = f.shape.as_deref().map(|s| Box::new(Shape { spans: Origin::NONE, ..s.clone() }));
