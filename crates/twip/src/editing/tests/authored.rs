@@ -3566,3 +3566,95 @@ fn imported_content_generates_as_parts_of_its_own() {
     assert!(a.document().alt_chunks.is_empty() && b.document().alt_chunks.is_empty(), "brought in");
     assert_eq!(dump(&mut a), dump(&mut b), "the same content brought in, laid out alike");
 }
+
+// Drawing leftovers
+
+/// A document read with frames its paragraphs' `w:framePr` makes floats of: two groups placed by the page and the
+/// margin, one before a table (anchored at the end of the paragraph before it), one ending the body, one after a page
+/// break and one in a cell.
+fn framed() -> Editor {
+    let frame = |anchor: &str, y: u32, text: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:framePr w:w="2880" w:h="720" w:hRule="exact" w:hSpace="180" w:wrap="around" w:vAnchor="{anchor}" w:hAnchor="page" w:x="1500" w:y="{y}"/><w:suppressOverlap/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
+        )
+    };
+    let para = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let table = |content: &str| format!(r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>{content}</w:tc></w:tr></w:tbl>"#);
+    let broken = r#"<w:p><w:pPr><w:pageBreakBefore/><w:framePr w:w="1440" w:wrap="notBeside" w:vAnchor="margin" w:hAnchor="margin" w:xAlign="center" w:y="400"/></w:pPr><w:r><w:t>After a break</w:t></w:r></w:p>"#;
+    let body = [
+        frame("page", 2000, "First"),
+        frame("page", 2000, "Its second paragraph"),
+        frame("margin", 400, "Another"),
+        para("Anchor"),
+        frame("page", 6000, "Before a table"),
+        table(&para("Cell")),
+        para("Between"),
+        broken.to_string(),
+        para("Broken"),
+        table(&format!("{}{}", frame("page", 9000, "In a cell"), para("Cell anchor"))),
+        para("Last"),
+        frame("margin", 1200, "Ending the body"),
+    ]
+    .concat();
+    Editor::open(&with_strong_style(&body), fonts()).expect("reads")
+}
+
+/// The frames, generated: the schema check validates it.
+pub(crate) fn generated_drawing2_package() -> Vec<u8> {
+    crate::docx::write::generate(framed().document()).expect("generates")
+}
+
+/// Each frame in `d`'s sections (their tables' too), in order: where its float is placed and how it wraps, and each of
+/// its paragraphs' own frame and text.
+fn frames(d: &Document) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in d.sections.iter().flat_map(|s| all_paras(&s.blocks)) {
+        for i in &p.inlines {
+            let Inline::Float(f, _) = i else { continue };
+            let Some(tb) = f.text_box.as_ref().filter(|_| crate::docx::origin::FloatOrigin::is_frame(&**f)) else { continue };
+            let paras: Vec<String> = all_paras(&tb.blocks)
+                .into_iter()
+                .map(|q| format!("{:?} {}", q.style.direct.get().frame, story_text(&[Block::Para(q.clone())]).trim_end()))
+                .collect();
+            out.push(format!(
+                "{} {} {} {:?} {:?} {:?} {} {:?} {:?} {} {:?} {:?} {} {paras:?}",
+                f.w,
+                f.h,
+                f.auto_w,
+                f.h_relative,
+                f.h_align,
+                f.v_relative,
+                f.v_offset,
+                f.v_align,
+                f.wrap,
+                f.allow_overlap,
+                f.dist,
+                tb.auto_fit,
+                f.h_offset
+            ));
+        }
+    }
+    out
+}
+
+/// Generated, frames read as floats are written as the paragraphs they were read from, each with its `w:framePr`, and
+/// read back as the same floats where they were; so are a fixture's.
+#[test]
+fn frames_generate_as_their_paragraphs() {
+    let fonts = fonts();
+    let mut e = framed();
+    let held = frames(e.document());
+    assert_eq!(held.len(), 6, "{held:#?}");
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut back = Editor::open(&bytes, fonts).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    assert_eq!(frames(back.document()), held, "the same frames");
+    for name in ["layout/suppress-overlap-c15.docx", "layout/vertical-directions.docx"] {
+        let mut e = fixture(name);
+        let held = frames(e.document());
+        assert!(!held.is_empty(), "{name}: frames");
+        let mut back = Editor::open(&crate::docx::write::generate(e.document()).expect("generates"), fonts).expect("reads back");
+        assert_eq!(dump(&mut e), dump(&mut back), "{name}: the same document, laid out alike");
+        assert_eq!(frames(back.document()), held, "{name}: the same frames");
+    }
+}
