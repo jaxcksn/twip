@@ -91,7 +91,7 @@ impl Part {
             Part::Extensible => {
                 for c in comments.by_id.values() {
                     let Some(d) = c.durable_id else { continue };
-                    match c.extensible.0.as_deref() {
+                    match c.extensible.as_ref().map(|f| &*f.payload) {
                         // As read, with the model's ids and date.
                         Some(raw) => {
                             let end = raw.find('>').map_or(raw.len(), |e| e + 1);
@@ -283,7 +283,6 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
-    use crate::docx::model::Raw;
     use crate::docx::review::{AuthorId, Comment, CommentId, Identity, Timestamp};
 
     fn comment(id: i64, para: u32, parent: Option<i64>, done: bool) -> Comment {
@@ -298,7 +297,7 @@ mod tests {
             durable_id: Some(0x1A00_0000 + para),
             parent: parent.map(CommentId),
             done,
-            extensible: Raw::default(),
+            extensible: None,
         }
     }
 
@@ -353,9 +352,15 @@ mod tests {
     fn extensible_data_is_kept_with_the_model_date() {
         let (mut cs, people) = model();
         if let Some(c) = cs.by_id.get_mut(&CommentId(0)) {
-            c.extensible = Raw(Some(Rc::from(
-                r#"<w16cex:commentExtensible w16cex:durableId="1" w16cex:dateUtc="old"><w16cex:extLst/></w16cex:commentExtensible>"#,
-            )));
+            let x = r#"<w16cex:commentExtensible w16cex:durableId="1" w16cex:dateUtc="old"><w16cex:extLst/></w16cex:commentExtensible>"#;
+            let bindings: Rc<[(Rc<str>, Rc<str>)]> = Rc::from([(Rc::from("w16cex"), Rc::from(W16CEX))]);
+            c.extensible = Some(crate::docx::model::Foreign {
+                format: crate::docx::foreign::DOCX,
+                payload: x.into(),
+                bindings,
+                package_bound: false,
+                equation: false,
+            });
         }
         let cex = Part::Extensible.children(&cs, &people, &Default::default(), "").expect("written");
         assert!(

@@ -623,8 +623,9 @@ pub struct Comment {
     pub parent: Option<CommentId>,
     /// `w15:done`: the thread is resolved (kept on the first comment).
     pub done: bool,
-    /// The comment's `w16cex:commentExtensible` element as written.
-    pub extensible: Raw,
+    /// The comment's `w16cex:commentExtensible` element as read, kept as the adapter that read it read it, for that
+    /// adapter to write with the comment's durable id and UTC date.
+    pub extensible: Option<Foreign>,
 }
 
 /// A document's comments.
@@ -724,8 +725,8 @@ pub enum ProtectionKind {
     Forms,
 }
 
-/// `w:documentProtection` in the settings part: what it allows, whether it is enforced, and the element as written
-/// (with its password hash) for saving.
+/// `w:documentProtection` in the settings part: what it allows, whether it is enforced, its password, and the element
+/// as read.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Protection {
     /// What it allows.
@@ -736,8 +737,9 @@ pub struct Protection {
     pub formatting: bool,
     /// The password's hash, salt, spin count and algorithm (`w:cryptAlgorithmSid` or `w:algorithmName`).
     pub password: Option<Password>,
-    /// The element as written.
-    pub raw: Raw,
+    /// The element as read (with what it holds beside its settings: how its password was hashed), kept as the adapter
+    /// that read it read it, for that adapter to write while its settings are those it holds.
+    pub kept: Option<Foreign>,
 }
 
 /// A protection password as stored: never the password itself.
@@ -1136,7 +1138,7 @@ mod tests {
             durable_id: None,
             parent: parent.map(CommentId),
             done: false,
-            extensible: Raw::default(),
+            extensible: None,
         };
         let mut cs = Comments::default();
         for x in [

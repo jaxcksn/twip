@@ -565,7 +565,12 @@ fn settings_part(doc: &Document, session: &Session, parts: &mut Vec<(String, Vec
         (a, b) => a.is_none() && b.is_none(),
     };
     if !same {
-        set_setting(&mut out, "documentProtection", now.protection.as_ref().map(|p| super::review::protection_xml(p, &w)))?;
+        // The element as read while it holds these settings, else one from them
+        let el = now.protection.as_ref().map(|p| {
+            let kept = p.kept.as_ref().filter(|k| super::foreign::reread(k, super::reader::protection).is_some_and(|q| q.same(p)));
+            kept.map_or_else(|| super::review::protection_xml(p, &w), super::foreign::declared)
+        });
+        set_setting(&mut out, "documentProtection", el)?;
     }
     if read.variables != now.variables {
         let vars: String =

@@ -546,7 +546,7 @@ fn commented(doc: &mut Document, docx: &Session) -> Vec<u8> {
         durable_id: Some(0x5A00_0000 + para),
         parent: parent.map(CommentId),
         done: false,
-        extensible: Raw(None),
+        extensible: None,
     };
     for x in [c(40, 0x40, None, "A new comment."), c(41, 0x41, Some(40), "A reply.")] {
         doc.comments.by_id.insert(x.id, x);
@@ -614,7 +614,7 @@ fn changed_comments_are_written_and_others_kept() {
         durable_id: None,
         parent: None,
         done: true,
-        extensible: Raw(None),
+        extensible: None,
     };
     doc.people.author("Author A", None);
     doc.comments.by_id.insert(reply.id, reply);
@@ -711,7 +711,7 @@ fn a_reviewed_paragraph_rewritten_from_the_model_reads_back() {
         durable_id: None,
         parent: None,
         done: false,
-        extensible: Raw(None),
+        extensible: None,
     };
     doc.comments.by_id.insert(comment.id, comment);
     let p = para_mut(&mut doc, (0, at));
