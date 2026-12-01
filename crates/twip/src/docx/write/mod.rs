@@ -1563,7 +1563,8 @@ pub fn story_part(doc: &Document, session: &Session, id: HeaderFooterId) -> Opti
 /// Each header's and footer's part name. A part read keeps its own; one made since reading (a footer when a section
 /// shows it as one) is named beside the main part, in id order, with a number no other part's name has: no part
 /// made before it, read, a section referred to as read (a part that didn't load), or the package holds (a removed
-/// part's name names that part's relationship).
+/// part's name names that part's relationship). The numbers of those made together are written to one width, so
+/// that of each kind their names sort in id order, as reading numbers them.
 pub fn story_parts(doc: &Document, session: &Session) -> HashMap<HeaderFooterId, String> {
     let src = session.source.as_deref();
     let mut out: HashMap<HeaderFooterId, String> = src.map(|s| s.story_parts.clone()).unwrap_or_default();
@@ -1580,13 +1581,22 @@ pub fn story_parts(doc: &Document, session: &Session) -> HashMap<HeaderFooterId,
     let free = |taken: &std::collections::HashSet<String>, name: &str| {
         !taken.contains(name) && package.as_ref().is_none_or(|z| z.index_for_name(name).is_none())
     };
+    // Their numbers, then their names: numbers written to one width, so that names of a kind sort as their ids do
+    // (reading numbers headers and footers in part name order)
     let mut from = 1usize;
+    let mut numbered = Vec::with_capacity(made.len());
     for id in made {
         let footer = doc.sections.iter().any(|s| s.footers.contains(&Some(id)));
-        let kind = if footer { "footer" } else { "header" };
         let n = (from..).find(|n| free(&taken, &format!("{dir}header{n}.xml")) && free(&taken, &format!("{dir}footer{n}.xml"))).unwrap_or(from);
         from = n + 1;
-        let name = format!("{dir}{kind}{n}.xml");
+        numbered.push((id, footer, n));
+    }
+    let width = numbered.iter().map(|&(_, _, n)| n.to_string().len()).max().unwrap_or(1);
+    for (id, footer, n) in numbered {
+        let kind = if footer { "footer" } else { "header" };
+        // As numbered when the padded name is another part's
+        let padded = format!("{dir}{kind}{n:0width$}.xml");
+        let name = if free(&taken, &padded) { padded } else { format!("{dir}{kind}{n}.xml") };
         taken.insert(name.clone());
         out.insert(id, name);
     }
