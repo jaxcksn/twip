@@ -242,6 +242,7 @@ impl Marks {
                 | Step::Note { .. }
                 | Step::Separator { .. }
                 | Step::SectionPage { .. }
+                | Step::SectionKept { .. }
                 | Step::SectionBreak { .. }
                 | Step::Sections { .. } => return Err(Lost),
             }
