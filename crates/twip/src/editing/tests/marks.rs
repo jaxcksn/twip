@@ -205,3 +205,22 @@ fn a_deletions_stand_in_is_no_space() {
     assert!(stops(&mut e, 0).iter().any(|(u, _)| u.0 == 2), "the caret stands in for the deletion");
     assert!(!kinds(&mut e, MarkOptions::ALL).contains(&MarkKind::Space));
 }
+
+/// Two paragraphs read as one before a table, both marks vanished, the last with nothing after it to join: its hidden
+/// marks are both, and a paragraph formatting edit keeps the first one's indent, as reading the saved document does.
+#[test]
+fn a_paragraph_whose_own_mark_is_vanished_keeps_the_paragraphs_joined_onto_it_through_an_edit() {
+    let head = r#"<w:p><w:pPr><w:ind w:left="1440"/><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:t>Head</w:t></w:r></w:p>"#;
+    let tail = r#"<w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:t>Tail</w:t></w:r></w:p>"#;
+    let table = r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>"#;
+    let mut e = lay(&format!("{head}{tail}{table}"));
+    let p = para_id(&e, 0);
+    assert_eq!(e.hidden_marks(p), [(Unit(4), false), (Unit(8), false)], "both marks");
+    e.select_range(p, Unit(6), Unit(6), fonts());
+    e.execute(super::super::commands::Command::SetAlignment(crate::api::value::Alignment::Center), fonts());
+    let indent = |e: &Editor| e.index.para(&e.doc, para_id(e, 0)).map(|p| p.style.ind_left);
+    assert_eq!(indent(&e), Some(72.0), "the first one's indent");
+    let mut again = Editor::open(&crate::docx::write::save(e.document(), e.docx()).expect("saves"), fonts()).expect("opens");
+    again.complete(fonts());
+    assert_eq!(indent(&again), indent(&e), "as reading it again gives");
+}
