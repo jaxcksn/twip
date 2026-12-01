@@ -1203,6 +1203,14 @@ pub struct JoinedPart {
     pub own: bool,
 }
 
+/// The parts of `joined` (a paragraph's [`Paragraph::joined`]) before its own mark's, when that is among them.
+pub fn before_own(joined: &[JoinedPart]) -> &[JoinedPart] {
+    match joined.split_last() {
+        Some((last, before)) if last.own => before,
+        _ => joined,
+    }
+}
+
 /// A paragraph.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paragraph {
@@ -1231,10 +1239,9 @@ pub struct Paragraph {
 }
 
 impl Paragraph {
-    /// The paragraphs vanished marks joined onto its start as read ([`Paragraph::joined`]), when its own mark isn't
-    /// one of them; else none.
+    /// The paragraphs vanished marks joined onto its start as read ([`Paragraph::joined`]), its own mark's aside.
     pub fn joined_before(&self) -> &[JoinedPart] {
-        if self.joined.last().is_some_and(|j| j.own) { &[] } else { &self.joined }
+        before_own(&self.joined)
     }
 
     /// The ends of [`Paragraph::joined`] moved by `to` (part, end).
