@@ -4,12 +4,11 @@
 //! As for paragraph properties ([`super::para_props`]), the parse keeps in [`ForeignProps`] what the typed value does
 //! not hold, so that writing the value again loses nothing of what was read: unmodelled children and attributes,
 //! modelled attributes written otherwise than the writer writes their value, a modelled child with content whole
-//! beside its typed value, and the children that don't count whole. Which child counts is the XML path's
-//! ([`super::numbering`]): of a level's, a definition's and a list's single children the first; of a definition's
-//! levels the last of each `w:ilvl` (a level past the ninth never counts); of a list's overrides the last of each
-//! `w:ilvl` for its level, each of its start and its level from the last that sets it. The serializer writes the
-//! children that don't count where they keep not counting: before the ones that count where the last counts, after
-//! them where the first does.
+//! beside its typed value, and the children that don't count whole. Which child counts: of a level's, a definition's
+//! and a list's single children the first; of a definition's levels the last of each `w:ilvl` (a level past the ninth
+//! never counts); of a list's overrides the last of each `w:ilvl` for its level, each of its start and its level from
+//! the last that sets it. The serializer writes the children that don't count where they keep not counting: before
+//! the ones that count where the last counts, after them where the first does.
 //!
 //! A level's `w:pPr` and `w:rPr` are typed by the paragraph and run adapters; one the typed value would not write again
 //! (empty, or with a tracked change, a mark's properties or revisions) is kept whole beside it too.

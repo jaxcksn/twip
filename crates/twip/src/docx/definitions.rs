@@ -57,7 +57,7 @@ impl GlossaryXml {
 #[derive(Default)]
 pub struct Surroundings {
     /// The theme's fonts.
-    pub theme: super::styles::ThemeFonts,
+    pub theme: crate::format::ThemeFonts,
     /// The theme's colours.
     pub colours: super::props::ThemeColours,
     /// The settings the cascade follows.
@@ -294,8 +294,7 @@ pub trait DefinitionsXml {
     fn numbering_edits(&mut self) -> NumberingEdits<'_>;
 }
 
-/// The styles that changed with style `id`: its dependants before and after, and the default styles when they moved,
-/// as [`Styles::set_xml`] gives them.
+/// The styles that changed with style `id`: its dependants before and after, and the default styles when they moved.
 fn changed_with(before: &Cascade, after: &Cascade, id: &str, existed: bool) -> Vec<String> {
     let mut changed: Vec<String> = if existed { before.dependants(id).iter().map(|s| s.to_string()).collect() } else { Vec::new() };
     changed.extend(after.dependants(id).iter().map(|s| s.to_string()));

@@ -1333,7 +1333,7 @@ impl ParaNumber {
                     }
                     let fmt = levels[j].map_or("decimal", |l| super::list_xml::format_name(l.format.as_ref()));
                     let fmt = if l.legal == Some(true) && fmt != "decimalZero" { "decimal" } else { fmt };
-                    out.push((true, super::numbering::format_number(value(j), fmt)));
+                    out.push((true, crate::document::numbers::format_number(value(j), fmt)));
                     continue;
                 }
                 if !(cx.suppress && (c.is_alphanumeric() || c.is_whitespace())) {
@@ -1789,7 +1789,7 @@ fn list_num(code: &FieldCode, lists: &mut HashMap<String, [i64; 9]>) -> String {
     let n = lists.entry(name.to_ascii_lowercase()).or_insert([0; 9]);
     n[level] = switch('s').unwrap_or(n[level].saturating_add(1));
     n[level + 1..].fill(0);
-    let fmt = |v: i64, f: &str| crate::docx::numbering::format_number(v, f);
+    let fmt = |v: i64, f: &str| crate::document::numbers::format_number(v, f);
     const NUMBER: [(&str, &str, &str); 9] = [
         ("", "decimal", ")"),
         ("", "lowerLetter", ")"),
@@ -2077,10 +2077,10 @@ pub(crate) fn format_field(value: &str, code: &str, default: Option<&str>) -> St
         return out;
     }
     let text = match fmt.or(default) {
-        Some("cardinalTextLower") => crate::docx::numbering::cardinal(n),
-        Some("ordinalTextLower") => crate::docx::numbering::ordinal_text(n),
-        Some("dollarText") => format!("{} and 00/100", crate::docx::numbering::cardinal(n)),
-        Some(f) => crate::docx::numbering::format_number(n, f),
+        Some("cardinalTextLower") => crate::document::numbers::cardinal(n),
+        Some("ordinalTextLower") => crate::document::numbers::ordinal_text(n),
+        Some("dollarText") => format!("{} and 00/100", crate::document::numbers::cardinal(n)),
+        Some(f) => crate::document::numbers::format_number(n, f),
         None => n.to_string(),
     };
     match case.as_deref() {

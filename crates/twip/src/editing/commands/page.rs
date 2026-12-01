@@ -559,7 +559,7 @@ fn shows_page(blocks: &[crate::docx::Block]) -> bool {
 /// separator) before them: the first page of chapter 1 (`1-1`, `1-A`), or the first page alone.
 pub fn page_number_sample(format: crate::api::command::NumberFormat, chapter: Option<crate::api::command::ChapterSeparator>) -> String {
     use crate::api::command::ChapterSeparator as S;
-    let page = crate::docx::numbering::format_number(1, format.val());
+    let page = crate::document::numbers::format_number(1, format.val());
     match chapter {
         None => page,
         Some(sep) => {

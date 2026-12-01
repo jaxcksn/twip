@@ -232,7 +232,7 @@ pub(super) fn edit_ppr_xml(
 }
 
 /// A paragraph's formatting resolved again from its direct XML, with what reading gave it beyond that
-/// ([`Resolver::para_again`]), and what its runs resolve over.
+/// ([`crate::docx::para_xml::again`]), and what its runs resolve over.
 pub(super) struct Again {
     pub style: ParaStyle,
     /// Each part's first unit and base: one part, or one per paragraph a vanished mark joined onto it.
