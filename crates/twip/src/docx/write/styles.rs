@@ -11,8 +11,8 @@ use super::Splice;
 use crate::docx::style_xml::StyleXml;
 use crate::format::DefinedIn;
 
-const STYLES_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
-const STYLES_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml";
+pub(super) const STYLES_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
+pub(super) const STYLES_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml";
 
 /// The styles part after style edits: each `w:style` written as the styles table holds it, unchanged ones kept as they
 /// were, deleted ones spliced out and new ones added at the end; `w:latentStyles` and `w:docDefaults` the same.

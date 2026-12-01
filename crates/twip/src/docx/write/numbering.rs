@@ -10,8 +10,8 @@ use super::super::xml::{attr, int, is_w};
 use super::Splice;
 use crate::docx::list_xml::ListXml;
 
-const NUMBERING_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering";
-const NUMBERING_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml";
+pub(super) const NUMBERING_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering";
+pub(super) const NUMBERING_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml";
 
 /// The numbering part after list edits: each `w:numPicBullet`, `w:abstractNum` and `w:num` written as the numbering
 /// table holds it, unchanged ones kept as they were, removed ones spliced out, and new ones added where CT_Numbering

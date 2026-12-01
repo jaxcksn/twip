@@ -35,6 +35,11 @@ impl<K: Eq + Hash + Clone> IdMap<K> {
     pub fn glossary(&self, view: &K) -> K {
         self.to_glossary.get(view).unwrap_or(view).clone()
     }
+
+    /// Each id the glossary's parts write that the document's tables hold under another, with that one.
+    pub fn pairs(&self) -> impl Iterator<Item = (&K, &K)> {
+        self.to_view.iter()
+    }
 }
 
 /// How the glossary's style, list and list definition ids map onto the document's tables.

@@ -3422,3 +3422,138 @@ fn notes_numbered_as_separators_and_shared_stories_generate() {
     assert_eq!(text(&d.stories[&h]), text(&d.stories[&f]), "of the header's content");
     assert_eq!(pages_of(&back), pages_of(&e), "laid out alike");
 }
+
+/// The test fixture `name` with its glossary, its body its first paragraph alone (the glossary's family is its building
+/// blocks and their definitions).
+fn glossary_fixture(name: &str) -> Editor {
+    let mut doc = fixture(name).document().clone();
+    let first = doc.sections[0].blocks.iter().find(|b| matches!(b, Block::Para(_))).cloned().expect("a paragraph");
+    doc.sections.truncate(1);
+    doc.sections[0].blocks = vec![first];
+    let mut e = Editor::with_document(doc, fonts());
+    e.complete(fonts());
+    e
+}
+
+/// The document with sub-templates, its building blocks in a glossary with styles and lists of its own, generated: the
+/// schema check validates it.
+pub(crate) fn generated_glossary_package() -> Vec<u8> {
+    crate::docx::write::generate(glossary_fixture("editor/FX-SUBTEMPLATES.docx").document()).expect("generates")
+}
+
+/// Each building block of `d`'s glossary: its name, category and gallery, and each body paragraph's style and text.
+fn building_blocks_of(d: &Document) -> Vec<(String, String, crate::docx::Gallery, Vec<(Option<String>, String)>)> {
+    let paras = |b: &[Block]| {
+        all_paras(b)
+            .into_iter()
+            .map(|p| {
+                let text = p.inlines.iter().filter_map(|i| if let Inline::Text(t, _) = i { Some(t.as_str()) } else { None }).collect();
+                (p.style.style_id.clone(), text)
+            })
+            .collect()
+    };
+    let parts = d.glossary.iter().flat_map(|g| &g.parts).filter(|b| b.state != crate::docx::PartState::Removed);
+    parts.map(|b| (b.name.clone(), b.category.clone(), b.gallery.clone(), paras(&b.body))).collect()
+}
+
+/// A glossary generates a glossary part with styles and lists of its own that reads back with the same building
+/// blocks, of the same bodies in the same styles, the glossary's styles and lists joining the document's as they did,
+/// laid out alike; one removed since reading is left out.
+#[test]
+fn glossaries_generate_a_package_that_reads_back_the_same() {
+    for name in ["editor/FX-SUBTEMPLATES.docx", "editor/FX-MERGE-CONTROLS.docx"] {
+        let mut e = glossary_fixture(name);
+        let made = building_blocks_of(e.document());
+        assert!(!made.is_empty(), "{name}: building blocks");
+        let bytes = crate::docx::write::generate(e.document()).expect("generates");
+        let mut back = Editor::open(&bytes, fonts()).expect("reads back");
+        assert_eq!(dump(&mut e), dump(&mut back), "{name}: the same document, laid out alike");
+        assert_eq!(building_blocks_of(back.document()), made, "{name}: the same building blocks");
+        let glossary_styles = |e: &Editor| {
+            let d = e.document().definitions.clone().expect("styles");
+            let mut v: Vec<String> = d
+                .cascade()
+                .styles
+                .styles
+                .values()
+                .filter(|s| s.origin == crate::format::DefinedIn::Glossary)
+                .map(|s| s.style.id.to_string())
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(glossary_styles(&back), glossary_styles(&e), "{name}: the glossary's styles");
+    }
+    let mut doc = glossary_fixture("editor/FX-SUBTEMPLATES.docx").document().clone();
+    let g = doc.glossary.as_mut().expect("a glossary");
+    let gone = g.parts[0].name.clone();
+    g.parts[0].state = crate::docx::PartState::Removed;
+    let back = crate::docx::read(&crate::docx::write::generate(&doc).expect("generates")).expect("reads back");
+    let names: Vec<&str> = back.glossary.iter().flat_map(|g| &g.parts).map(|b| b.name.as_str()).collect();
+    assert!(!names.contains(&gone.as_str()) && names.len() + 1 == doc.glossary.as_ref().map_or(0, |g| g.parts.len()), "{names:?}");
+}
+
+/// A package of the blank document's with a paragraph before and after imported HTML (`café`, bold), text over two
+/// lines and a document keeping its own formatting, each a `w:altChunk` naming a part of its own.
+fn with_imports() -> Vec<u8> {
+    let body = concat!(
+        r#"<w:p><w:r><w:t>Before</w:t></w:r></w:p><w:altChunk r:id="rIdA1"/><w:altChunk r:id="rIdA2"/>"#,
+        r#"<w:altChunk r:id="rIdA3"><w:altChunkPr><w:matchSrc/></w:altChunkPr></w:altChunk><w:p><w:r><w:t>After</w:t></w:r></w:p>"#
+    );
+    let src = with_strong_style(body);
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(src.clone())).expect("the package");
+    let mut text = |name: &str| {
+        let mut s = String::new();
+        z.by_name(name).expect("a part").read_to_string(&mut s).expect("text");
+        s
+    };
+    let (rels, types) = (text("word/_rels/document.xml.rels"), text("[Content_Types].xml"));
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk";
+    let chunks = [
+        ("rIdA1", "afchunk.htm", "text/html"),
+        ("rIdA2", "afchunk.txt", "text/plain"),
+        ("rIdA3", "afchunk.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"),
+    ];
+    let added: String = chunks.iter().map(|(id, t, _)| format!(r#"<Relationship Id="{id}" Type="{rel}" Target="{t}"/>"#)).collect();
+    let rels = rels.replacen("</Relationships>", &format!("{added}</Relationships>"), 1);
+    let added: String = chunks.iter().map(|(_, t, c)| format!(r#"<Override PartName="/word/{t}" ContentType="{c}"/>"#)).collect();
+    let types = types.replacen("</Types>", &format!("{added}</Types>"), 1);
+    let inner = with_strong_style(r#"<w:p><w:pPr><w:pStyle w:val="Strong"/></w:pPr><w:r><w:t>An imported document</w:t></w:r></w:p>"#);
+    let parts = [
+        ("word/_rels/document.xml.rels".to_string(), rels.into_bytes()),
+        ("[Content_Types].xml".to_string(), types.into_bytes()),
+        ("word/afchunk.htm".to_string(), "<html><body><p>Imported <b>HTML</b>, caf\u{e9}</p></body></html>".as_bytes().to_vec()),
+        ("word/afchunk.txt".to_string(), b"Plain line one\r\nline two".to_vec()),
+        ("word/afchunk.docx".to_string(), inner),
+    ];
+    crate::docx::write::repackage(&src, &parts, zip::CompressionMethod::Deflated).expect("repackages")
+}
+
+/// What `d` imports, in order: HTML and text as read, and whether each document keeps its own formatting.
+fn imports(d: &Document) -> Vec<Result<Rc<str>, bool>> {
+    d.alt_chunks
+        .iter()
+        .map(|c| match &c.content {
+            crate::docx::AltContent::Html(t) | crate::docx::AltContent::Text(t) => Ok(t.clone()),
+            crate::docx::AltContent::Document { match_src, .. } => Err(*match_src),
+        })
+        .collect()
+}
+
+/// A document read with imported content (`w:altChunk`) the editor hasn't brought in generates a package importing the
+/// same, each as a part of its own in its placeholder's place: HTML and text as read, a document generated, keeping
+/// its own formatting as it did; opened, each brings in what the document read does.
+#[test]
+fn imported_content_generates_as_parts_of_its_own() {
+    let src = with_imports();
+    let doc = crate::docx::read(&src).expect("reads");
+    let held = imports(&doc);
+    assert_eq!(held.len(), 3, "{held:?}");
+    assert!(matches!(&held[0], Ok(h) if h.contains("caf\u{e9}")) && held[2] == Err(true), "{held:?}");
+    let bytes = crate::docx::write::generate(&doc).expect("generates");
+    let back = crate::docx::read(&bytes).expect("reads back");
+    assert_eq!(imports(&back), held, "the same imports");
+    let (mut a, mut b) = (Editor::open(&src, fonts()).expect("opens"), Editor::open(&bytes, fonts()).expect("opens"));
+    assert!(a.document().alt_chunks.is_empty() && b.document().alt_chunks.is_empty(), "brought in");
+    assert_eq!(dump(&mut a), dump(&mut b), "the same content brought in, laid out alike");
+}
