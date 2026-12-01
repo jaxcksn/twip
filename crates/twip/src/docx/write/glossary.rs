@@ -40,8 +40,107 @@ pub(super) fn write(doc: &Document, src: &Source, parts: &mut Vec<(String, Vec<u
             let name = package::free_name(&src.package, parts, &name)?;
             package::set(parts, &name, super::super::glossary::to_glossary_xml(&g.map, &xml).into_owned().into_bytes());
             package::add_part(&src.package, parts, &src.main, &name, GLOSSARY_TYPE, GLOSSARY_REL)?;
+            definitions(doc, &g.map, &src.package, parts, &name)?;
         }
     }
+    Ok(())
+}
+
+/// The glossary part's main namespaces, as a new part declares them.
+const GLOSSARY_NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+
+/// A new glossary part `glossary`'s styles and numbering parts, when the document's definitions hold the glossary's own
+/// (its styles, list definitions and lists, and styles it names as the document's under ids of its own): each style
+/// under the id the glossary's parts write it with, the document's own too (those of the glossary's ids aside), so the
+/// glossary's bodies resolve with them; the glossary's list definitions and lists, under its ids.
+fn definitions(
+    doc: &Document,
+    map: &super::super::glossary::GlossaryMap,
+    package: &[u8],
+    parts: &mut Vec<(String, Vec<u8>)>,
+    glossary: &str,
+) -> Result<(), String> {
+    use crate::docx::list_xml::ListXml;
+    use crate::docx::style_xml::StyleXml;
+    use crate::format::{DefinedIn, ListChoice, ListDefDirect, ListDefId, ListDirect, StyleDef};
+    let Some(res) = doc.definitions.as_deref() else { return Ok(()) };
+    let c = res.cascade();
+    let own = |o: DefinedIn| o == DefinedIn::Glossary;
+    let mapped = map.styles.pairs().next().is_some() || map.nums.pairs().next().is_some() || map.abstracts.pairs().next().is_some();
+    let held = c.styles.styles.values().any(|e| own(e.origin))
+        || c.lists.defs.values().any(|d| own(d.origin))
+        || c.lists.lists.values().any(|l| own(l.origin));
+    if !held && !mapped {
+        return Ok(());
+    }
+    let style = |v: &Rc<str>| -> Rc<str> { map.styles.glossary(&v.to_string()).into() };
+    let num = |v: i64| map.nums.glossary(&v);
+    let def = |v: ListDefId| ListDefId(map.abstracts.glossary(&v.0));
+    let root = format!("<w:styles {GLOSSARY_NS}>");
+    let cx = Cx::of_xml(&root);
+    let colours = c.colours;
+    // The glossary's own styles first: a document style the glossary writes under the same id gives way
+    let mut entries: Vec<&crate::format::StyleEntry> = c.styles.styles.values().collect();
+    entries.sort_by(|a, b| (!own(a.origin), &a.style.id).cmp(&(!own(b.origin), &b.style.id)));
+    let mut ids: std::collections::HashSet<Rc<str>> = std::collections::HashSet::new();
+    let mut styles: Vec<(Rc<str>, String)> = Vec::new();
+    for e in entries {
+        let mut s = (*e.style).clone();
+        s.id = style(&s.id);
+        if !ids.insert(s.id.clone()) {
+            continue;
+        }
+        s.based_on = s.based_on.as_ref().map(style);
+        s.next = s.next.as_ref().map(style);
+        s.link = s.link.as_ref().map(style);
+        s.format.para.style = s.format.para.style.as_ref().map(style);
+        if let Some(ListChoice::In(n)) = &mut s.format.para.list {
+            n.0 = num(n.0);
+        }
+        s.format.char.style = s.format.char.style.as_ref().map(style);
+        styles.push((s.id.clone(), StyleDef::typed(Rc::new(s)).xml(&colours, &cx).into_owned()));
+    }
+    styles.sort_by(|a, b| a.0.cmp(&b.0));
+    let body: String = styles.into_iter().map(|(_, x)| x).collect();
+    let xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n{root}{body}</w:styles>");
+    let dir = glossary.rsplit_once('/').map_or(String::new(), |(d, _)| format!("{d}/"));
+    let name = package::free_name(package, parts, &format!("{dir}styles.xml"))?;
+    package::set(parts, &name, xml.into_bytes());
+    package::add_part(package, parts, glossary, &name, super::styles::STYLES_TYPE, super::styles::STYLES_REL)?;
+    // The glossary's list definitions, then its lists
+    let root = format!("<w:numbering {GLOSSARY_NS}>");
+    let cx = Cx::of_xml(&root);
+    let mut defs: Vec<_> = c.lists.defs.values().filter(|d| own(d.origin)).collect();
+    defs.sort_by_key(|d| def(d.id).0);
+    let mut lists: Vec<_> = c.lists.lists.values().filter(|l| own(l.origin)).collect();
+    lists.sort_by_key(|l| num(l.id.0));
+    if defs.is_empty() && lists.is_empty() {
+        return Ok(());
+    }
+    let mut body = String::new();
+    for d in defs {
+        let mut d = (**d).clone();
+        d.id = def(d.id);
+        for l in d.levels.iter_mut().flatten() {
+            if l.style.is_some() {
+                let l = Rc::make_mut(l);
+                l.style = l.style.as_ref().map(style);
+            }
+        }
+        d.num_style_link = d.num_style_link.as_ref().map(style);
+        d.style_link = d.style_link.as_ref().map(style);
+        body.push_str(&ListDefDirect::typed(Rc::new(d)).xml(&colours, &cx));
+    }
+    for l in lists {
+        let mut l = (**l).clone();
+        l.id = crate::document::paragraph::ListId(num(l.id.0));
+        l.def = l.def.map(def);
+        body.push_str(&ListDirect::typed(Rc::new(l)).xml(&colours, &cx));
+    }
+    let xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n{root}{body}</w:numbering>");
+    let name = package::free_name(package, parts, &format!("{dir}numbering.xml"))?;
+    package::set(parts, &name, xml.into_bytes());
+    package::add_part(package, parts, glossary, &name, super::numbering::NUMBERING_TYPE, super::numbering::NUMBERING_REL)?;
     Ok(())
 }
 
