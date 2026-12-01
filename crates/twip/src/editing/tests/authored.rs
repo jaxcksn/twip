@@ -893,10 +893,11 @@ fn generating_names_what_it_cannot_write() {
     let none = Document { sections: vec![section(vec![Block::Para(in_list(crate::format::ListChoice::None))])], ..built() };
     crate::docx::write::generate(&none).expect("no list generates");
 
-    // A chart, its data in a part of its own
+    // A chart, its data in a part of its own, which the model holds nothing for: left out
     let chart = r#"<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="914400" cy="914400"/><wp:docPr id="1" name="Chart"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId9"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
     let doc = crate::docx::read(&with_strong_style(chart)).expect("reads");
-    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a chart, diagram or graphic frame"));
+    let (_, dropped) = crate::docx::write::generate_reporting(&doc).expect("generates without the chart's data");
+    assert!(dropped.len() == 1 && dropped[0].1.starts_with("c:chart"), "reported: {dropped:?}");
 
     // Paragraphs joined through a hidden mark, which reading makes one
     let joined = fixture("layout/spec-vanish-c12.docx").document().clone();
@@ -3569,10 +3570,10 @@ fn imported_content_generates_as_parts_of_its_own() {
 
 // Drawing leftovers
 
-/// A document read with frames its paragraphs' `w:framePr` makes floats of: two groups placed by the page and the
-/// margin, one before a table (anchored at the end of the paragraph before it), one ending the body, one after a page
-/// break and one in a cell.
-fn framed() -> Editor {
+/// Frames its paragraphs' `w:framePr` makes floats of: two groups placed by the page and the margin, one before a
+/// table (anchored at the end of the paragraph before it), one ending the body, one after a page break and one in a
+/// cell.
+fn framed_body() -> String {
     let frame = |anchor: &str, y: u32, text: &str| {
         format!(
             r#"<w:p><w:pPr><w:framePr w:w="2880" w:h="720" w:hRule="exact" w:hSpace="180" w:wrap="around" w:vAnchor="{anchor}" w:hAnchor="page" w:x="1500" w:y="{y}"/><w:suppressOverlap/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
@@ -3581,7 +3582,7 @@ fn framed() -> Editor {
     let para = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
     let table = |content: &str| format!(r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>{content}</w:tc></w:tr></w:tbl>"#);
     let broken = r#"<w:p><w:pPr><w:pageBreakBefore/><w:framePr w:w="1440" w:wrap="notBeside" w:vAnchor="margin" w:hAnchor="margin" w:xAlign="center" w:y="400"/></w:pPr><w:r><w:t>After a break</w:t></w:r></w:p>"#;
-    let body = [
+    [
         frame("page", 2000, "First"),
         frame("page", 2000, "Its second paragraph"),
         frame("margin", 400, "Another"),
@@ -3595,13 +3596,20 @@ fn framed() -> Editor {
         para("Last"),
         frame("margin", 1200, "Ending the body"),
     ]
-    .concat();
-    Editor::open(&with_strong_style(&body), fonts()).expect("reads")
+    .concat()
 }
 
-/// The frames, generated: the schema check validates it.
+/// A document read with frames ([`framed_body`]).
+fn framed() -> Editor {
+    Editor::open(&with_strong_style(&framed_body()), fonts()).expect("reads")
+}
+
+/// Drawings and frames the model holds with no command to make them, generated: the schema check validates it.
 pub(crate) fn generated_drawing2_package() -> Vec<u8> {
-    crate::docx::write::generate(framed().document()).expect("generates")
+    // But the effect of another namespace, which the schema has no place for
+    let body = format!("{}{}", kept_drawings_body().replace(r#"<x:twinkle xmlns:x="urn:x" val="2"/>"#, ""), framed_body());
+    let e = Editor::open(&with_strong_style(&body), fonts()).expect("reads");
+    crate::docx::write::generate(e.document()).expect("generates")
 }
 
 /// Each frame in `d`'s sections (their tables' too), in order: where its float is placed and how it wraps, and each of
@@ -3675,4 +3683,118 @@ fn a_picture_of_an_unknown_type_generates_with_its_bytes() {
     let mut back = Editor::open(&bytes, fonts()).expect("reads back");
     assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
     assert_eq!(images(back.document()), held, "the same bytes");
+}
+
+/// `graphic` in a floating drawing at `x`, `y` points (`w` by `h`), its graphic data of `uri`, its namespaces declared
+/// on it.
+fn drawing_of(x: i64, y: i64, w: i64, h: i64, id: u32, uri: &str, graphic: &str) -> String {
+    use crate::layout::tests::shapes::anchor;
+    const NS: &str = r#"xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" xmlns:wpc="http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas""#;
+    anchor(x, y, w, h, id, false, id, graphic)
+        .replacen("<w:drawing>", &format!("<w:drawing {NS}>"), 1)
+        .replace(r#"uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape""#, &format!(r#"uri="{uri}""#))
+        .replace(r#"uri="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup""#, &format!(r#"uri="{uri}""#))
+}
+
+/// Drawings holding what the model keeps as DOCX remainders: a shape with a text warp, 3-D text, 3-D, an effect of
+/// another namespace and an overlay naming a picture by relationship; a chart and a diagram without its drawing, each
+/// naming its parts by relationship; a group holding a graphic frame of its own data and a group without shapes; and
+/// groups nested 70 deep.
+fn kept_drawings_body() -> String {
+    use crate::layout::tests::shapes::sp;
+    const WPS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+    const WPG: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
+    let warped = sp(0, 0, 144, 72, "rect", "", "FF0000")
+        .replace(
+            "<wps:bodyPr/>",
+            r#"<wps:bodyPr anchor="t"><a:prstTxWarp prst="textArchUp"><a:avLst/></a:prstTxWarp><a:noAutofit/><a:scene3d><a:camera prst="orthographicFront"/><a:lightRig rig="threePt" dir="t"/></a:scene3d><a:sp3d extrusionH="12700"/></wps:bodyPr>"#,
+        )
+        .replace(
+            "</a:ln></wps:spPr>",
+            concat!(
+                r#"</a:ln><a:effectLst><a:blur rad="12700"/><a:fillOverlay blend="mult"><a:blipFill><a:blip r:embed="rId77"/></a:blipFill></a:fillOverlay>"#,
+                r#"<x:twinkle xmlns:x="urn:x" val="2"/></a:effectLst><a:scene3d><a:camera prst="isometricTopUp"/><a:lightRig rig="flat" dir="t"/></a:scene3d><a:sp3d><a:bevelT w="12700"/></a:sp3d></wps:spPr>"#
+            ),
+        );
+    let chart = r#"<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId11"/>"#;
+    let diagram =
+        r#"<dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" r:dm="rId12" r:lo="rId13" r:qs="rId14" r:cs="rId15"/>"#;
+    let frame = concat!(
+        r#"<wpg:graphicFrame><wpg:cNvPr id="31" name="Frame"/><wpg:cNvFrPr/><wpg:xfrm><a:off x="914400" y="0"/><a:ext cx="914400" cy="457200"/></wpg:xfrm>"#,
+        r#"<a:graphic><a:graphicData uri="urn:x-test"><x:thing xmlns:x="urn:x" n="1"/></a:graphicData></a:graphic></wpg:graphicFrame>"#
+    );
+    let empty = r#"<wpg:grpSp><wpg:cNvPr id="32" name="Empty"/><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="457200"/><a:ext cx="457200" cy="457200"/></a:xfrm></wpg:grpSpPr></wpg:grpSp>"#;
+    let group = |inner: &str| {
+        format!(
+            r#"<wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="914400"/><a:chOff x="0" y="0"/><a:chExt cx="1828800" cy="914400"/></a:xfrm></wpg:grpSpPr>{inner}"#
+        )
+    };
+    let framed = format!("<wpg:wgp><wpg:cNvGrpSpPr/>{}</wpg:wgp>", group(&format!("{}{frame}{empty}", sp(0, 0, 72, 36, "rect", "", "00FF00"))));
+    let mut nested = sp(0, 0, 72, 36, "ellipse", "", "0000FF");
+    for k in 0..70 {
+        nested = format!(r#"<wpg:grpSp><wpg:cNvPr id="{}" name="Level {k}"/><wpg:cNvGrpSpPr/>{}</wpg:grpSp>"#, 100 + k, group(&nested));
+    }
+    let nested = format!("<wpg:wgp><wpg:cNvGrpSpPr/>{}</wpg:wgp>", group(&nested));
+    format!(
+        "<w:p><w:r><w:t>Drawings</w:t></w:r>{}{}{}{}{}</w:p>",
+        drawing_of(100, 100, 144, 72, 1, WPS, &warped),
+        drawing_of(100, 200, 144, 72, 2, "http://schemas.openxmlformats.org/drawingml/2006/chart", chart),
+        drawing_of(300, 200, 144, 72, 3, "http://schemas.openxmlformats.org/drawingml/2006/diagram", diagram),
+        drawing_of(100, 300, 144, 72, 4, WPG, &framed),
+        drawing_of(100, 400, 144, 72, 5, WPG, &nested),
+    )
+}
+
+/// A document read with drawings holding DOCX remainders ([`kept_drawings_body`]).
+fn kept_drawings() -> Editor {
+    Editor::open(&with_strong_style(&kept_drawings_body()), fonts()).expect("reads")
+}
+
+/// `d` with what its drawings keep naming the package it was read from left out, as generating leaves it out.
+fn unbound(d: &Document) -> Document {
+    let mut d = d.clone();
+    for s in &mut d.sections {
+        for b in &mut s.blocks {
+            if let Block::Para(p) = b {
+                for i in &mut p.inlines {
+                    if let Inline::Float(f, _) = i
+                        && let Some(s) = f.shape.as_deref_mut()
+                    {
+                        crate::docx::drawing::unbound(s);
+                    }
+                }
+            }
+        }
+    }
+    d
+}
+
+/// Generated, what drawings keep as DOCX remainders is written from the model (a text warp and 3-D text in the text
+/// body, effects in the effect list, 3-D in the properties, a graphic frame's data), but what names the package it was
+/// read from (a chart, a diagram, a picture in an overlay), which is reported as left out; the chart and the diagram
+/// read back as the graphics they were, empty, taking their place as they did. Groups nest as deep as reading reads.
+#[test]
+fn drawings_generate_with_what_they_keep() {
+    let mut e = kept_drawings();
+    let made = drawings(e.document());
+    assert_eq!(made.len(), 5, "{made:#?}");
+    let raw = |s: &Option<crate::drawing::Shape>| match s.as_ref().map(|s| &s.kind) {
+        Some(crate::drawing::ShapeKind::Raw(r)) => r.data.as_ref().map(|d| (d.uri.to_string(), d.content.len())),
+        _ => None,
+    };
+    assert_eq!(raw(&made[1].0), Some(("http://schemas.openxmlformats.org/drawingml/2006/chart".into(), 1)));
+    let sp = made[0].0.as_ref().and_then(|s| s.sp()).expect("the warped shape");
+    assert_eq!((sp.body.kept.len(), sp.effects.as_ref().map(|e| e.kept.len()), sp.kept.len()), (3, Some(2), 2));
+    let depth = |s: &crate::drawing::Shape| s.walk().iter().filter(|(_, c)| c.group().is_some()).count();
+    assert_eq!(made[4].0.as_ref().map(depth), Some(71), "groups 71 deep");
+    let (bytes, dropped) = crate::docx::write::generate_reporting(e.document()).expect("generates");
+    let names: Vec<&str> = dropped.iter().map(|(_, m)| m.split(' ').next().unwrap_or("")).collect();
+    assert_eq!(names, ["a:fillOverlay", "c:chart", "dgm:relIds"], "{dropped:?}");
+    assert!(dropped.iter().all(|(c, _)| *c == crate::docx::diagnostics::WarningCode::UnsupportedElement));
+    let mut back = Editor::open(&bytes, fonts()).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    let held = drawings(&unbound(e.document()));
+    assert_eq!(raw(&held[1].0), Some(("http://schemas.openxmlformats.org/drawingml/2006/chart".into(), 0)), "the chart's data left out");
+    assert_eq!(drawings(back.document()), held, "the same drawings, but what names the package");
+    crate::docx::write::generate(back.document()).expect("generates again");
 }

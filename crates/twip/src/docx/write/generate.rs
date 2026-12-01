@@ -59,7 +59,8 @@ impl std::error::Error for GenerateError {}
 /// new part (one shown as a header and a footer as two); footnotes and endnotes of the same content (their references,
 /// numbers, those numbered as separators after the others, note properties and separator stories, those reading made
 /// as Word's built-in ones left for reading to make again); comments (their ranges and references, authors, dates,
-/// threads, done state, bodies and extensible data); pictures, inline and floating, with their images; bookmarks,
+/// threads, done state, bodies and extensible data); pictures, inline and floating, with their images, and shapes,
+/// with what their drawings keep as read (a text warp, effects and 3-D not drawn, a graphic's data); bookmarks,
 /// editable ranges and the document's protection (its element as read while it holds its settings); content controls
 /// (custom XML elements among them, with the markup they keep); tracked
 /// changes (insertions, deletions and moves of text, paragraph marks, rows and cells, merges, and changes of
@@ -71,15 +72,15 @@ impl std::error::Error for GenerateError {}
 /// and lists, each written from its definition; the settings (compatibility mode and options among them, those no
 /// field names as read, and the opening view), the theme and its colour map, the page background, the custom XML
 /// parts, the glossary (its building blocks, with styles and lists of its own) and imported content (`w:altChunk`, as
-/// parts of its own). Anything else is an error that names it; nothing
-/// is left out but foreign content and section settings that name something in the package they were read from
-/// ([`generate_reporting`] reports them).
+/// parts of its own). Anything else is an error that names it; nothing is left out but foreign content, section
+/// settings and what drawings keep (a chart's or a diagram's data) that name something in the package they were read
+/// from ([`generate_reporting`] reports them).
 pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     generate_reporting(doc).map(|(bytes, _)| bytes)
 }
 
-/// [`generate`], with what it leaves out reported: foreign content and section settings that name something in the
-/// package they were read from (a relationship, a package-scoped id), which means nothing in the new one, each as an
+/// [`generate`], with what it leaves out reported: foreign content, section settings and what drawings keep that name
+/// something in the package they were read from (a relationship, a package-scoped id), which means nothing in the new one, each as an
 /// [`WarningCode::UnsupportedElement`] warning naming its element, as pasting it into another document leaves it out.
 pub fn generate_reporting(doc: &Document) -> Result<(Vec<u8>, Vec<(WarningCode, String)>), GenerateError> {
     generate_at(doc, 0)
@@ -1348,14 +1349,16 @@ fn paras_and_boxes<'b>(blocks: &'b [Block], out: &mut Vec<&'b Paragraph>) {
     }
 }
 
-/// A drawing `s` showing `image` unanchored: every shape in its tree with nothing kept as read, `w` by `h` points and,
-/// a picture, described by `alt`, as the drawing around it is written.
+/// A drawing `s` showing `image` unanchored: every shape in its tree with nothing kept as read but what the model holds
+/// as DOCX remainders (but those naming something in the package it was read from, which [`dropped`] reports), `w` by
+/// `h` points and, a picture, described by `alt`, as the drawing around it is written.
 fn drawn(s: &Shape, image: Option<ResourceId>, w: f64, h: f64, alt: &Rc<str>) -> Result<Shape, GenerateError> {
     if s.pic().is_some_and(|q| q.blip.image != image) {
         return Err(GenerateError::Unsupported("a picture showing another image"));
     }
     let mut s = s.clone();
     unanchored_shape(&mut s, 0)?;
+    crate::docx::drawing::unbound(&mut s);
     s.xfrm.ext = [w, h].map(crate::drawing::units::Emu::from_pt);
     if s.pic().is_some() {
         s.nv.descr = alt.clone();
@@ -1368,24 +1371,15 @@ fn drawn(s: &Shape, image: Option<ResourceId>, w: f64, h: f64, alt: &Rc<str>) ->
 fn unanchored_shape(s: &mut Shape, depth: usize) -> Result<(), GenerateError> {
     use crate::drawing::ShapeKind;
     let fail = |what| Err(GenerateError::Unsupported(what));
-    if depth > MAX_STORY_DEPTH {
+    if depth > MAX_SHAPE_DEPTH {
         return fail("shapes nested too deep");
     }
     if depth > 0 && s.nv.decorative {
         return fail("a decorative shape in a group");
     }
     s.spans = Origin::NONE;
-    let kept = |k: &[crate::docx::model::Foreign], e: &Option<crate::drawing::paint::EffectList>| {
-        if k.iter().any(|k| k.package_bound) {
-            return fail("3-D effects naming the package");
-        }
-        if e.as_ref().is_some_and(|e| !e.kept.is_empty()) {
-            return fail("effects the model doesn't draw");
-        }
-        Ok(())
-    };
     match &mut s.kind {
-        ShapeKind::Raw(_) => fail("a chart, diagram or graphic frame"),
+        ShapeKind::Raw(_) => Ok(()),
         ShapeKind::Sp(sp) => {
             if sp.text_path.is_some() {
                 return fail("WordArt");
@@ -1395,10 +1389,7 @@ fn unanchored_shape(s: &mut Shape, depth: usize) -> Result<(), GenerateError> {
             {
                 return fail("a custom geometry");
             }
-            if !sp.body.kept.is_empty() {
-                return fail("a text warp or 3-D text");
-            }
-            kept(&sp.kept, &sp.effects)
+            Ok(())
         }
         ShapeKind::Pic(p) => {
             if let crate::drawing::geom::Geometry::Custom(g) = &p.geom
@@ -1406,7 +1397,7 @@ fn unanchored_shape(s: &mut Shape, depth: usize) -> Result<(), GenerateError> {
             {
                 return fail("a custom geometry");
             }
-            kept(&p.kept, &p.effects)
+            Ok(())
         }
         ShapeKind::Group(g) => {
             if g.canvas && (depth > 0 || g.children.iter().any(|c| c.group().is_some())) {
@@ -1446,8 +1437,9 @@ fn foreign(f: &Foreign) -> Foreign {
 }
 
 /// What generating `d` leaves out, each as a warning: its page borders' pictures ([`dropped_borders`]), the foreign content in its sections' settings (and theirs before
-/// a tracked change) and in its stories that names something in the package it was read from (a relationship, a
-/// package-scoped id), by its element's name.
+/// a tracked change) and in its stories, and what its drawings keep as read (a chart's or a diagram's data, effects and
+/// 3-D), that names something in the package it was read from (a relationship, a package-scoped id), by its element's
+/// name.
 fn dropped(d: &Document) -> Result<Vec<(WarningCode, String)>, GenerateError> {
     let mut out = dropped_borders(d);
     let mut add = |f: &Foreign| {
@@ -1459,11 +1451,26 @@ fn dropped(d: &Document) -> Result<Vec<(WarningCode, String)>, GenerateError> {
     for s in &d.sections {
         s.kept.iter().chain(s.change.iter().flat_map(|c| c.previous_kept.iter())).for_each(&mut add);
     }
+    let mut drawn = Vec::new();
     each_block(d, &mut |b| {
         if let Block::Para(p) = b {
             p.inlines.iter().filter_map(|i| if let Inline::Foreign(f) = i { Some(&**f) } else { None }).for_each(&mut add);
+            // What drawings keep as read naming the package: a VML float's markup aside, which names only its images
+            let shapes = p.inlines.iter().filter_map(|i| match i {
+                Inline::Picture(pic, _) => pic.shape.as_deref(),
+                Inline::Float(f, _) if !f.vml => f.shape.as_deref(),
+                _ => None,
+            });
+            for s in shapes {
+                drawn.extend(crate::docx::drawing::unbound(&mut s.clone()));
+            }
         }
     })?;
+    out.extend(
+        drawn
+            .into_iter()
+            .map(|name| (WarningCode::UnsupportedElement, format!("{name} in a drawing refers to the package it was read from: left out"))),
+    );
     Ok(out)
 }
 
@@ -1897,6 +1904,10 @@ enum Revision {
 /// How deep [`each_block`] walks stories in stories (a cell's in a text box's in a cell's), as deep as reading nests
 /// them.
 const MAX_STORY_DEPTH: usize = 64;
+
+/// How deep [`unanchored_shape`] walks a drawing's groups: as deep as reading nests a part's elements
+/// ([`crate::docx::xml::MAX_DEPTH`]), each group one of them, so no group tree read is deeper.
+const MAX_SHAPE_DEPTH: usize = crate::docx::xml::MAX_DEPTH;
 
 /// Each block of `d`'s stories (as [`every_story`] lists them), in document order: those in cells and in floats' and
 /// shapes' stories too, each after the block holding it.
