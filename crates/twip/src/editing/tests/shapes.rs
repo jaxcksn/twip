@@ -1208,3 +1208,23 @@ fn a_chart_grouped_with_a_shape_saves_in_the_group() {
     let again = Editor::open(&crate::docx::write::save(e.document(), e.docx()).expect("saves"), fonts()).expect("reopens");
     assert_eq!(data(&again), held, "the chart in the group");
 }
+
+#[test]
+fn a_decorative_shape_grouped_stays_decorative_on_save() {
+    let star = sp(0, 0, 100, 100, "star5", "", "FF0000");
+    let ellipse = sp(0, 0, 100, 60, "ellipse", "", "00FF00");
+    let mark = r#"<wp:docPr id="1" name="S1"><a:extLst><a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}"><adec:decorative xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/></a:ext></a:extLst></wp:docPr>"#;
+    let decorative = anchor(100, 300, 100, 100, 1, false, 5, &star).replace(r#"<wp:docPr id="1" name="S1"/>"#, mark);
+    let body = format!("<w:p><w:r><w:t>Text</w:t></w:r>{decorative}{}</w:p>", anchor(260, 340, 100, 60, 2, false, 6, &ellipse));
+    let mut e = editor(&body);
+    let [a, b] = floats(&e)[..] else { panic!("two floats") };
+    for (f, extend) in [(a, false), (b, true)] {
+        let select = serde_json::json!({ "type": "selectObject", "object": { "float": f.to_string() }, "extend": extend });
+        e.execute(serde_json::from_value(select).expect("a command"), fonts());
+    }
+    assert!(matches!(e.group_objects(fonts()), super::super::Outcome::Changed(_)));
+    let marks = |e: &Editor| shape_of(e).group().map(|g| g.children.iter().map(|c| c.nv.decorative).collect::<Vec<_>>());
+    assert_eq!(marks(&e), Some(vec![true, false]));
+    let again = Editor::open(&crate::docx::write::save(e.document(), e.docx()).expect("saves"), fonts()).expect("reopens");
+    assert_eq!(marks(&again), Some(vec![true, false]), "the star still decorative");
+}
