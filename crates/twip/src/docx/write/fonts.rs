@@ -51,6 +51,77 @@ pub(super) fn font_renames(session: &Session, src: &crate::docx::model::Source, 
     Ok(())
 }
 
+const FONT_TABLE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable";
+
+/// A font table part of the document's font descriptions, beside the main part with its relationship and content
+/// type, when the package has none (a document read from no package): a package read with one keeps it, and its
+/// descriptions are that part's.
+pub(super) fn font_table_part(
+    doc: &crate::docx::Document,
+    src: &crate::docx::model::Source,
+    parts: &mut Vec<(String, Vec<u8>)>,
+) -> Result<(), String> {
+    use crate::docx::package;
+    if doc.font_descriptions.is_empty() || package::related(&src.package, parts, &src.main, FONT_TABLE)?.is_some() {
+        return Ok(());
+    }
+    let dir = src.main.rsplit_once('/').map_or(String::new(), |(d, _)| format!("{d}/"));
+    let name = package::free_name(&src.package, parts, &format!("{dir}fontTable.xml"))?;
+    package::add_part(
+        &src.package,
+        parts,
+        &src.main,
+        &name,
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml",
+        FONT_TABLE,
+    )?;
+    package::set(parts, &name, font_table_xml(&doc.font_descriptions).into_bytes());
+    Ok(())
+}
+
+/// A font table of `fonts`, by name: each family's PANOSE classification, character set, class and pitch, in schema
+/// order. The names are the lowercase ones the model holds them by (a family is matched by name whatever its case).
+fn font_table_xml(fonts: &std::collections::HashMap<String, crate::docx::font_table::FontDescription>) -> String {
+    use crate::docx::font_table::{FontClass, FontPitch};
+    use std::fmt::Write;
+    let mut names: Vec<&String> = fonts.keys().collect();
+    names.sort();
+    let mut out = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>{}<w:fonts xmlns:w="{}">"#, "\n", crate::docx::xml::W);
+    for name in names {
+        let d = &fonts[name];
+        let _ = write!(out, r#"<w:font w:name="{}">"#, super::props::esc(name));
+        if let Some(p) = d.panose {
+            let hex: String = p.iter().map(|b| format!("{b:02X}")).collect();
+            let _ = write!(out, r#"<w:panose1 w:val="{hex}"/>"#);
+        }
+        if let Some(c) = d.charset {
+            let _ = write!(out, r#"<w:charset w:val="{c:02X}"/>"#);
+        }
+        if let Some(c) = d.class {
+            let v = match c {
+                FontClass::Roman => "roman",
+                FontClass::Swiss => "swiss",
+                FontClass::Modern => "modern",
+                FontClass::Script => "script",
+                FontClass::Decorative => "decorative",
+                FontClass::Auto => "auto",
+            };
+            let _ = write!(out, r#"<w:family w:val="{v}"/>"#);
+        }
+        if let Some(p) = d.pitch {
+            let v = match p {
+                FontPitch::Fixed => "fixed",
+                FontPitch::Variable => "variable",
+                FontPitch::Default => "default",
+            };
+            let _ = write!(out, r#"<w:pitch w:val="{v}"/>"#);
+        }
+        out.push_str("</w:font>");
+    }
+    out.push_str("</w:fonts>");
+    out
+}
+
 /// The part a main-part relationship of `kind` targets, as a package path.
 fn target(rels: &str, kind: &str, dir: &str) -> Option<String> {
     let t = rels

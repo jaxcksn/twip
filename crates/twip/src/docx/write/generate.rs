@@ -70,11 +70,11 @@ impl std::error::Error for GenerateError {}
 /// formatting, those across paragraphs by their edges), symbols, absolute tabs, date blocks, rubies and foreign
 /// content (an equation, with the namespaces it uses); the styles, document defaults, latent styles, list definitions
 /// and lists, each written from its definition; the settings (compatibility mode and options among them, those no
-/// field names as read, and the opening view), the theme and its colour map, the page background, the custom XML
-/// parts, the glossary (its building blocks, with styles and lists of its own) and imported content (`w:altChunk`, as
-/// parts of its own). Anything else is an error that names it; nothing is left out but foreign content, section
-/// settings and what drawings keep (a chart's or a diagram's data) that name something in the package they were read
-/// from ([`generate_reporting`] reports them).
+/// field names as read, and the opening view), the theme and its colour map, the font table, the page background, the
+/// custom XML parts, the glossary (its building blocks, with styles and lists of its own) and imported content
+/// (`w:altChunk`, as parts of its own). Anything else is an error that names it; nothing is left out but foreign
+/// content, section settings and what drawings keep (a chart's or a diagram's data) that name something in the
+/// package they were read from ([`generate_reporting`] reports them).
 pub fn generate(doc: &Document) -> Result<Vec<u8>, GenerateError> {
     generate_reporting(doc).map(|(bytes, _)| bytes)
 }
@@ -148,6 +148,7 @@ fn generate_at(doc: &Document, depth: usize) -> Result<(Vec<u8>, Vec<(WarningCod
         page_colour_theme: doc.page_colour_theme,
         data_parts,
         glossary,
+        font_descriptions: doc.font_descriptions.clone(),
         ..Default::default()
     };
     apart(&mut out);
@@ -173,6 +174,9 @@ fn generate_at(doc: &Document, depth: usize) -> Result<(Vec<u8>, Vec<(WarningCod
     controls_read_back(&out, &back)?;
     settings_read_back(&out, &back)?;
     theme_read_back(&out, &back)?;
+    if out.font_descriptions != back.font_descriptions {
+        return Err(GenerateError::Unsupported("a font table that reads back otherwise"));
+    }
     background_read_back(&out, &back)?;
     data_read_back(&out, &back)?;
     revisions_read_back(&out, &back)?;
