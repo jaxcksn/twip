@@ -6016,12 +6016,13 @@ impl Saver<'_, '_> {
         drawing::vml_patch(&text, &was, f)
     }
 
-    /// A picture with no source read from VML whose drawing says what DrawingML can't (a text path): its markup as
+    /// A picture with no source read from VML whose drawing says what DrawingML can't (a text path), or that holds a
+    /// story (its box's fit and outline as VML says them, which DrawingML says otherwise): its markup as
     /// [`Self::vml_markup`] writes it, patched with what changed since as a VML picture's edits are
     /// ([`drawing::vml_picture_patch`]). `None` for any other, or one whose edits VML can't say.
     fn vml_picture_xml(&self, p: &Picture) -> Option<String> {
         let (m, shape) = (p.markup.as_deref()?, p.shape.as_deref()?);
-        if !shape.walk().iter().any(|(_, s)| s.sp().is_some_and(|sp| sp.text_path.is_some())) {
+        if p.text.is_none() && !shape.walk().iter().any(|(_, s)| s.sp().is_some_and(|sp| sp.text_path.is_some())) {
             return None;
         }
         let text = self.vml_markup(m, Some(shape), p.image, p.text.as_ref().map(|t| &t.text_box))?;

@@ -1584,14 +1584,11 @@ fn drawn_images<'d>(d: &'d Document, s: Option<&Shape>) -> Vec<Option<Option<&'d
     out
 }
 
-/// A picture but its image's id, its drawing's ids, its story's content (compared as the body's) and a VML picture's
-/// markup as written.
+/// A picture but its image's id, its drawing's ids, its story's id (an identity reading gives afresh) and content
+/// (compared as the body's) and a VML picture's markup as written.
 fn bare_picture(p: &Picture) -> Picture {
     let text = p.text.as_ref().map(|t| {
-        Box::new(super::super::model::InlineText {
-            text_box: super::super::model::TextBox { blocks: Vec::new(), ..t.text_box.clone() },
-            ..(**t).clone()
-        })
+        Box::new(super::super::model::InlineText { id: 0, text_box: super::super::model::TextBox { blocks: Vec::new(), ..t.text_box.clone() } })
     });
     Picture { image: None, shape: p.shape.as_deref().map(|s| Box::new(bare_shape(s))), text, markup: None, ..p.clone() }
 }
