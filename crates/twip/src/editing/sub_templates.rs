@@ -834,7 +834,7 @@ impl Editor {
         docx.edited_sections = docx.edited_sections.contains(&last).then_some(0).into_iter().collect();
         let bytes = crate::docx::write::save(&doc, &docx).map_err(failed)?;
         // The template's headers and footers aren't the body's: their references go (their parts stay, unused).
-        let main = docx.source.as_ref().map(|s| s.main.clone()).ok_or_else(|| failed("not read for editing".into()))?;
+        let main = docx.source.as_ref().map_or_else(|| crate::docx::write::GENERATED_MAIN.to_string(), |s| s.main.clone());
         let mut xml = String::new();
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).map_err(|e| failed(e.to_string()))?;
         std::io::Read::read_to_string(&mut zip.by_name(&main).map_err(|e| failed(e.to_string()))?, &mut xml).map_err(|e| failed(e.to_string()))?;

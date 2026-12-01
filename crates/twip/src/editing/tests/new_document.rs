@@ -79,6 +79,20 @@ fn a_new_document_saves_as_the_blank_package() {
 }
 
 #[test]
+fn a_document_with_no_source_writes_its_parts_as_generating_does() {
+    let mut e = Editor::with_document(crate::docx::Document::new(), fonts());
+    e.complete(fonts());
+    assert!(matches!(e.execute(Command::InsertText("Typed.".into()), fonts()), Outcome::Changed(_)));
+    let generated = parts(&crate::docx::write::generate(e.document()).expect("generates"));
+    let edited = crate::docx::write::edited_parts(e.document(), e.docx()).expect("writes");
+    assert_eq!(edited.into_iter().collect::<std::collections::BTreeMap<_, _>>(), generated);
+    let main = crate::docx::write::main_xml(e.document(), e.docx()).expect("writes").expect("a main part");
+    assert_eq!(main.as_bytes(), &generated[crate::docx::write::GENERATED_MAIN][..]);
+    let (_, blank) = crate::docx::read_editable(&crate::docx::blank::blank_docx()).expect("reads");
+    assert_eq!(blank.source.expect("a source").main, crate::docx::write::GENERATED_MAIN, "the blank package's main part");
+}
+
+#[test]
 fn built_in_note_separators_are_those_the_reader_makes() {
     use crate::docx::{NoteKind, NoteSeparator};
     let mut paths = Vec::new();

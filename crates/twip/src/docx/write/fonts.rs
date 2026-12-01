@@ -6,11 +6,10 @@ use crate::docx::Session;
 use crate::docx::font_table::FontRename;
 
 /// The style, numbering, theme and font table parts with the session's font renames applied, added to `parts`.
-pub(super) fn font_renames(session: &Session, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+pub(super) fn font_renames(session: &Session, src: &crate::docx::model::Source, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
     if session.font_renames.is_empty() {
         return Ok(());
     }
-    let src = session.source.as_ref().ok_or("the document was not read for editing")?;
     let mut zin = zip::ZipArchive::new(Cursor::new(&src.package[..])).map_err(|e| e.to_string())?;
     let mut read = |parts: &[(String, Vec<u8>)], n: &str| -> Result<Option<String>, String> {
         if let Some((_, b)) = parts.iter().find(|(m, _)| m == n) {
