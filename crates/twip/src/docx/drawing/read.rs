@@ -219,7 +219,8 @@ fn child(c: Node, ctx: &mut Ctx) -> Option<Shape> {
     Some(match c.tag_name().name() {
         "wsp" | "sp" | "cxnSp" => sp(c, ctx),
         "pic" => pic(c, ctx),
-        "grpSp" => group(c, false, ctx),
+        // A canvas's group is a drawing's group
+        "grpSp" | "wgp" => group(c, false, ctx),
         "graphicFrame" => {
             let x = named(c, "xfrm");
             let (xfrm, ..) = xfrm_of(x);

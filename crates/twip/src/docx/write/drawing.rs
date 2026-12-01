@@ -1133,11 +1133,14 @@ pub(super) fn graphic_data(s: &Shape, txbx: Stories, w: &str) -> String {
         ShapeKind::Pic(_) => (PIC, format!(r#" xmlns:pic="{PIC}" xmlns:r="{R}""#)),
         _ => (WPS, format!(r#" xmlns:wps="{WPS}" xmlns:r="{R}""#)),
     };
-    format!(r#"<a:graphicData uri="{uri}">{}</a:graphicData>"#, shape_xml(s, &mut Vec::new(), txbx, w, Some(&ns)))
+    format!(r#"<a:graphicData uri="{uri}">{}</a:graphicData>"#, shape_xml(s, &mut Vec::new(), txbx, w, Some(&ns), false))
 }
 
-fn shape_xml(s: &Shape, path: &mut Vec<u16>, txbx: Stories, w: &str, ns: Option<&str>) -> String {
+/// `s` at `path` in its drawing, `in_canvas` a drawing canvas's child.
+fn shape_xml(s: &Shape, path: &mut Vec<u16>, txbx: Stories, w: &str, ns: Option<&str>, in_canvas: bool) -> String {
     let top = path.is_empty();
+    // A group: a drawing's, a canvas's child, or a group's child
+    let group_tag = if top || in_canvas { "wpg:wgp" } else { "wpg:grpSp" };
     let ns = ns.unwrap_or("");
     let xfrm = |_: Option<&crate::drawing::GroupShape>| xfrm_xml(s);
     let name = esc(&s.nv.name);
@@ -1194,15 +1197,12 @@ fn shape_xml(s: &Shape, path: &mut Vec<u16>, txbx: Stories, w: &str, ns: Option<
             kept_xml(&p.kept).0,
         ),
         ShapeKind::Group(g) => {
-            let (tag, nv) = if top {
-                ("wpg:wgp", String::new())
-            } else {
-                ("wpg:grpSp", format!(r#"<wpg:cNvPr id="{}" name="{name}"{descr}{hidden}{}"#, s.nv.id, end("wpg")))
-            };
+            let nv = if top { String::new() } else { format!(r#"<wpg:cNvPr id="{}" name="{name}"{descr}{hidden}{}"#, s.nv.id, end("wpg")) };
+            let tag = group_tag;
             let mut kids = String::new();
             for (i, c) in g.children.iter().enumerate() {
                 path.push(i as u16);
-                kids.push_str(&shape_xml(c, path, txbx, w, None));
+                kids.push_str(&shape_xml(c, path, txbx, w, None, g.canvas && top));
                 path.pop();
             }
             let fill = opt(g.fill.as_ref().map(fill_xml));
@@ -1215,11 +1215,8 @@ fn shape_xml(s: &Shape, path: &mut Vec<u16>, txbx: Stories, w: &str, ns: Option<
         }
         // A group without shapes, or a graphic frame with its data as read
         ShapeKind::Raw(r) if r.uri == "group" => {
-            let (tag, nv) = if top {
-                ("wpg:wgp", String::new())
-            } else {
-                ("wpg:grpSp", format!(r#"<wpg:cNvPr id="{}" name="{name}"{descr}{hidden}{}"#, s.nv.id, end("wpg")))
-            };
+            let nv = if top { String::new() } else { format!(r#"<wpg:cNvPr id="{}" name="{name}"{descr}{hidden}{}"#, s.nv.id, end("wpg")) };
+            let tag = group_tag;
             format!("<{tag}{ns}>{nv}<wpg:cNvGrpSpPr/><wpg:grpSpPr>{}</wpg:grpSpPr></{tag}>", xfrm(None))
         }
         ShapeKind::Raw(r) => {
