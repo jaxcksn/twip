@@ -1573,7 +1573,6 @@ pub fn to_pic_bullet(p: &PictureDirect, colours: &ThemeColours, cx: &Cx) -> PicB
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::super::numbering::{parse_abstract, parse_num};
     use super::*;
     use crate::document::paragraph::ListJc;
     use crate::format::NumberFormat;
@@ -1657,52 +1656,41 @@ pub(crate) mod tests {
         d
     }
 
-    fn def(x: &str) -> (ListDefDirect, AbstractNum) {
-        let cx = cx();
-        let held = ListDefDirect::from_xml(x, &cx).expect("a definition");
-        let path = cx.parse(x, |text, el| parse_abstract(el, text, &ThemeColours::default())).flatten().expect("the XML path's").1;
-        (held, path)
+    fn def(x: &str) -> ListDefDirect {
+        ListDefDirect::from_xml(x, &cx()).expect("a definition")
     }
 
-    fn list(x: &str) -> (ListDirect, Num) {
-        let cx = cx();
-        let held = ListDirect::from_xml(x, &cx).expect("a list");
-        let path = cx.parse(x, |text, el| parse_num(el, text, &ThemeColours::default())).flatten().expect("the XML path's").1;
-        (held, path)
+    fn list(x: &str) -> ListDirect {
+        ListDirect::from_xml(x, &cx()).expect("a list")
     }
 
-    /// `x` (a `w:abstractNum`) converts to what the XML path reads, and written again reads the same on both paths and
-    /// loses nothing.
+    /// `x` (a `w:abstractNum`) is written as read, and written again from its typed value reads the same and loses
+    /// nothing.
     fn def_agrees(x: &str) -> ListDefDirect {
         let (cx, colours) = (cx(), ThemeColours::default());
-        let (held, path) = def(x);
+        let held = def(x);
         assert_eq!(held.xml(&colours, &cx), x, "as read");
-        assert_eq!(abstract_diff(&to_abstract_num(&held, &colours, &cx), &path, true), Vec::<String>::new(), "{x}");
         let again = serialize_def(held.get(), &colours, &cx);
-        let (re, written_path) = def(&again);
-        assert_eq!(re.get(), held.get(), "typed, written as {again}");
-        assert_eq!(abstract_diff(&written_path, &path, false), Vec::<String>::new(), "on the XML path, written as {again}");
+        assert_eq!(def(&again).get(), held.get(), "typed, written as {again}");
         let lost = cx.parse(x, |_, a| cx.parse(&again, |_, b| char_props::tests::lost(a, b))).flatten().unwrap_or_default();
         assert_eq!(lost, Vec::<String>::new(), "written as {again}");
         held
     }
 
+    /// `x` (a `w:num`) as [`def_agrees`].
     fn list_agrees(x: &str) -> ListDirect {
         let (cx, colours) = (cx(), ThemeColours::default());
-        let (held, path) = list(x);
+        let held = list(x);
         assert_eq!(held.xml(&colours, &cx), x, "as read");
-        assert_eq!(num_diff(&to_num(&held, &colours, &cx), &path, true), Vec::<String>::new(), "{x}");
         let again = serialize_list(held.get(), &colours, &cx);
-        let (re, written_path) = list(&again);
-        assert_eq!(re.get(), held.get(), "typed, written as {again}");
-        assert_eq!(num_diff(&written_path, &path, false), Vec::<String>::new(), "on the XML path, written as {again}");
+        assert_eq!(list(&again).get(), held.get(), "typed, written as {again}");
         let lost = cx.parse(x, |_, a| cx.parse(&again, |_, b| char_props::tests::lost(a, b))).flatten().unwrap_or_default();
         assert_eq!(lost, Vec::<String>::new(), "written as {again}");
         held
     }
 
     #[test]
-    fn a_level_reads_as_the_xml_path_reads_it() {
+    fn a_level_reads_every_value_it_writes() {
         let held = def_agrees(
             r#"<w:abstractNum w:abstractNumId="3"><w:nsid w:val="5A1B2C3D"/><w:multiLevelType w:val="hybridMultilevel"/><w:tmpl w:val="0409000f"/><w:name w:val="Outline"/><w:styleLink w:val="Headings"/><w:lvl w:ilvl="0" w:tplc="04090013" w:tentative="1"><w:start w:val="2"/><w:numFmt w:val="upperRoman"/><w:lvlRestart w:val="0"/><w:pStyle w:val="Heading1"/><w:isLgl/><w:suff w:val="space"/><w:lvlText w:val="%1."/><w:lvlPicBulletId w:val="4"/><w:legacy w:legacy="1" w:legacySpace="120" w:legacyIndent="360"/><w:lvlJc w:val="right"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr><w:rPr><w:b/><w:color w:val="FF0000"/></w:rPr></w:lvl></w:abstractNum>"#,
         );
@@ -1718,15 +1706,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn unset_values_read_as_the_xml_path_defaults_them() {
+    fn unset_values_read_as_unset_and_take_the_reader_s_defaults() {
         let held = def_agrees(
             r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"/><w:lvl w:ilvl="1"><w:legacy w:legacySpace="120"/></w:lvl></w:abstractNum>"#,
         );
-        let level = to_level(held.get().levels[0].as_deref().expect("level 0"), &ThemeColours::default(), &cx());
-        assert_eq!((level.start, level.fmt.as_str(), level.text.as_str(), level.jc.as_str(), level.suff.as_str()), (0, "decimal", "", "left", "tab"));
-        assert!(!level.is_lgl && level.legacy.is_none());
-        let level = to_level(held.get().levels[1].as_deref().expect("level 1"), &ThemeColours::default(), &cx());
-        assert_eq!(level.legacy, None, "the earlier placement only when on");
+        let level = held.get().levels[0].as_deref().expect("level 0");
+        assert_eq!((level.start, level.text.as_deref(), level.legal), (None, None, None));
+        let names = (format_name(level.format.as_ref()), jc_name(level.jc.as_ref()), suffix_name(level.suffix.as_ref()));
+        assert_eq!(names, ("decimal", "left", "tab"));
+        assert_eq!(legacy_of(level), None);
+        let level = held.get().levels[1].as_deref().expect("level 1");
+        assert!(level.legacy.is_some(), "the earlier placement read");
+        assert_eq!(legacy_of(level), None, "the earlier placement only when on");
     }
 
     #[test]
@@ -1773,8 +1764,7 @@ pub(crate) mod tests {
         let n = held.get();
         assert_eq!(n.overrides.iter().map(|o| (o.level, o.start)).collect::<Vec<_>>(), [(0, Some(5)), (1, None), (12, Some(6))]);
         assert_eq!(n.override_of(0).and_then(|o| o.def.as_deref()).and_then(|l| l.start), Some(3));
-        list_agrees(r#"<w:num w:numId="1"/>"#);
-        assert_eq!(to_num(&list(r#"<w:num w:numId="1"/>"#).0, &ThemeColours::default(), &cx()).abstract_id, -1);
+        assert_eq!(list_agrees(r#"<w:num w:numId="1"/>"#).get().def, None, "no definition");
     }
 
     #[test]
@@ -1816,7 +1806,7 @@ pub(crate) mod tests {
             held.edited(d, &[]).xml(&colours, &cx),
             r#"<w:abstractNum w:abstractNumId='1' w:other='kept'><w:nsid w:val='00ab12cd'/><w:name w:val="Steps"/><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/><w:pPr><w:ind w:left='720'  w:hanging='360'/></w:pPr></w:lvl><w:lvl w:ilvl="3"><w:start w:val="2"/></w:lvl></w:abstractNum>"#
         );
-        let (list, _) =
+        let list =
             list(r#"<w:num w:numId="2"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>"#);
         let mut n = (**list.get()).clone();
         n.def = Some(ListDefId(7));
@@ -1846,8 +1836,6 @@ pub(crate) mod tests {
         let held = ListHolders::parse(Some(&part));
         assert!(held.root().ends_with(r#"xmlns:x="urn:x">"#), "{}", held.root());
         assert_eq!(held.cx().prefix_of("urn:x").as_deref(), Some("x:"));
-        let path = super::super::numbering::Numbering::parse(Some(&part), &ThemeColours::default());
-        assert_eq!(path.cx().prefix_of("urn:x").as_deref(), Some("x:"));
     }
 
     #[test]

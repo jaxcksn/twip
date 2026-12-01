@@ -2590,11 +2590,11 @@ fn style_options_and_document_defaults_change_and_save() {
     s.find(&FindQuery { text: "Normal text,".into(), match_case: None, whole_words: None, ..FindQuery::default() }, Order::Next).expect("finds");
     assert_eq!(s.state().formatting.size, Tri::Uniform(Points(14.0)), "text with no other size takes the default");
     let saved = s.export(&ExportOptions::Docx).expect("exports").bytes.0;
-    let (doc, docx) = crate::docx::read_editable(&saved).expect("reads again");
-    let baseline = crate::docx::baseline::Baseline::as_read(&doc, &docx);
-    let styles = &baseline.styles;
-    assert_eq!(styles.doc_rpr.size, Some(14.0));
-    assert!(styles.get("Draft").is_some_and(|d| d.meta.locked && !d.meta.semi_hidden && d.quick));
+    let (doc, _) = crate::docx::read_editable(&saved).expect("reads again");
+    let c = doc.definitions.as_ref().expect("styles").cascade();
+    assert_eq!(c.doc_char().size, Some(14.0));
+    let draft = c.styles.get("Draft").expect("Draft");
+    assert_eq!((draft.meta.locked, draft.meta.semi_hidden.unwrap_or(false), draft.quick), (Some(true), false, Some(true)));
 }
 
 #[test]
@@ -2631,7 +2631,9 @@ fn manage_styles_lists_sorts_and_applies_visibility_priority_and_defaults() {
     s.dialog_apply(m).expect("applies");
     let draft = s.styles(None).into_iter().find(|st| st.id.0 == "Draft").expect("Draft");
     assert_eq!((draft.visibility, draft.priority), (StyleVisibility::Show, 3));
-    assert_eq!(crate::docx::baseline::Baseline::of(s.editor.document(), s.editor.docx()).styles.doc_rpr.size, Some(13.0));
+    let saved = s.export(&ExportOptions::Docx).expect("exports").bytes.0;
+    let (doc, _) = crate::docx::read_editable(&saved).expect("reads again");
+    assert_eq!(doc.definitions.as_ref().expect("styles").cascade().doc_char().size, Some(13.0));
 }
 
 #[test]

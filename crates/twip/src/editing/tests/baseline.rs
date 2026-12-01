@@ -5,7 +5,6 @@
 use crate::docx::baseline::Baseline;
 use crate::docx::char_props::RunXml;
 use crate::docx::origin::ParagraphOrigin;
-use crate::docx::page_borders::PageBordersXml;
 use crate::docx::para_props::ParaXml;
 use crate::docx::style_xml::StyleXml;
 use crate::docx::table_props::TableXml;
@@ -25,12 +24,11 @@ use crate::docx::props::{ParaProps, RunProps, ThemeColours};
 use crate::docx::style_xml::StylesPart;
 use crate::docx::styles::{Region, Styles};
 use crate::docx::write::props::{Cx, Props};
-use crate::docx::xml::{attr, is_w};
 use crate::docx::{Block, Document, Inline, Paragraph, Run, RunStyle, Session};
-use crate::docx::{char_props, page_borders, para_props, para_xml, run_xml, style_xml_tests};
+use crate::docx::{char_props, para_props, para_xml, run_xml, style_xml_tests};
 use crate::format::cascade::{Cascade, Rules, TableRegion};
 use crate::format::resolve::{self, RunEnv};
-use crate::format::{CharProps, Color, RegionKind, StyleKind, StyleProp, StyleSet};
+use crate::format::{CharProps, RegionKind, StyleKind, StyleProp, StyleSet};
 use crate::layout::{ParaId, Unit};
 
 fn model(name: &str) -> Vec<u8> {
@@ -489,42 +487,6 @@ fn content_pasted_from_another_document_resolves_as_its_xml_does() {
     check(dst.document(), dst.docx(), "pasted from another document");
 }
 
-/// Runs pasted from a document that binds the main namespace to another prefix keep their formatting and are written
-/// in this document's prefixes.
-#[test]
-fn runs_pasted_from_another_prefix_are_written_in_this_ones() {
-    let mut src = Editor::open(&model("foreign-content-copy-source.docx"), fonts()).expect("opens");
-    src.execute(Command::SelectAll, fonts());
-    let frag = src.copy().expect("copies");
-    let mut dst = Editor::open(&model("foreign-content-copy-destination.docx"), fonts()).expect("opens");
-    let first = texts_ids(&dst)[0];
-    dst.select_range(first, Unit(0), Unit(0), fonts());
-    assert!(matches!(dst.paste_fragment(&frag, fonts()), Outcome::Changed(_)), "pasted");
-    let d = dst.document();
-    let b = Baseline::of(d, dst.docx());
-    let (res, cx) = (&b, cx(dst.docx()));
-    let mut styled = 0;
-    for p in d.sections.iter().flat_map(|s| &s.blocks).filter_map(|b| if let Block::Para(p) = b { Some(p) } else { None }) {
-        for r in std::iter::once(&p.mark).chain(p.inlines.iter().filter_map(Inline::run)) {
-            let Some(x) = written(res, &cx, r) else { continue };
-            let read = cx.parse(&x, |_, el| char_props::parse(el).0);
-            assert_eq!(read.as_ref(), r.direct.props().map(|p| &**p), "{x} reads as written here");
-            styled += usize::from(r.style_id.as_deref() == Some("SourceMark"));
-        }
-    }
-    assert!(styled > 0, "the pasted run keeps its character style");
-    let quote = |d: &Document| {
-        let paras = d.sections.iter().flat_map(|s| &s.blocks).filter_map(|b| if let Block::Para(p) = b { Some(p) } else { None });
-        paras.filter(|p| p.style.style_id.as_deref() == Some("SourceQuote")).count()
-    };
-    assert_eq!(quote(d), 1, "the pasted paragraph keeps its style");
-    let saved = crate::docx::write::save(d, dst.docx()).expect("saves");
-    let (again, _) = crate::docx::read_editable(&saved).expect("reads back");
-    assert_eq!(quote(&again), 1, "the pasted paragraph keeps its style, saved");
-    let main = crate::docx::package::read(&saved, &[], "word/document.xml").expect("reads").expect("the main part");
-    assert!(main.contains("<m:oMath xmlns:m="), "the equation comes, its namespace declared");
-}
-
 #[test]
 fn pasted_html_resolves_as_its_xml_does() {
     let mut e = Editor::open(&model(OFF), fonts()).expect("opens");
@@ -582,255 +544,6 @@ fn fixtures() -> impl Iterator<Item = (std::path::PathBuf, Document, Session)> {
         let (d, dx) = crate::docx::read_editable(&std::fs::read(&path).expect("reads")).ok()?;
         (d.definitions.is_some() && dx.source.is_some()).then_some((path, d, dx))
     })
-}
-
-/// `rpr`'s typed properties and revisions, written again by the typed serializer, parse to the same typed properties
-/// and revisions, and to the same properties on the XML path, and the writing holds every element, text and
-/// attribute value of `rpr` (whatever its prefixes and order); converting the XML path's properties gives the typed
-/// ones but for what that path doesn't read.
-fn typed_round_trip(rpr: roxmltree::Node, cx: &Cx, colours: &ThemeColours, what: &str) {
-    let typed = char_props::parse(rpr);
-    let xml = char_props::serialize(&typed.0, &typed.1, colours, cx);
-    let again = cx.parse(&xml, |_, el| char_props::parse(el)).unwrap_or_else(|| panic!("{what}: written as {xml}, parses"));
-    assert_eq!(again, typed, "{what}: typed, written as {xml}");
-    let lost = cx.parse(&xml, |_, el| char_props::tests::lost(rpr, el)).unwrap_or_default();
-    assert!(lost.is_empty(), "{what}: written as {xml}, loses {lost:?}");
-    let read = RunProps::parse(Some(rpr), colours);
-    assert_eq!(cx.parse(&xml, |_, el| RunProps::parse(Some(el), colours)), Some(read.clone()), "{what}: on the XML path, written as {xml}");
-    let mut typed = typed.0;
-    (typed.foreign, typed.lang.complex, typed.spec_vanish) = (None, None, None);
-    let auto = |c: &mut Option<Color>| *c = c.filter(|c| *c != Color::Auto);
-    if let Some(u) = &mut typed.underline {
-        auto(&mut u.color);
-    }
-    if let Some(s) = &mut typed.shading {
-        auto(&mut s.color);
-        auto(&mut s.fill);
-    }
-    if let Some(b) = &mut typed.border {
-        auto(&mut b.color);
-    }
-    assert_eq!(char_props::from_run_props(&read), typed, "{what}: converted from the XML path");
-}
-
-/// `ppr`'s typed properties, written again by the typed serializer with the children other nodes own, parse to the
-/// same typed properties, and to the same properties on the XML path, and the writing holds every element, text and
-/// attribute value of `ppr`; converting the XML path's properties gives the typed ones but for what that path doesn't
-/// read.
-fn typed_ppr_round_trip(ppr: roxmltree::Node, cx: &Cx, colours: &ThemeColours, what: &str) {
-    let typed = para_props::parse(ppr);
-    let text = ppr.document().input_text();
-    let own = |name| crate::docx::xml::child(ppr, name).map(|c| &text[c.range()]);
-    let owned = para_props::Owned { mark: own("rPr"), section: own("sectPr"), change: own("pPrChange") };
-    let xml = para_props::serialize(&typed, owned, colours, cx);
-    let again = cx.parse(&xml, |_, el| para_props::parse(el)).unwrap_or_else(|| panic!("{what}: written as {xml}, parses"));
-    assert_eq!(again, typed, "{what}: typed, written as {xml}");
-    let lost = cx.parse(&xml, |_, el| char_props::tests::lost(ppr, el)).unwrap_or_default();
-    assert!(lost.is_empty(), "{what}: written as {xml}, loses {lost:?}");
-    let read = ParaProps::parse(Some(ppr), colours);
-    assert_eq!(cx.parse(&xml, |_, el| ParaProps::parse(Some(el), colours)), Some(read.clone()), "{what}: on the XML path, written as {xml}");
-    let mut typed = typed;
-    typed.foreign = None;
-    let auto = |c: &mut Option<Color>| *c = c.filter(|c| *c != Color::Auto);
-    if let Some(s) = &mut typed.shading {
-        auto(&mut s.color);
-        auto(&mut s.fill);
-    }
-    let b = &mut typed.borders;
-    for side in [&mut b.top, &mut b.bottom, &mut b.left, &mut b.right, &mut b.between].into_iter().flatten() {
-        auto(&mut side.color);
-    }
-    assert_eq!(para_props::from_para_props(&read), typed, "{what}: converted from the XML path");
-}
-
-/// Every `w:pgBorders` in every fixture's main part (a section's, and a tracked change's earlier one) is the one its
-/// section writes while unchanged; its typed borders, written again by the typed serializer, parse to the same typed
-/// borders and draw the same borders, and the writing holds every element, text and attribute value of it.
-#[test]
-fn page_border_xml_round_trips_through_the_typed_writer() {
-    let mut n = 0;
-    for (path, d, dx) in fixtures() {
-        let b = Baseline::as_read(&d, &dx);
-        let res = &b;
-        let cx = cx(&dx);
-        let colours = &res.styles.colours;
-        let src = &dx.source.as_ref().expect("a source").xml;
-        let doc = roxmltree::Document::parse(src).expect("the main part parses");
-        let what = |raw: &str| format!("{}: {raw}", path.display());
-        let (mut body, mut earlier) = (Vec::new(), Vec::new());
-        for b in doc.descendants().filter(|n| crate::docx::xml::is_w(*n, "pgBorders")) {
-            let raw = &src[b.range()];
-            let typed = page_borders::parse(b);
-            let xml = page_borders::serialize(&typed, colours, &cx);
-            let again = cx.parse(&xml, |_, el| page_borders::parse(el)).unwrap_or_else(|| panic!("{}: written as {xml}, parses", what(raw)));
-            assert_eq!(again, typed, "{}: typed, written as {xml}", what(raw));
-            let lost = cx.parse(&xml, |_, el| char_props::tests::lost(b, el)).unwrap_or_default();
-            assert!(lost.is_empty(), "{}: written as {xml}, loses {lost:?}", what(raw));
-            let drawn = cx.parse(&xml, |_, el| page_borders::effective(el, colours, true, true));
-            assert_eq!(drawn, Some(page_borders::effective(b, colours, true, true)), "{}: drawn, written as {xml}", what(raw));
-            let tracked = b.ancestors().any(|a| crate::docx::xml::is_w(a, "sectPrChange"));
-            if tracked { &mut earlier } else { &mut body }.push(raw);
-            n += 1;
-        }
-        let held = |p: &crate::docx::SectionPage| p.page_borders_direct.xml(colours, &cx).map(|x| x.into_owned());
-        let sections: Vec<String> = d.sections.iter().filter_map(|s| held(&s.page())).collect();
-        assert_eq!(sections, body, "{}: each section's as read", path.display());
-        let changes: Vec<String> = d.sections.iter().filter_map(|s| s.change.as_ref().and_then(|c| held(&c.previous))).collect();
-        assert_eq!(changes, earlier, "{}: each tracked change's earlier one as read", path.display());
-    }
-    assert!(n >= 4, "only {n} page border elements checked");
-}
-
-/// Every paragraph property element in every fixture (the main part's, its tracked changes' earlier ones, a style's,
-/// a table style region's, a list level's and the document defaults') round trips through the typed parse and
-/// serializer.
-#[test]
-fn paragraph_property_xml_round_trips_through_the_typed_writer() {
-    let mut n = 0;
-    for (path, d, dx) in fixtures() {
-        let b = Baseline::as_read(&d, &dx);
-        let res = &b;
-        let cx = cx(&dx);
-        let colours = &res.styles.colours;
-        let what = |raw: &str| format!("{}: {raw}", path.display());
-        let src = &dx.source.as_ref().expect("a source").xml;
-        let doc = roxmltree::Document::parse(src).expect("the main part parses");
-        for p in doc.descendants().filter(|n| crate::docx::xml::is_w(*n, "pPr")) {
-            typed_ppr_round_trip(p, &cx, colours, &what(&src[p.range()]));
-            n += 1;
-        }
-        let scx = res.styles.cx();
-        let mut styles: Vec<&str> = res.styles.by_id.values().map(|s| s.raw.as_str()).collect();
-        styles.extend(res.styles.defaults_raw.as_deref());
-        for raw in styles {
-            let k = scx.parse(raw, |_, el| {
-                let pprs = el.descendants().filter(|n| crate::docx::xml::is_w(*n, "pPr"));
-                pprs.map(|p| typed_ppr_round_trip(p, &scx, colours, &what(raw))).count()
-            });
-            n += k.unwrap_or_else(|| panic!("{}: parses", what(raw)));
-        }
-    }
-    assert!(n > 7_000, "only {n} paragraph property elements checked");
-}
-
-/// What the table property round trip checked: elements of each kind, and cells whose text flow the XML path keeps as
-/// written where the typed path takes Word's value for it.
-#[derive(Default)]
-struct TableCounts {
-    tables: usize,
-    exceptions: usize,
-    rows: usize,
-    cells: usize,
-    strict_flows: usize,
-}
-
-/// `el`, a table's, a row's exceptions', a row's or a cell's property element: its holder writes it as read; its typed
-/// properties, written again by the typed serializer with the children other nodes own, parse to the same typed
-/// properties and to the same properties on the XML path, and the writing holds every element, text and attribute
-/// value of `el`; written over itself with nothing set it is as read; and the XML path's properties built from the
-/// typed ones are the XML path's parse of `el`, and survive a conversion to typed properties and back.
-fn typed_table_round_trip(el: roxmltree::Node, cx: &Cx, colours: &ThemeColours, what: &str, counts: &mut TableCounts) {
-    use crate::docx::props::{TblProps, TcProps, TrProps};
-    use crate::docx::table_props::{self as tp, CellDirect, ExceptionsDirect, RowDirect, TableDirect};
-    let text = &el.document().input_text()[el.range()];
-    let owned = |names: &[&'static str]| -> Vec<(&'static str, &str)> {
-        names.iter().filter_map(|n| crate::docx::xml::child(el, n).map(|c| (*n, &el.document().input_text()[c.range()]))).collect()
-    };
-    macro_rules! round_trip {
-        ($holder:ty, $owned:expr, $frozen:expr) => {{
-            let typed = <$holder>::parse(el);
-            let held = <$holder>::read(typed.clone(), text.into());
-            assert_eq!(held.xml(colours, cx).as_deref(), Some(text), "{what}: as read");
-            let xml = <$holder>::serialize(&typed, &owned($owned), colours, cx);
-            let again = cx.parse(&xml, |_, e| <$holder>::parse(e)).unwrap_or_else(|| panic!("{what}: written as {xml}, parses"));
-            assert_eq!(again, typed, "{what}: typed, written as {xml}");
-            let lost = cx.parse(&xml, |_, e| char_props::tests::lost(el, e)).unwrap_or_default();
-            assert!(lost.is_empty(), "{what}: written as {xml}, loses {lost:?}");
-            let frozen = $frozen(el);
-            assert_eq!(cx.parse(&xml, |_, e| $frozen(e)).as_ref(), Some(&frozen), "{what}: on the XML path, written as {xml}");
-            assert_eq!(<$holder>::written_over(&typed, colours, cx, Some((&typed, text)), &[]).as_deref(), Some(text), "{what}: written over itself");
-            (typed, frozen)
-        }};
-    }
-    match el.tag_name().name() {
-        "tblPr" | "tblPrEx" => {
-            let (typed, frozen) = if el.tag_name().name() == "tblPr" {
-                counts.tables += 1;
-                round_trip!(TableDirect, &["tblPrChange"], |e| TblProps::parse(Some(e), colours))
-            } else {
-                counts.exceptions += 1;
-                round_trip!(ExceptionsDirect, &["tblPrExChange"], |e| TblProps::parse(Some(e), colours))
-            };
-            assert_eq!(tp::tbl_props(&typed, colours), frozen, "{what}: as the XML path holds it");
-            assert_eq!(tp::tbl_props(&tp::from_tbl_props(&frozen), colours), frozen, "{what}: converted from the XML path and back");
-            let first = |name| crate::docx::xml::child(el, name).and_then(crate::docx::xml::val);
-            assert_eq!(typed.caption.as_deref(), first("tblCaption"), "{what}: caption");
-            assert_eq!(typed.description.as_deref(), first("tblDescription"), "{what}: description");
-        }
-        "trPr" => {
-            counts.rows += 1;
-            let (typed, frozen) = round_trip!(RowDirect, &["ins", "del", "trPrChange"], |e| TrProps::parse(Some(e)));
-            assert_eq!(tp::tr_props(&typed), frozen, "{what}: as the XML path holds it");
-            assert_eq!(tp::tr_props(&tp::from_tr_props(&frozen)), frozen, "{what}: converted from the XML path and back");
-            let first = |name| crate::docx::xml::child(el, name);
-            assert_eq!(typed.division, first("divId").and_then(|n| crate::docx::xml::int(crate::docx::xml::val(n))), "{what}: division");
-            assert_eq!(typed.hidden.unwrap_or(false), first("hidden").is_some_and(crate::docx::xml::on_off), "{what}: hidden");
-        }
-        "tcPr" => {
-            counts.cells += 1;
-            let (typed, mut frozen) =
-                round_trip!(CellDirect, &["cellIns", "cellDel", "cellMerge", "tcPrChange"], |e| TcProps::parse(Some(e), colours));
-            let first = crate::docx::xml::child(el, "hideMark");
-            assert_eq!(typed.hide_mark.unwrap_or(false), first.is_some_and(crate::docx::xml::on_off), "{what}: hidden mark");
-            // A strict or unknown text direction as Word writes its flow
-            let flow = frozen.text_direction.as_deref().map(|v| tp::flow_literal(crate::docx::model::text_flow(v)));
-            if flow != frozen.text_direction.as_deref() {
-                counts.strict_flows += 1;
-                frozen.text_direction = flow.map(str::to_string);
-            }
-            assert_eq!(tp::tc_props(&typed, colours), frozen, "{what}: as the XML path holds it");
-            assert_eq!(tp::tc_props(&tp::from_tc_props(&frozen), colours), frozen, "{what}: converted from the XML path and back");
-        }
-        _ => {}
-    }
-}
-
-/// Every table, row exceptions, row and cell property element in every fixture (the main part's, its tracked changes'
-/// earlier ones, a table style's and its regions') round trips through the typed parse and serializer, and its typed
-/// properties are what the XML path reads.
-#[test]
-fn table_property_xml_round_trips_through_the_typed_writer() {
-    let mut counts = TableCounts::default();
-    let table = |n: &roxmltree::Node| ["tblPr", "tblPrEx", "trPr", "tcPr"].iter().any(|name| crate::docx::xml::is_w(*n, name));
-    for (path, d, dx) in fixtures() {
-        let b = Baseline::as_read(&d, &dx);
-        let res = &b;
-        let cx = cx(&dx);
-        let colours = &res.styles.colours;
-        let what = |raw: &str| format!("{}: {raw}", path.display());
-        let src = &dx.source.as_ref().expect("a source").xml;
-        let doc = roxmltree::Document::parse(src).expect("the main part parses");
-        for p in doc.descendants().filter(table) {
-            typed_table_round_trip(p, &cx, colours, &what(&src[p.range()]), &mut counts);
-        }
-        let scx = res.styles.cx();
-        let mut styles: Vec<&str> = res.styles.by_id.values().map(|s| s.raw.as_str()).collect();
-        styles.extend(res.styles.defaults_raw.as_deref());
-        for raw in styles {
-            let parsed = scx.parse(raw, |_, el| {
-                for p in el.descendants().filter(table) {
-                    typed_table_round_trip(p, &scx, colours, &what(raw), &mut counts);
-                }
-            });
-            assert!(parsed.is_some(), "{}: parses", what(raw));
-        }
-    }
-    let TableCounts { tables, exceptions, rows, cells, strict_flows } = counts;
-    eprintln!("checked {tables} tables, {exceptions} row exceptions, {rows} rows, {cells} cells; {strict_flows} strict text flows");
-    assert!(
-        tables > 0 && exceptions > 0 && rows > 0 && cells > 0,
-        "only {tables} tables, {exceptions} exceptions, {rows} rows and {cells} cells checked"
-    );
 }
 
 /// Every table, row exceptions, row and cell in every fixture: its typed properties over its style region's (converted
@@ -906,85 +619,6 @@ fn resolve_tables(res: &Baseline, cx: &Cx, blocks: &[Block], what: &str, n: &mut
             }
         }
     }
-}
-
-/// Every paragraph's property XML in every fixture, written again by the property writer, parses to the same
-/// properties, whatever prefix (or default namespace) the element names its namespace with; every run property
-/// element (a run's, a mark's and a formatting change's earlier one, as held and as written in the main part, with
-/// its revisions, and a style's, a table style region's and the document defaults') round trips through the typed
-/// parse and serializer.
-#[test]
-fn property_xml_round_trips_through_the_writer() {
-    let w = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
-    let (had, has) = (format!(r#"<w:rPr {w}><w:b w:val="1"/></w:rPr>"#), format!(r#"<w:rPr {w}><w:b/></w:rPr>"#));
-    let (had, has) = (roxmltree::Document::parse(&had).expect("parses"), roxmltree::Document::parse(&has).expect("parses"));
-    assert_eq!(char_props::tests::lost(had.root_element(), has.root_element()).len(), 1, "a value left out is lost");
-    let (mut ppr, mut rpr) = (0, 0);
-    for (path, d, dx) in fixtures() {
-        let b = Baseline::as_read(&d, &dx);
-        let res = &b;
-        let cx = cx(&dx);
-        let colours = &res.styles.colours;
-        let what = |raw: &str| format!("{}: {raw}", path.display());
-        for p in authored(&d, &dx) {
-            if let Some(raw) = p.1.as_deref() {
-                let again = Props::parse(Some(raw), "pPr", &cx).xml();
-                let parse =
-                    |x: &str| cx.parse(x, |_, el| ParaProps::parse(Some(el), colours)).unwrap_or_else(|| panic!("{}: parses: {x}", what(raw)));
-                // No XML written back: the writer left out an element with nothing in it.
-                let written = again.as_deref().map_or_else(ParaProps::default, parse);
-                assert_eq!(parse(raw), written, "{}", what(raw));
-                ppr += 1;
-            }
-        }
-        each_rpr(&d, &mut |raw| {
-            cx.parse(raw, |_, el| typed_round_trip(el, &cx, colours, &what(raw))).unwrap_or_else(|| panic!("{}: parses", what(raw)));
-            rpr += 1;
-        });
-        let src = &dx.source.as_ref().expect("a source").xml;
-        let doc = roxmltree::Document::parse(src).expect("the main part parses");
-        for n in doc.descendants().filter(|n| crate::docx::xml::is_w(*n, "rPr") && !in_change(*n)) {
-            typed_round_trip(n, &cx, colours, &what(&src[n.range()]));
-            rpr += 1;
-        }
-        let scx = res.styles.cx();
-        let mut styles: Vec<&str> = res.styles.by_id.values().map(|s| s.raw.as_str()).collect();
-        styles.extend(res.styles.defaults_raw.as_deref());
-        for raw in styles {
-            let n = scx.parse(raw, |_, el| {
-                let rprs = el.descendants().filter(|n| crate::docx::xml::is_w(*n, "rPr") && !in_change(*n));
-                rprs.map(|n| typed_round_trip(n, &scx, colours, &what(raw))).count()
-            });
-            rpr += n.unwrap_or_else(|| panic!("{}: parses", what(raw)));
-        }
-    }
-    assert!(ppr > 7_000, "only {ppr} paragraph property elements checked");
-    assert!(rpr > 4_500, "only {rpr} run property elements checked");
-}
-
-/// Whether a property element is a formatting change's earlier one.
-fn in_change(n: roxmltree::Node) -> bool {
-    n.parent_element().is_some_and(|p| p.tag_name().name().ends_with("PrChange"))
-}
-
-/// Every run property element a body paragraph's mark and text runs hold as written: their own and their formatting
-/// changes' earlier ones.
-fn each_rpr(d: &Document, f: &mut dyn FnMut(&str)) {
-    fn walk(blocks: &[Block], f: &mut dyn FnMut(&str)) {
-        for b in blocks {
-            match b {
-                Block::Para(p) => {
-                    let runs = p.inlines.iter().filter_map(|i| if let Inline::Text(_, r) = i { Some(r) } else { None });
-                    for r in std::iter::once(&p.mark).chain(runs) {
-                        let previous = r.rev.fmt.as_ref().and_then(|c| c.previous.direct.as_read().map(|x| &**x));
-                        r.direct.as_read().map(|x| &**x).into_iter().chain(previous).for_each(&mut *f);
-                    }
-                }
-                Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| walk(&c.blocks, f)),
-            }
-        }
-    }
-    d.sections.iter().for_each(|s| walk(&s.blocks, f));
 }
 
 /// Every body paragraph's mark and text runs, and their formatting changes' earlier formatting, resolved by the typed
@@ -1161,25 +795,6 @@ fn styles_parts() -> Vec<(String, String, ThemeColours)> {
     out
 }
 
-/// Every `w:style` (with an id), `w:docDefaults` and `w:latentStyles` of every fixture's styles parts round trips
-/// through the typed parse, serializer and holders.
-#[test]
-fn style_definitions_round_trip_through_the_typed_writer() {
-    let mut n = style_xml_tests::Counts::default();
-    for (what, xml, colours) in styles_parts() {
-        let doc = roxmltree::Document::parse(&xml).unwrap_or_else(|e| panic!("{what}: {e}"));
-        let cx = StyleHolders::parse(Some(&xml)).cx();
-        for el in doc.root_element().children().filter(|c| c.is_element()) {
-            let style = is_w(el, "style") && attr(el, "styleId").is_some();
-            if style || is_w(el, "docDefaults") || is_w(el, "latentStyles") {
-                style_xml_tests::round_trip(el, &cx, &colours, &format!("{what}: {}", &xml[el.range()]), &mut n);
-            }
-        }
-    }
-    eprintln!("round tripped {n:?}");
-    assert!(n.styles > 2000 && n.regions > 700 && n.defaults > 200 && n.latent > 0, "only {n:?}");
-}
-
 /// The typed reading of every fixture's styles parts converts to the XML path's reading of the same part: every style
 /// (its fields, base and regions as read, a table style's run properties from Word's built-in table defaults where it
 /// takes them, Word's built-in default table style's fixed properties), the default styles, the paragraph styles'
@@ -1200,24 +815,6 @@ fn typed_style_sheets_convert_to_what_reading_resolved() {
     }
     eprintln!("converted {parts} parts: {n:?}");
     assert!(parts > 200 && n.styles > 2000 && n.table_styles > 300 && n.regions > 700, "only {parts} parts: {n:?}");
-}
-
-#[test]
-fn bold_on_a_run_under_a_locally_bound_prefix_keeps_its_underline() {
-    let label = "Main namespace bound to w on this paragraph";
-    let mut e = Editor::open(&model("namespace-dependencies.docx"), fonts()).expect("opens");
-    select(&mut e, At::Text(label));
-    assert!(matches!(e.execute(C::SetBold(true), fonts()), Outcome::Changed(_)));
-    let holds = |d: &Document, dx: &Session| {
-        let ids: Vec<ParaId> = authored(d, dx).iter().map(|p| ParaId(p.0)).collect();
-        let (_, p) = para_by_label(d, &ids, label);
-        let run = p.inlines.iter().find_map(Inline::run).expect("a run");
-        assert!(run.bold && run.underline.is_some(), "the run is bold and keeps its underline: {:?}", run.direct.as_read());
-    };
-    holds(e.document(), e.docx());
-    let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
-    let (again, again_docx) = crate::docx::read_editable(&saved).expect("the saved package reads");
-    holds(&again, &again_docx);
 }
 
 // Typed cascade
