@@ -693,3 +693,34 @@ fn a_picture_watermark_and_page_picture_read_back_their_bytes() {
     assert_eq!(e.page_fill_image(), Some(&fill[..]));
     assert_eq!(e.watermark_image(0), Some(&data[..]), "each its own");
 }
+
+/// A watermark another writer named (Word's prefix, then letters rather than Word's number) keeps its name when it
+/// is written again, generated with no source.
+#[test]
+fn a_watermark_keeps_the_name_another_writer_gave_it() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/render/watermark-text.docx");
+    let bytes = std::fs::read(path).expect("fixture");
+    let header = part(&bytes, "word/header1.xml").replace("PowerPlusWaterMarkObject357476641", "PowerPlusWaterMarkObjectab_c1");
+    let renamed =
+        crate::docx::write::repackage_without(&bytes, &[("word/header1.xml".into(), header.into_bytes())], &[], zip::CompressionMethod::Deflated)
+            .expect("repackages");
+    let names = |d: &crate::docx::Document| {
+        let mut out: Vec<String> = d
+            .stories
+            .values()
+            .flatten()
+            .filter_map(|b| if let crate::docx::Block::Para(p) = b { Some(p) } else { None })
+            .flat_map(|p| &p.inlines)
+            .filter_map(|i| match i {
+                Inline::Float(f, _) if crate::docx::watermark::of(f).is_some() => f.shape.as_ref().map(|s| s.nv.name.to_string()),
+                _ => None,
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let e = Editor::open(&renamed, fonts()).expect("opens");
+    assert!(names(e.document()).iter().any(|n| n == "PowerPlusWaterMarkObjectab_c1"), "{:?}", names(e.document()));
+    let back = crate::docx::read(&crate::docx::write::generate(e.document()).expect("generates")).expect("reads back");
+    assert_eq!(names(&back), names(e.document()));
+}

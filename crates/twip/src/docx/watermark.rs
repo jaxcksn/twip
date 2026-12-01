@@ -176,8 +176,8 @@ pub fn vml(m: &Watermark, w: &str, size: [f64; 2], spid: u32, image: &str, lang:
     vml_as(m, w, size, spid, image, lang, None, Z)
 }
 
-/// [`vml`]'s run content for a watermark shape named `name` (its id, when it has its kind's prefix and a number; else
-/// the one its shape number gives it) at `z` in the drawing order (negative: behind the text).
+/// [`vml`]'s run content for a watermark shape named `name` (its id, when it has its kind's prefix and more, as Word's
+/// number or another writer's suffix; else the one its shape number gives it) at `z` in the drawing order (negative: behind the text).
 #[allow(clippy::too_many_arguments)]
 pub fn vml_as(m: &Watermark, w: &str, size: [f64; 2], spid: u32, image: &str, lang: &str, name: Option<&str>, z: i64) -> String {
     let esc = super::write::props::esc;
@@ -224,15 +224,12 @@ pub fn vml_as(m: &Watermark, w: &str, size: [f64; 2], spid: u32, image: &str, la
         }
     };
     let (body, kind) = body;
-    let number = name
-        .and_then(|n| n.strip_prefix(id))
-        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        .map_or_else(|| (357_476_640 + u64::from(spid)).to_string(), str::to_string);
+    let suffix = name.and_then(|n| n.strip_prefix(id)).filter(|n| !n.is_empty()).map_or_else(|| (357_476_640 + u64::from(spid)).to_string(), esc);
     let lang = if lang.is_empty() { String::new() } else { format!(r#"<{w}lang {w}val="{}"/>"#, esc(lang)) };
     format!(
         concat!(
             r#"<{w}rPr><{w}noProof/>{lang}</{w}rPr><{w}pict xmlns:v="{V}" xmlns:o="{O}" xmlns:w10="{W10}" xmlns:r="{R}">{ty}"#,
-            r##"<v:shape id="{id}{number}" o:spid="_x0000_s{spid}" type="#{kind}" alt="" {body}<w10:wrap anchorx="margin" anchory="margin"/>"##,
+            r##"<v:shape id="{id}{suffix}" o:spid="_x0000_s{spid}" type="#{kind}" alt="" {body}<w10:wrap anchorx="margin" anchory="margin"/>"##,
             r#"</v:shape></{w}pict>"#
         ),
         w = w,
@@ -243,7 +240,7 @@ pub fn vml_as(m: &Watermark, w: &str, size: [f64; 2], spid: u32, image: &str, la
         R = R,
         ty = ty,
         id = id,
-        number = number,
+        suffix = suffix,
         spid = spid,
         kind = kind,
         body = body,
