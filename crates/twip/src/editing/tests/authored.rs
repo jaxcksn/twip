@@ -885,12 +885,6 @@ fn generating_names_what_it_cannot_write() {
     doc.settings.revision_view.insertions_deletions = false;
     crate::docx::write::generate(&doc).expect("the markup it shows generates");
 
-    // Extensible data beyond the durable id and date
-    let mut doc = commented(fonts()).document().clone();
-    let raw = r#"<w16cex:commentExtensible w16cex:durableId="1" w16cex:intelligentPlaceholder="1"/>"#;
-    doc.comments.by_id.values_mut().for_each(|c| c.extensible = crate::docx::model::Raw(Some(Rc::from(raw))));
-    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a comment's extensible data"));
-
     // A picture bullet whose picture names more of its package than its image
     let mut doc = built();
     let mut res = (**doc.definitions.as_ref().expect("styles")).clone();
@@ -1339,7 +1333,7 @@ fn built_comments_generate_a_package_that_reads_back_the_same() {
     assert_eq!(bold(now), bold(was));
     assert!(bold(was).iter().any(|(_, b)| *b), "bold text");
     // Read back, with the extensible data as read: generated again
-    assert!(now.comments.by_id.values().all(|c| c.extensible.0.is_some()));
+    assert!(now.comments.by_id.values().all(|c| c.extensible.is_some()));
     crate::docx::write::generate(now).expect("generates again");
     let z = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).expect("a package");
     for part in ["word/comments.xml", "word/commentsExtended.xml", "word/commentsIds.xml", "word/commentsExtensible.xml", "word/people.xml"] {
@@ -3198,4 +3192,107 @@ fn kept_controls_generate_a_package_that_reads_back_the_same() {
         assert_eq!(dump(&mut e), dump(&mut back), "{name}: the same document, laid out alike");
         assert_eq!(kept_controls(back.document()), kept_controls(e.document()), "{name}: the same controls");
     }
+}
+
+/// The commented document, each comment's extensible data holding more than its durable id and date (an intelligent
+/// placeholder flag, an extension list under another prefix), and document protection as Word 2010 writes it (its
+/// password hashed as the legacy attributes name it, with its provider and algorithm class).
+fn with_kept_review() -> Editor {
+    use crate::docx::review::PasswordHash;
+    let fonts = fonts();
+    let mut doc = commented(fonts).document().clone();
+    let cex = "http://schemas.microsoft.com/office/word/2018/wordml/cex";
+    for (k, c) in doc.comments.by_id.values_mut().enumerate() {
+        let d = *c.durable_id.get_or_insert(0x2A00_0000 + k as u32);
+        let payload = format!(
+            r#"<x:commentExtensible x:durableId="{d:08X}" x:intelligentPlaceholder="1"><x:extLst><x:ext x:uri="urn:x"/></x:extLst></x:commentExtensible>"#
+        );
+        let bindings: Rc<[(Rc<str>, Rc<str>)]> = Rc::from([(Rc::from("x"), Rc::from(cex))]);
+        c.extensible = Some(crate::docx::model::Foreign {
+            format: crate::docx::foreign::DOCX,
+            payload: payload.into(),
+            bindings,
+            package_bound: false,
+            equation: false,
+        });
+    }
+    let p = crate::docx::review::Password::new("secret");
+    let el = format!(
+        r#"<w:documentProtection xmlns:w="{}" w:edit="readOnly" w:enforcement="1" w:cryptProviderType="rsaAES" w:cryptAlgorithmClass="hash" w:cryptAlgorithmType="typeAny" w:cryptAlgorithmSid="14" w:cryptSpinCount="{}" w:hash="{}" w:salt="{}"/>"#,
+        crate::docx::xml::W,
+        p.spin,
+        p.hash,
+        p.salt
+    );
+    let read = roxmltree::Document::parse(&el).expect("parses");
+    let n = read.root_element();
+    let mut protection = crate::docx::review::Protection {
+        edit: crate::docx::review::ProtectionKind::ReadOnly,
+        enforced: true,
+        formatting: false,
+        password: Some(crate::docx::review::Password { algorithm: "SHA-512".into(), ..p }),
+        kept: None,
+    };
+    protection.kept = Some(crate::docx::model::Foreign {
+        format: crate::docx::foreign::DOCX,
+        payload: el[n.range()].into(),
+        bindings: Rc::default(),
+        package_bound: false,
+        equation: false,
+    });
+    doc.settings.protection = Some(protection);
+    let mut e = Editor::with_document(doc, fonts);
+    e.complete(fonts);
+    e
+}
+
+/// The commented and protected document with what it keeps as read, generated: the schema check validates it.
+pub(crate) fn generated_review_parts_package() -> Vec<u8> {
+    crate::docx::write::generate(with_kept_review().document()).expect("generates")
+}
+
+/// Each comment's extensible data (but its durable id and date, the model's), and the document protection's element, as
+/// their attributes and children by name.
+fn kept_review(d: &Document) -> (Vec<Vec<String>>, Vec<String>) {
+    let names = |f: &crate::docx::model::Foreign| -> Vec<String> {
+        let decls: String = f.bindings.iter().map(|(p, u)| format!(r#" xmlns:{p}="{u}""#)).collect();
+        let x = format!("<r{decls}>{}</r>", f.payload);
+        let dom = roxmltree::Document::parse(&x).expect("parses");
+        let mut out = Vec::new();
+        for n in dom.root_element().descendants().skip(1).filter(roxmltree::Node::is_element) {
+            out.push(format!("{{{}}}{}", n.tag_name().namespace().unwrap_or(""), n.tag_name().name()));
+            out.extend(n.attributes().filter(|a| !matches!(a.name(), "durableId" | "dateUtc")).map(|a| format!("{}={}", a.name(), a.value())));
+        }
+        out
+    };
+    let comments = d.comments.by_id.values().map(|c| c.extensible.as_ref().map(names).unwrap_or_default()).collect();
+    (comments, d.settings.protection.as_ref().and_then(|p| p.kept.as_ref()).map(names).unwrap_or_default())
+}
+
+/// Comments' extensible data and document protection as read generate a package that reads back with them: the data
+/// under the prefix it was read with, its durable ids written from the model; the protection's element as read, while
+/// it holds the document's settings, its password still the one it was.
+#[test]
+fn kept_review_generates_a_package_that_reads_back_the_same() {
+    use crate::docx::review::PasswordHash;
+    let mut e = with_kept_review();
+    let kept = kept_review(e.document());
+    assert!(kept.0.iter().all(|c| c.contains(&"intelligentPlaceholder=1".to_string())) && kept.0.len() == 3, "{kept:?}");
+    assert!(kept.1.contains(&"cryptProviderType=rsaAES".to_string()), "{kept:?}");
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut back = Editor::open(&bytes, fonts()).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    assert_eq!(kept_review(back.document()), kept, "the extensible data and the protection as read");
+    let p = back.document().settings.protection.clone().expect("protection");
+    assert!(p.password.as_ref().is_some_and(|pw| pw.matches("secret")) && p.enforced, "{p:?}");
+
+    // Protection set since, its element as read no longer its settings: written from them
+    let mut doc = e.document().clone();
+    if let Some(p) = &mut doc.settings.protection {
+        p.edit = crate::docx::review::ProtectionKind::Comments;
+    }
+    let back = crate::docx::read(&crate::docx::write::generate(&doc).expect("generates")).expect("reads back");
+    let p = back.settings.protection.expect("protection");
+    assert_eq!(p.edit, crate::docx::review::ProtectionKind::Comments);
+    assert!(p.kept.is_some_and(|k| !k.payload.contains("cryptProviderType")), "written from its settings");
 }

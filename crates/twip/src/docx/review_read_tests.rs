@@ -251,7 +251,7 @@ fn comments_threads_bodies_and_people() {
     assert_eq!((who_comment(&doc, c0), c0.initials.as_deref()), (A.to_string(), Some("AA")));
     assert_eq!((c0.para_id, c0.durable_id, c0.parent, c0.done), (0x10, Some(0x1A00_0001), None, false));
     assert!(c0.date.is_some() && c0.date_utc.as_ref().and_then(|d| d.utc).is_some());
-    assert!(c0.extensible.0.as_deref().is_some_and(|x| x.contains("dateUtc")));
+    assert!(c0.extensible.as_ref().is_some_and(|x| x.payload.contains("dateUtc")));
     // A rich body: two paragraphs, bold and italic runs.
     let text = paras(&c0.body);
     assert_eq!(text.len(), 2);
@@ -323,7 +323,7 @@ fn protection_and_tracking_settings() {
     assert!(doc.settings.track_revisions);
     let p = doc.settings.protection.as_ref().expect("protection");
     assert_eq!((p.edit, p.enforced), (ProtectionKind::TrackedChanges, true));
-    assert!(p.forces_tracking() && p.raw.0.as_deref().is_some_and(|x| x.starts_with("<w:documentProtection")));
+    assert!(p.forces_tracking() && p.kept.as_ref().is_some_and(|x| x.payload.starts_with("<w:documentProtection")));
     let (plain, _) = read("FX-REVIEW-RUNS");
     assert!(!plain.settings.track_revisions && plain.settings.protection.is_none());
 }

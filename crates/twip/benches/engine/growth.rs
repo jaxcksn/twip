@@ -282,7 +282,7 @@ fn reply_chain(bencher: Bencher, n: i64) {
             durable_id: None,
             parent: (i > 1).then(|| CommentId(i - 1)),
             done: false,
-            extensible: Default::default(),
+            extensible: None,
         };
         c.by_id.insert(reply.id, reply);
     }

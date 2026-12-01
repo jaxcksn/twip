@@ -1173,6 +1173,33 @@ pub(crate) fn set_option(p: &mut LayoutPolicy, name: &str) {
     }
 }
 
+/// A `w:documentProtection`: what it allows, whether it is enforced, its password, and the element as read.
+pub(crate) fn protection(n: Node) -> Protection {
+    Protection {
+        edit: match attr(n, "edit") {
+            Some("readOnly") => ProtectionKind::ReadOnly,
+            Some("comments") => ProtectionKind::Comments,
+            Some("trackedChanges") => ProtectionKind::TrackedChanges,
+            Some("forms") => ProtectionKind::Forms,
+            _ => ProtectionKind::None,
+        },
+        enforced: matches!(attr(n, "enforcement"), Some("1" | "true" | "on")),
+        formatting: matches!(attr(n, "formatting"), Some("1" | "true" | "on")),
+        password: {
+            let a = |k: &str| attr(n, k).map(str::to_string);
+            let algorithm = a("algorithmName").or_else(|| a("cryptAlgorithmSid").map(|s| super::review::algorithm_name(&s).to_string()));
+            let hash = a("hashValue").or_else(|| a("hash"));
+            let salt = a("saltValue").or_else(|| a("salt"));
+            let spin = a("spinCount").or_else(|| a("cryptSpinCount")).and_then(|s| s.parse().ok()).unwrap_or(0);
+            match (algorithm, hash, salt) {
+                (Some(algorithm), Some(hash), Some(salt)) => Some(super::review::Password { algorithm, hash, salt, spin }),
+                _ => None,
+            }
+        },
+        kept: Some(super::foreign::read(n.document().input_text()[n.range()].into(), n.descendants(), false)),
+    }
+}
+
 pub(crate) fn read_settings(xml: Option<&str>) -> Settings {
     let mut s = Settings::built_in();
     let Some(doc) = xml.and_then(|x| roxmltree::Document::parse(x).ok()) else { return s };
@@ -1219,29 +1246,7 @@ pub(crate) fn read_settings(xml: Option<&str>) -> Settings {
             s.listed_notes.push(format!("{tag}:{}", attr(n, "id").unwrap_or_default()));
         }
     }
-    s.protection = child(root, "documentProtection").map(|n| Protection {
-        edit: match attr(n, "edit") {
-            Some("readOnly") => ProtectionKind::ReadOnly,
-            Some("comments") => ProtectionKind::Comments,
-            Some("trackedChanges") => ProtectionKind::TrackedChanges,
-            Some("forms") => ProtectionKind::Forms,
-            _ => ProtectionKind::None,
-        },
-        enforced: matches!(attr(n, "enforcement"), Some("1" | "true" | "on")),
-        formatting: matches!(attr(n, "formatting"), Some("1" | "true" | "on")),
-        password: {
-            let a = |k: &str| attr(n, k).map(str::to_string);
-            let algorithm = a("algorithmName").or_else(|| a("cryptAlgorithmSid").map(|s| super::review::algorithm_name(&s).to_string()));
-            let hash = a("hashValue").or_else(|| a("hash"));
-            let salt = a("saltValue").or_else(|| a("salt"));
-            let spin = a("spinCount").or_else(|| a("cryptSpinCount")).and_then(|s| s.parse().ok()).unwrap_or(0);
-            match (algorithm, hash, salt) {
-                (Some(algorithm), Some(hash), Some(salt)) => Some(super::review::Password { algorithm, hash, salt, spin }),
-                _ => None,
-            }
-        },
-        raw: Raw(Some(raw(n))),
-    });
+    s.protection = child(root, "documentProtection").map(protection);
     s.revision_view_raw = Raw(child(root, "revisionView").map(raw));
     if let Some(c) = child(root, "compat") {
         for e in c.children().filter(|e| e.is_element()) {
@@ -1512,7 +1517,7 @@ impl Reader {
                 durable_id: None,
                 parent: None,
                 done: false,
-                extensible: Raw::default(),
+                extensible: None,
             });
         }
         out

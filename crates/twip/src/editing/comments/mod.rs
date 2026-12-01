@@ -9,7 +9,7 @@ use std::rc::Rc;
 use crate::docx::definitions::Definitions;
 use crate::docx::review::{Comment, CommentId, RangeKind, RangeMark, Timestamp};
 use crate::docx::write::props::Cx;
-use crate::docx::{Block, Inline, Paragraph, Raw, Run};
+use crate::docx::{Block, Inline, Paragraph, Run};
 use crate::font::Fonts;
 use crate::layout::{ParaId, Unit};
 
@@ -520,7 +520,7 @@ impl Editor {
             durable_id: Some(self.doc.review_ids.next_para_id()),
             parent,
             done: false,
-            extensible: Raw::default(),
+            extensible: None,
         }
     }
 

@@ -246,7 +246,7 @@ fn keystrokes_do_not_compare_every_comment() {
                 durable_id: None,
                 parent: None,
                 done: false,
-                extensible: Default::default(),
+                extensible: None,
             };
             e.doc.comments.by_id.insert(c.id, c);
         }

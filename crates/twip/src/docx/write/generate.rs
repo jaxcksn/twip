@@ -195,29 +195,16 @@ fn own_separators(doc: &Document, res: &Definitions) -> HashMap<String, Vec<Bloc
 }
 
 /// `doc`'s comments unanchored: each one's body as the body's content, its initials as they are written (its own, else
-/// its author's), its extensible data as the writer writes it from its durable id and UTC date.
+/// its author's), its extensible data as read (which the writer writes with its durable id and UTC date) declaring
+/// the namespaces it uses.
 fn comments(doc: &Document, res: &Definitions, cx: &Cx) -> Result<Comments, GenerateError> {
     let mut out = doc.comments.clone();
     for c in out.by_id.values_mut() {
-        if c.extensible.0.as_deref().is_some_and(|x| !bare_extensible(x)) {
-            return Err(GenerateError::Unsupported("a comment's extensible data"));
-        }
         c.body = blocks(&c.body, res, cx, None)?;
         c.initials = c.initials.clone().or_else(|| doc.people.get(c.author).and_then(|p| p.initials.clone()));
-        c.extensible = Default::default();
+        c.extensible = c.extensible.as_ref().map(foreign);
     }
     Ok(out)
-}
-
-/// Whether a `w16cex:commentExtensible` element as read holds only its durable id and UTC date, which the model holds.
-fn bare_extensible(raw: &str) -> bool {
-    let name = raw.get(1..).unwrap_or("").split(|c: char| c.is_whitespace() || c == '/' || c == '>').next().unwrap_or("");
-    let prefix = name.rsplit_once(':').map_or("", |(p, _)| p);
-    let declared = if prefix.is_empty() { String::new() } else { format!(" xmlns:{prefix}=\"urn:x\"") };
-    let wrapped = format!("<r{declared}>{raw}</r>");
-    let Ok(dom) = roxmltree::Document::parse(&wrapped) else { return false };
-    let mut els = dom.root_element().children().filter(roxmltree::Node::is_element);
-    els.next().is_some_and(|e| !e.has_children() && e.attributes().all(|a| matches!(a.name(), "durableId" | "dateUtc"))) && els.next().is_none()
 }
 
 /// `t` unanchored: its table style reference among its own properties, which the writer writes, as it does a new
@@ -471,12 +458,17 @@ fn notes_read_back(out: &Document, back: &Document) -> Result<(), GenerateError>
 }
 
 /// `back` holds the comments written in `out`: each by its id, with its author (by name and identity), initials, dates,
-/// paragraph and durable ids, thread and done state, and its body's tables; and their ranges and references where
-/// they were, in the body and the notes.
+/// paragraph and durable ids, thread and done state, extensible data as read (but the durable id and date it is
+/// written with), and its body's tables; and their ranges and references where they were, in the body and the notes.
 fn comments_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
     let who = |d: &Document, c: &Comment| d.people.get(c.author).map(|p| (p.name.clone(), p.identity.clone()));
     let fields = |c: &Comment| (c.initials.clone(), c.date.clone(), c.date_utc.clone(), c.para_id, c.durable_id, c.parent, c.done);
-    let same = |c: &Comment, b: &Comment| who(out, c) == who(back, b) && fields(c) == fields(b) && same_tables(&c.body, &b.body);
+    // Extensible data as read, where there is some (the writer writes its own where there is none)
+    let ids = ["durableId", "dateUtc"];
+    let extensible = |c: &Comment, b: &Comment| {
+        c.extensible.is_none() || kept_canonical(c.extensible.as_ref(), &ids) == kept_canonical(b.extensible.as_ref(), &ids)
+    };
+    let same = |c: &Comment, b: &Comment| who(out, c) == who(back, b) && fields(c) == fields(b) && extensible(c, b) && same_tables(&c.body, &b.body);
     let (a, b) = (&out.comments.by_id, &back.comments.by_id);
     let comments = a.len() == b.len() && a.iter().all(|(id, c)| b.get(id).is_some_and(|d| same(c, d)));
     let notes = |x: &HashMap<i64, Vec<Block>>, y: &HashMap<i64, Vec<Block>>| {
@@ -611,9 +603,6 @@ fn covered(doc: &Document, _: &Definitions) -> Result<(), GenerateError> {
     }
     if doc.settings.revision_view_raw.0.as_deref().is_some_and(|x| !bare_revision_view(x)) {
         return fail("an opening view kept as read");
-    }
-    if doc.settings.protection.as_ref().is_some_and(|p| p.raw.0.as_deref().is_some_and(|x| x != super::super::review::protection_xml(p, "w:"))) {
-        return fail("document protection kept as read");
     }
     Ok(())
 }
@@ -1199,10 +1188,16 @@ fn dropped(d: &Document) -> Result<Vec<(WarningCode, String)>, GenerateError> {
 }
 
 /// The objects in `back`, the package written, are `out`'s, paragraph by paragraph in every story: its pictures (their
-/// images too), bookmarks and editing permissions; and its document protection.
+/// images too), bookmarks and editing permissions; and its document protection (its element as read too, while that
+/// holds its settings).
 fn objects_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
     let (x, y) = (&out.settings.protection, &back.settings.protection);
-    if !(x.is_none() && y.is_none() || x.as_ref().zip(y.as_ref()).is_some_and(|(x, y)| x.same(y))) {
+    // Its element as read, while it holds its settings, as it is written
+    fn held(p: &super::super::review::Protection) -> Option<&Foreign> {
+        p.kept.as_ref().filter(|k| crate::docx::foreign::reread(k, crate::docx::reader::protection).is_some_and(|q| q.same(p)))
+    }
+    let kept = |x, y: &super::super::review::Protection| held(x).is_none_or(|k| kept_canonical(Some(k), &[]) == kept_canonical(y.kept.as_ref(), &[]));
+    if !(x.is_none() && y.is_none() || x.as_ref().zip(y.as_ref()).is_some_and(|(x, y)| x.same(y) && kept(x, y))) {
         return Err(GenerateError::Unsupported("document protection that reads back otherwise"));
     }
     let fail = Err(GenerateError::Unsupported("objects that read back otherwise"));
@@ -1421,6 +1416,17 @@ fn declaring(x: &str, bindings: &[(Rc<str>, Rc<str>)]) -> String {
 /// Markup kept as read in its canonical form, `bindings` binding what it uses undeclared: each element and attribute
 /// by its expanded name, attributes in name order, and text; `None` when it doesn't parse.
 pub(crate) fn canonical(x: &str, bindings: &[(Rc<str>, Rc<str>)]) -> Option<String> {
+    canonical_but(x, bindings, &[])
+}
+
+/// Foreign content `f` in canonical form, as [`canonical`], but attributes of the local names `skip` (which the model
+/// holds typed); `None` for none.
+fn kept_canonical(f: Option<&Foreign>, skip: &[&str]) -> Option<Option<String>> {
+    f.map(|f| canonical_but(&f.payload, &f.bindings, skip))
+}
+
+/// [`canonical`], attributes of the local names `skip` aside.
+fn canonical_but(x: &str, bindings: &[(Rc<str>, Rc<str>)], skip: &[&str]) -> Option<String> {
     use std::fmt::Write;
     let mut root = String::from("<r");
     for (p, u) in bindings {
@@ -1435,7 +1441,8 @@ pub(crate) fn canonical(x: &str, bindings: &[(Rc<str>, Rc<str>)]) -> Option<Stri
         let depth = n.ancestors().count();
         let name = |ns: Option<&str>, l: &str| format!("{{{}}}{l}", ns.unwrap_or(""));
         if n.is_element() {
-            let mut attrs: Vec<String> = n.attributes().map(|a| format!("{}={:?}", name(a.namespace(), a.name()), a.value())).collect();
+            let mut attrs: Vec<String> =
+                n.attributes().filter(|a| !skip.contains(&a.name())).map(|a| format!("{}={:?}", name(a.namespace(), a.name()), a.value())).collect();
             attrs.sort();
             let _ = write!(out, "{depth}<{} {}>", name(n.tag_name().namespace(), n.tag_name().name()), attrs.join(" "));
         } else if n.is_text() {

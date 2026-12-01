@@ -135,7 +135,7 @@ fn reply(id: i64, parent: Option<i64>) -> Comment {
         durable_id: None,
         parent: parent.map(CommentId),
         done: false,
-        extensible: Default::default(),
+        extensible: None,
     }
 }
 

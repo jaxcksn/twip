@@ -87,6 +87,28 @@ pub fn declaring(f: &Foreign, decls: &[(String, String)]) -> Option<Foreign> {
     Some(Foreign { payload: payload.into(), bindings: bindings.into(), ..f.clone() })
 }
 
+/// `f`'s payload declaring every binding it uses undeclared on its start tag: what it is written as in a part whose
+/// root may bind none of them.
+pub fn declared(f: &Foreign) -> String {
+    let decls: Vec<(String, String)> = f.bindings.iter().map(|(p, u)| (p.to_string(), u.to_string())).collect();
+    declaring(f, &decls).map_or_else(|| f.payload.to_string(), |d| d.payload.to_string())
+}
+
+/// `read` of `f`'s element, read with the bindings it uses undeclared; `None` when it doesn't parse.
+pub(crate) fn reread<T>(f: &Foreign, read: impl FnOnce(Node) -> T) -> Option<T> {
+    let mut wrapper = String::from("<x");
+    for (p, u) in f.bindings.iter() {
+        let decl = if p.is_empty() { "xmlns".to_string() } else { format!("xmlns:{p}") };
+        wrapper.push_str(&format!(" {decl}=\"{}\"", super::write::props::esc(u)));
+    }
+    wrapper.push('>');
+    wrapper.push_str(&f.payload);
+    wrapper.push_str("</x>");
+    let doc = roxmltree::Document::parse(&wrapper).ok()?;
+    let el = doc.root_element().children().find(Node::is_element)?;
+    Some(read(el))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
