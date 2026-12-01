@@ -5966,6 +5966,9 @@ const DRAWING_IDS: u32 = 0x4345_0000;
 /// holds a colon, which a relationship id (an `xsd:ID`) can't: no id a package was read with is taken for one.
 pub(crate) const NEW_IMAGE: &str = "twip:image:";
 
+/// The content type a new image of no type [`super::image::image_type`] knows is written with, in a part of its own.
+const UNKNOWN_IMAGE: &str = "application/octet-stream";
+
 /// `wp:effectExtent`'s attributes for extents of `e` points (left, top, right, bottom).
 fn effect_extent(e: [f64; 4]) -> String {
     let [l, t, r, b] = e.map(|v| (v * 12700.0).round() as i64);
@@ -6452,7 +6455,11 @@ fn add_images(package: &[u8], images: &Resources, parts: &mut Vec<(String, Vec<u
         let mut given: HashMap<String, String> = HashMap::new();
         let mut n = 0usize;
         for (id, data) in media {
-            let (mime, ext) = super::image::image_type(&data).ok_or("a new picture of an unknown image type")?;
+            // Bytes of no image type the writer knows are kept as they are, typed by their part's name.
+            let (mime, ext, unknown) = match super::image::image_type(&data) {
+                Some((mime, ext)) => (mime, ext, false),
+                None => (UNKNOWN_IMAGE, "bin", true),
+            };
             let rid = loop {
                 n += 1;
                 let rid = format!("rIdCeImg{n}");
@@ -6471,6 +6478,10 @@ fn add_images(package: &[u8], images: &Resources, parts: &mut Vec<(String, Vec<u
                         .find(|t| !taken.contains(&if dir.is_empty() { t.clone() } else { format!("{dir}/{t}") }))
                         .ok_or("no free media name")?;
                     let full = if dir.is_empty() { target.clone() } else { format!("{dir}/{target}") };
+                    if unknown {
+                        let close = types.rfind("</Types>").ok_or("content types without their end tag")?;
+                        types.insert_str(close, &format!(r#"<Override PartName="/{}" ContentType="{UNKNOWN_IMAGE}"/>"#, props::esc(&full)));
+                    }
                     taken.insert(full.clone());
                     parts.push((full, data));
                     placed.insert((dir.to_string(), id.clone()), target.clone());
@@ -6485,7 +6496,7 @@ fn add_images(package: &[u8], images: &Resources, parts: &mut Vec<(String, Vec<u
                 ),
             );
             given.insert(format!("{NEW_IMAGE}{id}"), rid);
-            if !types.to_ascii_lowercase().contains(&format!("extension=\"{ext}\"")) {
+            if !unknown && !types.to_ascii_lowercase().contains(&format!("extension=\"{ext}\"")) {
                 let close = types.rfind("</Types>").ok_or("content types without their end tag")?;
                 types.insert_str(close, &format!(r#"<Default Extension="{ext}" ContentType="{mime}"/>"#));
             }

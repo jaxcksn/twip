@@ -3658,3 +3658,21 @@ fn frames_generate_as_their_paragraphs() {
         assert_eq!(frames(back.document()), held, "{name}: the same frames");
     }
 }
+
+/// A picture whose bytes are of no image type the writer knows generates with its bytes as they are, in a part of its
+/// own typed by its name, and reads back the same.
+#[test]
+fn a_picture_of_an_unknown_type_generates_with_its_bytes() {
+    let mut e = fixture("editor/FX-bad-image.docx");
+    let images = |d: &Document| pictures(d).into_iter().map(|(_, bytes)| bytes).collect::<Vec<_>>();
+    let held = images(e.document());
+    assert!(held.len() == 1 && crate::docx::image::image_type(&held[0]).is_none(), "an unknown image: {held:?}");
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).expect("a package");
+    let mut types = String::new();
+    z.by_name("[Content_Types].xml").expect("content types").read_to_string(&mut types).expect("text");
+    assert!(types.contains(r#"<Override PartName="/word/media/ceimage1.bin" ContentType="application/octet-stream"/>"#), "{types}");
+    let mut back = Editor::open(&bytes, fonts()).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    assert_eq!(images(back.document()), held, "the same bytes");
+}
