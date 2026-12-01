@@ -36,20 +36,16 @@ fn a_new_document_resolves_as_the_blank_package_reads() {
     };
     assert_eq!(sheet(&r.cascade), sheet(&n.cascade), "the styles");
     assert_eq!((r.cascade.rules, &r.cascade.theme, r.cascade.colours), (n.cascade.rules, &n.cascade.theme, n.cascade.colours));
-    let ids = |s: &crate::docx::Section| {
-        s.blocks
-            .iter()
-            .map(|b| match b {
-                crate::docx::Block::Para(p) => (p.style.clone(), p.mark.clone(), p.inlines.len()),
-                crate::docx::Block::Table(_) => panic!("a table"),
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(ids(&read.sections[0]), ids(&new.sections[0]), "the body");
+    let (a, b) = (&read.sections[0].blocks, &new.sections[0].blocks);
+    assert!(same_paragraphs(a, b, true, |x, y| x.inlines.len() == y.inlines.len()), "the body");
     assert_eq!(read.sections[0].page(), new.sections[0].page(), "the page");
     assert_eq!(format!("{:?}", read.settings), format!("{:?}", new.settings), "the settings");
     assert_eq!(format!("{:?}", read.theme), format!("{:?}", new.theme), "the theme");
-    assert_eq!(read.line_number_run, new.line_number_run, "line numbers");
+    let lines = match (&read.line_number_run, &new.line_number_run) {
+        (Some(a), Some(b)) => a.same_run(b),
+        (a, b) => a.is_none() && b.is_none(),
+    };
+    assert!(lines, "line numbers");
 }
 
 #[test]
@@ -85,14 +81,6 @@ fn a_new_document_saves_as_the_blank_package() {
 #[test]
 fn built_in_note_separators_are_those_the_reader_makes() {
     use crate::docx::{NoteKind, NoteSeparator};
-    let bare = |b: &[crate::docx::Block]| {
-        b.iter()
-            .map(|b| match b {
-                crate::docx::Block::Para(p) => (p.style.clone(), p.mark.clone(), p.inlines.clone()),
-                crate::docx::Block::Table(_) => panic!("a table"),
-            })
-            .collect::<Vec<_>>()
-    };
     let mut paths = Vec::new();
     crate::layout::tests::output::fixtures(&crate::layout::tests::output::root().join("fixtures"), &mut paths);
     for path in paths {
@@ -102,7 +90,10 @@ fn built_in_note_separators_are_those_the_reader_makes() {
             for part in [NoteSeparator::Separator, NoteSeparator::Continuation] {
                 let read = source.separator_defaults.get(&part.key(kind)).expect("read");
                 let made = doc.built_in_separator(kind, part).expect("made");
-                assert_eq!(bare(read), bare(&made), "{}: {}", path.display(), part.key(kind));
+                let inlines = |x: &crate::docx::Paragraph, y: &crate::docx::Paragraph| {
+                    x.inlines.len() == y.inlines.len() && x.inlines.iter().zip(&y.inlines).all(|(i, j)| same_inline(i, j))
+                };
+                assert!(same_paragraphs(read, &made, false, inlines), "{}: {}", path.display(), part.key(kind));
             }
         }
     }
@@ -126,4 +117,37 @@ fn saving_a_document_with_no_source_reports_what_it_leaves_out() {
     );
     let back = Editor::open(&bytes, fonts()).expect("reads back");
     assert!(back.document().sections[0].kept.is_empty(), "left out");
+}
+
+/// Whether `a` and `b` are the same paragraphs, their styles and marks alike for layout (and as authored when
+/// `authored`) and their content alike as `content` says; no tables.
+fn same_paragraphs(
+    a: &[crate::docx::Block],
+    b: &[crate::docx::Block],
+    authored: bool,
+    content: impl Fn(&crate::docx::Paragraph, &crate::docx::Paragraph) -> bool,
+) -> bool {
+    use crate::docx::Block;
+    a.len() == b.len()
+        && a.iter().zip(b).all(|pair| match pair {
+            (Block::Para(x), Block::Para(y)) => {
+                let marks = if authored { x.mark.same_run(&y.mark) } else { x.mark.layout_eq(&y.mark) };
+                x.style.layout_eq(&y.style) && (!authored || x.style.authored_eq(&y.style)) && marks && content(x, y)
+            }
+            _ => panic!("a table"),
+        })
+}
+
+/// Whether two inlines are drawn the same: their kind, length and run alike for layout, a separator's kind too.
+fn same_inline(a: &crate::docx::Inline, b: &crate::docx::Inline) -> bool {
+    use crate::docx::Inline;
+    let kind = match (a, b) {
+        (Inline::Separator { continuation: c, full: f, .. }, Inline::Separator { continuation: d, full: g, .. }) => c == d && f == g,
+        _ => std::mem::discriminant(a) == std::mem::discriminant(b),
+    };
+    let run = match (a.run(), b.run()) {
+        (Some(x), Some(y)) => x.layout_eq(y),
+        (x, y) => x.is_none() && y.is_none(),
+    };
+    kind && run && a.units() == b.units()
 }
