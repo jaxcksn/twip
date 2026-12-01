@@ -115,7 +115,7 @@ pub fn generate_reporting(doc: &Document) -> Result<(Vec<u8>, Vec<(WarningCode, 
     // The compatibility options no field names, declaring the namespaces they use
     settings.policy.other = settings.policy.other.iter().map(foreign).collect();
     let data_parts = doc.data_parts.iter().map(|p| DataPart { src: None, changed: true, ..p.clone() }).collect();
-    let out = Document {
+    let mut out = Document {
         sections,
         stories: headers_footers,
         footnotes,
@@ -136,6 +136,8 @@ pub fn generate_reporting(doc: &Document) -> Result<(Vec<u8>, Vec<(WarningCode, 
         data_parts,
         ..Default::default()
     };
+    apart(&mut out);
+    renumbered(&mut out);
     let session = Session { source: Some(src), edited_sections, section_sources, ..Default::default() };
     let bytes = super::save(&out, &session).map_err(GenerateError::Write)?;
     let (back, _) = super::super::read_editable(&bytes).map_err(GenerateError::Write)?;
@@ -366,13 +368,69 @@ fn reads_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
     Ok(())
 }
 
+/// Each story `d`'s sections show both as a header and as a footer shown as a footer by a copy of its own, which a part
+/// of its own holds.
+fn apart(d: &mut Document) {
+    let headers: Vec<HeaderFooterId> = d.sections.iter().flat_map(|s| s.headers).flatten().collect();
+    let mut twins: HashMap<HeaderFooterId, HeaderFooterId> = HashMap::new();
+    for s in &mut d.sections {
+        for id in s.footers.iter_mut().flatten().filter(|id| headers.contains(id)) {
+            let twin = *twins.entry(*id).or_insert_with(HeaderFooterId::next);
+            if !d.stories.contains_key(&twin)
+                && let Some(b) = d.stories.get(id)
+            {
+                let copy = b.iter().map(Block::fresh_identity).collect();
+                d.stories.insert(twin, copy);
+            }
+            *id = twin;
+        }
+    }
+}
+
+/// `d` with its footnotes and endnotes numbered as separators (below 1) numbered after the others of their kind, their
+/// references and note marks in every story with them.
+fn renumbered(d: &mut Document) {
+    let mut to: HashMap<(NoteKind, i64), i64> = HashMap::new();
+    for (kind, notes) in [(NoteKind::Foot, &mut d.footnotes), (NoteKind::End, &mut d.endnotes)] {
+        let mut low: Vec<i64> = notes.keys().copied().filter(|id| *id < 1).collect();
+        low.sort_unstable();
+        let mut next = notes.keys().copied().max().unwrap_or(0).max(0);
+        for id in low {
+            next += 1;
+            if let Some(b) = notes.remove(&id) {
+                notes.insert(next, b);
+            }
+            to.insert((kind, id), next);
+        }
+    }
+    if to.is_empty() {
+        return;
+    }
+    let mut renumber = |p: &mut Paragraph| {
+        for i in &mut p.inlines {
+            match i {
+                Inline::NoteRef { kind, id, .. } | Inline::NoteMark(kind, id, _) => {
+                    if let Some(n) = to.get(&(*kind, *id)) {
+                        *id = *n;
+                    }
+                }
+                _ => {}
+            }
+        }
+    };
+    let comments = d.comments.by_id.values_mut().map(|c| &mut c.body);
+    let stories = d.sections.iter_mut().map(|s| &mut s.blocks).chain(d.stories.values_mut()).chain(d.footnotes.values_mut());
+    for b in stories.chain(d.endnotes.values_mut()).chain(comments) {
+        super::super::fields::paras(b, &mut renumber);
+    }
+}
+
 /// `back`, the package written, reads back with `out`'s headers and footers: each section's, by kind, the same story
-/// where `out`'s are (shared, or the section before's), each of the same tables.
+/// where `out`'s are (shared, or the section before's), each of the same tables. A story no section shows is written
+/// as the writer writes one, and isn't read.
 fn stories_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
     let ((ours, a), (theirs, b)) = (shown(out), shown(back));
-    let same = ours == theirs
-        && out.stories.len() == back.stories.len()
-        && a.iter().zip(&b).all(|(x, y)| out.stories.get(x).zip(back.stories.get(y)).is_some_and(|(x, y)| same_tables(x, y)));
+    let same = ours == theirs && a.iter().zip(&b).all(|(x, y)| out.stories.get(x).zip(back.stories.get(y)).is_some_and(|(x, y)| same_tables(x, y)));
     if !same {
         return Err(GenerateError::Unsupported("a header or footer that reads back otherwise"));
     }
@@ -587,15 +645,6 @@ fn covered(doc: &Document, _: &Definitions) -> Result<(), GenerateError> {
     let refs = |footer: bool| doc.sections.iter().flat_map(move |s| if footer { &s.footers } else { &s.headers }).flatten();
     if refs(false).chain(refs(true)).any(|id| !doc.stories.contains_key(id)) {
         return fail("a header or footer without its content");
-    }
-    if doc.stories.keys().any(|id| !refs(false).chain(refs(true)).any(|r| r == id)) {
-        return fail("a header or footer no section shows");
-    }
-    if refs(false).any(|id| refs(true).any(|r| r == id)) {
-        return fail("a header shown as a footer");
-    }
-    if doc.footnotes.keys().chain(doc.endnotes.keys()).any(|id| *id < 1) {
-        return fail("a note numbered as a separator");
     }
     if doc.separators.keys().any(|k| !SEPARATORS.contains(&k.as_str())) {
         return fail("a note separator of another kind");
