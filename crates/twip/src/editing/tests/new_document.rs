@@ -107,3 +107,23 @@ fn built_in_note_separators_are_those_the_reader_makes() {
         }
     }
 }
+
+#[test]
+fn saving_a_document_with_no_source_reports_what_it_leaves_out() {
+    let mut doc = crate::docx::Document::new();
+    let printer = crate::docx::Foreign {
+        format: crate::docx::foreign::DOCX,
+        payload: "<w:printerSettings r:id=\"rId9\"/>".into(),
+        bindings: std::rc::Rc::from(vec![("r".into(), crate::docx::xml::R.into())]),
+        package_bound: true,
+        equation: false,
+    };
+    doc.sections[0].kept = std::rc::Rc::from(vec![printer]);
+    let (bytes, left_out) = crate::docx::write::save_reporting(&doc, &crate::docx::Session::default()).expect("saves");
+    assert!(
+        matches!(&left_out[..], [(crate::docx::diagnostics::WarningCode::UnsupportedElement, m)] if m.contains("printerSettings")),
+        "{left_out:?}"
+    );
+    let back = Editor::open(&bytes, fonts()).expect("reads back");
+    assert!(back.document().sections[0].kept.is_empty(), "left out");
+}
