@@ -3698,8 +3698,9 @@ fn drawing_of(x: i64, y: i64, w: i64, h: i64, id: u32, uri: &str, graphic: &str)
 
 /// Drawings holding what the model keeps as DOCX remainders: a shape with a text warp, 3-D text, 3-D, an effect of
 /// another namespace and an overlay naming a picture by relationship; a chart and a diagram without its drawing, each
-/// naming its parts by relationship; a group holding a graphic frame of its own data and a group without shapes; and
-/// groups nested 70 deep.
+/// naming its parts by relationship; a group holding a decorative shape, a graphic frame of its own data and a group
+/// without shapes; a drawing canvas holding a group and a graphic frame; a shape of a custom geometry whose adjust
+/// values share a name; and groups nested 70 deep.
 fn kept_drawings_body() -> String {
     use crate::layout::tests::shapes::sp;
     const WPS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
@@ -3729,19 +3730,39 @@ fn kept_drawings_body() -> String {
             r#"<wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="914400"/><a:chOff x="0" y="0"/><a:chExt cx="1828800" cy="914400"/></a:xfrm></wpg:grpSpPr>{inner}"#
         )
     };
-    let framed = format!("<wpg:wgp><wpg:cNvGrpSpPr/>{}</wpg:wgp>", group(&format!("{}{frame}{empty}", sp(0, 0, 72, 36, "rect", "", "00FF00"))));
+    let decorative = r#"<wps:wsp><wps:cNvPr id="30" name="Decorative"><a:extLst><a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}"><adec:decorative xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/></a:ext></a:extLst></wps:cNvPr>"#;
+    let deco = sp(0, 0, 72, 36, "rect", "", "00FF00").replacen("<wps:wsp>", decorative, 1);
+    let framed = format!("<wpg:wgp><wpg:cNvGrpSpPr/>{}</wpg:wgp>", group(&format!("{deco}{frame}{empty}")));
+    let inner = format!(
+        r#"<wpg:wgp><wpg:cNvPr id="40" name="Inner"/><wpg:cNvGrpSpPr/>{}</wpg:wgp>"#,
+        group(&format!("{}{}", sp(0, 0, 72, 36, "rect", "", "FF00FF"), sp(80, 0, 36, 36, "ellipse", "", "00FFFF")))
+    );
+    let canvas = format!(
+        r#"<wpc:wpc><wpc:bg><a:noFill/></wpc:bg>{}{inner}{}</wpc:wpc>"#,
+        sp(0, 300, 72, 36, "rect", "", "FFFF00"),
+        frame.replace("wpg:graphicFrame", "wpc:graphicFrame")
+    );
+    let custom = sp(0, 0, 144, 72, "rect", "", "808080").replace(
+        r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>"#,
+        concat!(
+            r#"<a:custGeom><a:avLst><a:gd name="adj" fmla="val 5000"/><a:gd name="adj" fmla="val 7000"/></a:avLst><a:gdLst><a:gd name="g" fmla="*/ h adj 100000"/></a:gdLst>"#,
+            r#"<a:ahLst/><a:cxnLst/><a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="100" y="g"/></a:lnTo><a:lnTo><a:pt x="0" y="100"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#
+        ),
+    );
     let mut nested = sp(0, 0, 72, 36, "ellipse", "", "0000FF");
     for k in 0..70 {
         nested = format!(r#"<wpg:grpSp><wpg:cNvPr id="{}" name="Level {k}"/><wpg:cNvGrpSpPr/>{}</wpg:grpSp>"#, 100 + k, group(&nested));
     }
     let nested = format!("<wpg:wgp><wpg:cNvGrpSpPr/>{}</wpg:wgp>", group(&nested));
     format!(
-        "<w:p><w:r><w:t>Drawings</w:t></w:r>{}{}{}{}{}</w:p>",
+        "<w:p><w:r><w:t>Drawings</w:t></w:r>{}{}{}{}{}{}{}</w:p>",
         drawing_of(100, 100, 144, 72, 1, WPS, &warped),
         drawing_of(100, 200, 144, 72, 2, "http://schemas.openxmlformats.org/drawingml/2006/chart", chart),
         drawing_of(300, 200, 144, 72, 3, "http://schemas.openxmlformats.org/drawingml/2006/diagram", diagram),
         drawing_of(100, 300, 144, 72, 4, WPG, &framed),
         drawing_of(100, 400, 144, 72, 5, WPG, &nested),
+        drawing_of(300, 400, 216, 144, 6, "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas", &canvas),
+        drawing_of(300, 600, 144, 72, 7, WPS, &custom),
     )
 }
 
@@ -3777,7 +3798,13 @@ fn unbound(d: &Document) -> Document {
 fn drawings_generate_with_what_they_keep() {
     let mut e = kept_drawings();
     let made = drawings(e.document());
-    assert_eq!(made.len(), 5, "{made:#?}");
+    assert_eq!(made.len(), 7, "{made:#?}");
+    let children = |k: usize| made[k].0.as_ref().and_then(|s| s.group()).map(|g| g.children.clone()).unwrap_or_default();
+    assert!(children(3)[0].nv.decorative, "a decorative shape in a group");
+    let canvas: Vec<bool> = children(5).iter().map(|c| c.group().is_some()).collect();
+    assert_eq!(canvas, [false, true, false], "a canvas holding a group");
+    let custom = made[6].0.as_ref().and_then(|s| s.sp()).map(|s| s.geom.clone());
+    assert!(matches!(custom, Some(crate::drawing::geom::Geometry::Custom(g)) if g.av_names == ["adj", "adj"]), "a custom geometry");
     let raw = |s: &Option<crate::drawing::Shape>| match s.as_ref().map(|s| &s.kind) {
         Some(crate::drawing::ShapeKind::Raw(r)) => r.data.as_ref().map(|d| (d.uri.to_string(), d.content.len())),
         _ => None,

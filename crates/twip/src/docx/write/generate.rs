@@ -1271,6 +1271,8 @@ fn picture(p: &Picture, res: &Definitions, cx: &Cx) -> Result<Picture, GenerateE
     let shape = match (p.shape.as_deref(), p.image) {
         (Some(s), _) => drawn(s, p.image, p.w, p.h, &p.alt)?,
         (None, Some(image)) => pictured(image, p.w, p.h, &p.alt, p.lock_aspect),
+        // Reading gives every picture its drawing, the commands a drawing or an image: a guard against a picture
+        // nothing makes
         (None, None) => return Err(GenerateError::Unsupported("a shape")),
     };
     Ok(Picture { shape: Some(Box::new(shape)), text, origin: Origin::NONE, ..p.clone() })
@@ -1287,6 +1289,8 @@ fn float(f: &Float, res: &Definitions, cx: &Cx) -> Result<Float, GenerateError> 
         return Ok(Float { shape, origin: Origin::NONE, ..f.clone() });
     }
     if f.vml {
+        // Reading keeps every VML float's markup, and a watermark is written as Word writes one: a guard against a
+        // float nothing makes
         if f.markup.is_none() {
             return fail("a VML picture");
         }
@@ -1374,9 +1378,6 @@ fn unanchored_shape(s: &mut Shape, depth: usize) -> Result<(), GenerateError> {
     if depth > MAX_SHAPE_DEPTH {
         return fail("shapes nested too deep");
     }
-    if depth > 0 && s.nv.decorative {
-        return fail("a decorative shape in a group");
-    }
     s.spans = Origin::NONE;
     match &mut s.kind {
         ShapeKind::Raw(_) => Ok(()),
@@ -1400,8 +1401,9 @@ fn unanchored_shape(s: &mut Shape, depth: usize) -> Result<(), GenerateError> {
             Ok(())
         }
         ShapeKind::Group(g) => {
-            if g.canvas && (depth > 0 || g.children.iter().any(|c| c.group().is_some())) {
-                return fail("a group in a drawing canvas");
+            // A canvas is a drawing's own, which reading puts in no group: a guard against a tree nothing makes
+            if g.canvas && depth > 0 {
+                return fail("a drawing canvas in a group");
             }
             g.children.iter_mut().try_for_each(|c| unanchored_shape(c, depth + 1))
         }
