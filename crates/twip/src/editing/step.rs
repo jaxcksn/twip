@@ -659,6 +659,16 @@ pub(super) fn joins_apart(joined: &[JoinedPart], at: u32) -> (usize, Rc<[JoinedP
     (k, rest)
 }
 
+/// The parts of `joined` (a paragraph's [`crate::docx::Paragraph::joined`]) a copy of its units `from..to` holds:
+/// those ending in them, their ends from `from`; never its own mark's, which a place in the paragraph leaves out.
+pub(super) fn joins_within(joined: &Rc<[JoinedPart]>, from: u32, to: u32) -> Rc<[JoinedPart]> {
+    if joined.is_empty() {
+        return joined.clone();
+    }
+    let within = joined.iter().take_while(|j| !j.own && j.end <= to).filter(|j| j.end > from);
+    within.map(|j| JoinedPart { end: j.end - from, ..j.clone() }).collect()
+}
+
 /// The joins of a paragraph `at` units long (`a`, its own authored properties `own`) and of the next (`b`) as one
 /// paragraph `len` units long once the first one's mark goes: the first one's (its own mark's aside), then the next
 /// one's from `at`, the first of them in `own`; the first one's own mark's at the end when the next has none.
