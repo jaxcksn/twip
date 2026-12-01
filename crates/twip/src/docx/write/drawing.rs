@@ -540,30 +540,32 @@ fn geometry_xml(g: &Geometry) -> String {
     }
 }
 
-/// A custom geometry's `a:custGeom`: its adjust values by their names, its guides by names of their own; `None` when
-/// an adjust value's name would read back as another value (a repeated name, a built-in one, a number or a guide's),
-/// or a guide or path holds arguments it can't.
+/// A custom geometry's `a:custGeom`: its adjust values by their names, its guides by names no adjust value has;
+/// `None` when an argument's name would read back as another value (an adjust value's whose name an earlier one has, or
+/// can't be one argument; a built-in value or a number an adjust value is named), or a path holds arguments it can't.
 pub(super) fn custom_xml(g: &crate::drawing::geom::CustomGeom) -> Option<String> {
     use crate::drawing::geom::{Arg, Cmd, Formula, HandleDef, PathFill, Var};
     use std::fmt::Write;
-    let guide = |i: usize| format!("_{i}");
-    let named = |k: usize, n: &String| {
-        g.av_names.iter().position(|m| m == n) == Some(k)
-            && !n.is_empty()
-            && !n.contains(char::is_whitespace)
-            && Var::parse(n).is_none()
-            && n.parse::<f64>().is_err()
-            && !n.strip_prefix('_').is_some_and(|d| d.parse::<u64>().is_ok())
-    };
-    if !g.av_names.iter().enumerate().all(|(k, n)| named(k, n)) || g.av.len() != g.av_names.len() {
+    if g.av.len() != g.av_names.len() {
         return None;
     }
+    // Guides by a prefix and their number, a prefix no adjust value's name is that of
+    let taken = |p: &str| g.av_names.iter().any(|n| n.strip_prefix(p).is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())));
+    let prefix = (1..=g.av_names.len() + 1).map(|k| "_".repeat(k)).find(|p| !taken(p))?;
+    let guide = |i: usize| format!("{prefix}{i}");
+    // An adjust value by its name, when its name reads back as it: no earlier one's, one word
+    let adj = |i: u8| {
+        let n = g.av_names.get(usize::from(i))?;
+        (g.av_names.iter().position(|m| m == n) == Some(usize::from(i)) && !n.is_empty() && !n.contains(char::is_whitespace)).then(|| n.clone())
+    };
+    // A built-in value or a number, when no adjust value is named it
+    let own = |t: String| (!g.av_names.contains(&t)).then_some(t);
     let arg = |a: &Arg| -> Option<String> {
         Some(match *a {
-            Arg::Const(v) => v.to_string(),
-            Arg::Adj(i) => g.av_names.get(usize::from(i))?.clone(),
+            Arg::Const(v) => own(v.to_string())?,
+            Arg::Adj(i) => adj(i)?,
             Arg::Guide(i) => guide(usize::from(i)),
-            Arg::Var(v) => match v {
+            Arg::Var(v) => own(match v {
                 Var::W => "w".into(),
                 Var::H => "h".into(),
                 Var::R => "r".into(),
@@ -575,7 +577,7 @@ pub(super) fn custom_xml(g: &crate::drawing::geom::CustomGeom) -> Option<String>
                 Var::Wd(n) => format!("wd{n}"),
                 Var::Hd(n) => format!("hd{n}"),
                 Var::Ssd(n) => format!("ssd{n}"),
-            },
+            })?,
         })
     };
     let pt = |tag: &str, p: &[Arg]| -> Option<String> { Some(format!(r#"<a:{tag} x="{}" y="{}"/>"#, esc(&arg(p.first()?)?), esc(&arg(p.get(1)?)?))) };
@@ -604,18 +606,16 @@ pub(super) fn custom_xml(g: &crate::drawing::geom::CustomGeom) -> Option<String>
             Formula::Tan => ("tan", 2),
             Formula::Val => ("val", 1),
         };
-        // Arguments past its arity read back as zero.
-        if op.a[arity..].iter().any(|a| *a != Arg::Const(0)) {
-            return None;
-        }
-        let args = op.a[..arity].iter().map(arg).collect::<Option<Vec<_>>>()?.join(" ");
+        // Its arguments, those past its arity it holds too (unwritten, they read back as zero)
+        let n = op.a.iter().rposition(|a| *a != Arg::Const(0)).map_or(arity, |k| arity.max(k + 1));
+        let args = op.a[..n].iter().map(arg).collect::<Option<Vec<_>>>()?.join(" ");
         let _ = write!(s, r#"<a:gd name="{}" fmla="{} {}"/>"#, guide(i), esc(name), esc(&args));
     }
     s.push_str("</a:gdLst><a:ahLst>");
     type Limit = Option<(u8, Option<Arg>, Option<Arg>)>;
     let lim = |out: &mut String, names: [&str; 3], v: &Limit| -> Option<()> {
         if let Some((i, min, max)) = v {
-            let _ = write!(out, r#" {}="{}""#, names[0], esc(g.av_names.get(usize::from(*i))?));
+            let _ = write!(out, r#" {}="{}""#, names[0], esc(&adj(*i)?));
             for (k, a) in [(names[1], min), (names[2], max)] {
                 if let Some(a) = a {
                     let _ = write!(out, r#" {k}="{}""#, esc(&arg(a)?));
@@ -1846,5 +1846,24 @@ mod round_trip {
         parses(&xml);
         assert!(xml.contains(r#"<w:sdtPr><w:id w:val="5"/><w:picture/></w:sdtPr><w:sdtContent><w:r><w:rPr><w:b/></w:rPr><w:drawing>"#), "{xml}");
         assert!(xml.contains("<a:glow") && !xml.contains("<w:pict>"), "{xml}");
+    }
+
+    #[test]
+    fn a_custom_geometry_writes_whatever_names_its_values_have() {
+        let read = |x: &str| crate::docx::drawing::geom::custom_geom(roxmltree::Document::parse(x).expect("xml").root_element());
+        // A repeated name, one a guide's would have, one a built-in value's, and a guide holding more than its arity
+        let xml = concat!(
+            r#"<a:custGeom xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:avLst><a:gd name="adj" fmla="val 5000"/>"#,
+            r#"<a:gd name="adj" fmla="val 7000"/><a:gd name="_0" fmla="val 100"/><a:gd name="w" fmla="val 3"/></a:avLst>"#,
+            r#"<a:gdLst><a:gd name="g" fmla="*/ h adj 100000"/><a:gd name="k" fmla="val _0 w"/></a:gdLst><a:ahLst><a:ahXY gdRefX="adj" minX="0" maxX="w"><a:pos x="g" y="0"/></a:ahXY></a:ahLst>"#,
+            r#"<a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="0" y="k"/></a:moveTo><a:lnTo><a:pt x="100" y="g"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#
+        );
+        let g = read(xml);
+        let written = crate::docx::write::drawing::custom_xml(&g).expect("written").replacen(
+            "<a:custGeom>",
+            r#"<a:custGeom xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">"#,
+            1,
+        );
+        assert_eq!(read(&written), g, "{written}");
     }
 }
