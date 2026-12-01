@@ -107,6 +107,7 @@ fn odd_documents_lay_out() {
                 effect: [0.0; 4],
                 shape: None,
                 text: None,
+                markup: None,
                 origin: crate::docx::Origin::NONE,
             },
             run.clone(),

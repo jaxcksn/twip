@@ -898,6 +898,18 @@ fn generating_names_what_it_cannot_write() {
     let doc = crate::docx::read(&with_strong_style(chart)).expect("reads");
     let (_, dropped) = crate::docx::write::generate_reporting(&doc).expect("generates without the chart's data");
     assert!(dropped.len() == 1 && dropped[0].1.starts_with("c:chart"), "reported: {dropped:?}");
+    // A text path, which only VML says, without the markup reading keeps
+    let mut art = crate::docx::read(&with_strong_style(&word_art_body())).expect("reads");
+    for b in &mut art.sections[0].blocks {
+        if let Block::Para(p) = b {
+            p.inlines.iter_mut().for_each(|i| {
+                if let Inline::Picture(pic, _) = i {
+                    pic.markup = None
+                }
+            });
+        }
+    }
+    assert_eq!(unsupported(&art), GenerateError::Unsupported("WordArt"));
 
     // Paragraphs joined through a hidden mark, which reading makes one
     let joined = fixture("layout/spec-vanish-c12.docx").document().clone();
@@ -3607,7 +3619,7 @@ fn framed() -> Editor {
 /// Drawings and frames the model holds with no command to make them, generated: the schema check validates it.
 pub(crate) fn generated_drawing2_package() -> Vec<u8> {
     // But the effect of another namespace, which the schema has no place for
-    let body = format!("{}{}", kept_drawings_body().replace(r#"<x:twinkle xmlns:x="urn:x" val="2"/>"#, ""), framed_body());
+    let body = format!("{}{}{}", kept_drawings_body().replace(r#"<x:twinkle xmlns:x="urn:x" val="2"/>"#, ""), word_art_body(), framed_body());
     let e = Editor::open(&with_strong_style(&body), fonts()).expect("reads");
     crate::docx::write::generate(e.document()).expect("generates")
 }
@@ -3824,4 +3836,39 @@ fn drawings_generate_with_what_they_keep() {
     assert_eq!(raw(&held[1].0), Some(("http://schemas.openxmlformats.org/drawingml/2006/chart".into(), 0)), "the chart's data left out");
     assert_eq!(drawings(back.document()), held, "the same drawings, but what names the package");
     crate::docx::write::generate(back.document()).expect("generates again");
+}
+
+/// WordArt in line with text: a VML text path, which DrawingML can't say.
+fn word_art_body() -> String {
+    concat!(
+        r#"<w:p><w:r><w:t>Art: </w:t></w:r><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">"#,
+        r#"<v:shapetype id="_x0000_t136" coordsize="21600,21600" o:spt="136" adj="10800" path="m@7,l@8,m@5,21600l@6,21600e"><v:path textpathok="t"/><v:textpath on="t" fitshape="t"/></v:shapetype>"#,
+        r##"<v:shape id="WordArt" type="#_x0000_t136" style="width:144pt;height:36pt" fillcolor="#c00000" stroked="f"><v:textpath style="font-family:&quot;Arial Black&quot;;font-size:36pt;font-weight:bold" string="Hello"/></v:shape>"##,
+        r#"</w:pict></w:r><w:r><w:t> after.</w:t></w:r></w:p>"#
+    )
+    .to_string()
+}
+
+/// Generated, WordArt in line with text is written from its markup as VML, and reads back with the same text path,
+/// laid out alike.
+#[test]
+fn word_art_in_line_generates_from_its_markup() {
+    let mut e = Editor::open(&with_strong_style(&word_art_body()), fonts()).expect("reads");
+    let art = |d: &Document| {
+        drawings(d)
+            .into_iter()
+            .filter_map(|(s, ..)| s.and_then(|s| s.sp().and_then(|sp| sp.text_path.as_deref().cloned())))
+            .collect::<Vec<crate::drawing::TextPath>>()
+    };
+    let held = art(e.document());
+    assert!(held.len() == 1 && held[0].string == "Hello" && held[0].family == "Arial Black" && held[0].bold, "{held:?}");
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).expect("a package");
+    let mut xml = String::new();
+    z.by_name("word/document.xml").expect("the body").read_to_string(&mut xml).expect("text");
+    assert!(xml.contains("<v:textpath") && !xml.contains("<w:drawing"), "as VML: {xml}");
+    let mut back = Editor::open(&bytes, fonts()).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    assert_eq!(drawings(back.document()), drawings(e.document()), "the same drawing");
+    assert_eq!(art(back.document()), held);
 }

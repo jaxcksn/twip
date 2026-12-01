@@ -2715,6 +2715,7 @@ impl Editor {
                         s
                     })),
                     text: None,
+                    markup: None,
                     origin: crate::docx::Origin::NONE,
                 };
                 self.insert_inlines(

@@ -1269,7 +1269,7 @@ fn picture(p: &Picture, res: &Definitions, cx: &Cx) -> Result<Picture, GenerateE
         None => None,
     };
     let shape = match (p.shape.as_deref(), p.image) {
-        (Some(s), _) => drawn(s, p.image, p.w, p.h, &p.alt)?,
+        (Some(s), _) => drawn(s, p.image, p.w, p.h, &p.alt, p.markup.is_some())?,
         (None, Some(image)) => pictured(image, p.w, p.h, &p.alt, p.lock_aspect),
         // Reading gives every picture its drawing, the commands a drawing or an image: a guard against a picture
         // nothing makes
@@ -1316,7 +1316,7 @@ fn float(f: &Float, res: &Definitions, cx: &Cx) -> Result<Float, GenerateError> 
             if f.text_box.is_some() && s.sp().is_none() {
                 return fail("a text box without its shape");
             }
-            Some(Box::new(drawn(s, f.image, w, h, &f.alt)?))
+            Some(Box::new(drawn(s, f.image, w, h, &f.alt, false)?))
         }
         // A text box with none is written as the writer makes one.
         (None, _) if f.text_box.is_some() => None,
@@ -1355,13 +1355,14 @@ fn paras_and_boxes<'b>(blocks: &'b [Block], out: &mut Vec<&'b Paragraph>) {
 
 /// A drawing `s` showing `image` unanchored: every shape in its tree with nothing kept as read but what the model holds
 /// as DOCX remainders (but those naming something in the package it was read from, which [`dropped`] reports), `w` by
-/// `h` points and, a picture, described by `alt`, as the drawing around it is written.
-fn drawn(s: &Shape, image: Option<ResourceId>, w: f64, h: f64, alt: &Rc<str>) -> Result<Shape, GenerateError> {
+/// `h` points and, a picture, described by `alt`, as the drawing around it is written; `vml`, its markup kept, which is
+/// written where it says what DrawingML can't.
+fn drawn(s: &Shape, image: Option<ResourceId>, w: f64, h: f64, alt: &Rc<str>, vml: bool) -> Result<Shape, GenerateError> {
     if s.pic().is_some_and(|q| q.blip.image != image) {
         return Err(GenerateError::Unsupported("a picture showing another image"));
     }
     let mut s = s.clone();
-    unanchored_shape(&mut s, 0)?;
+    unanchored_shape(&mut s, 0, vml)?;
     crate::docx::drawing::unbound(&mut s);
     s.xfrm.ext = [w, h].map(crate::drawing::units::Emu::from_pt);
     if s.pic().is_some() {
@@ -1371,8 +1372,8 @@ fn drawn(s: &Shape, image: Option<ResourceId>, w: f64, h: f64, alt: &Rc<str>) ->
 }
 
 /// `s` and every shape in its tree with nothing kept as read (`depth` groups down), once the writer writes all each
-/// holds.
-fn unanchored_shape(s: &mut Shape, depth: usize) -> Result<(), GenerateError> {
+/// holds (`vml`, a picture's markup too).
+fn unanchored_shape(s: &mut Shape, depth: usize, vml: bool) -> Result<(), GenerateError> {
     use crate::drawing::ShapeKind;
     let fail = |what| Err(GenerateError::Unsupported(what));
     if depth > MAX_SHAPE_DEPTH {
@@ -1382,7 +1383,9 @@ fn unanchored_shape(s: &mut Shape, depth: usize) -> Result<(), GenerateError> {
     match &mut s.kind {
         ShapeKind::Raw(_) => Ok(()),
         ShapeKind::Sp(sp) => {
-            if sp.text_path.is_some() {
+            // A text path only VML says, and reading keeps the markup of what it reads from VML: a guard against a
+            // drawing nothing makes
+            if sp.text_path.is_some() && !vml {
                 return fail("WordArt");
             }
             if let crate::drawing::geom::Geometry::Custom(g) = &sp.geom
@@ -1405,7 +1408,7 @@ fn unanchored_shape(s: &mut Shape, depth: usize) -> Result<(), GenerateError> {
             if g.canvas && depth > 0 {
                 return fail("a drawing canvas in a group");
             }
-            g.children.iter_mut().try_for_each(|c| unanchored_shape(c, depth + 1))
+            g.children.iter_mut().try_for_each(|c| unanchored_shape(c, depth + 1, vml))
         }
     }
 }
@@ -1577,7 +1580,8 @@ fn drawn_images<'d>(d: &'d Document, s: Option<&Shape>) -> Vec<Option<Option<&'d
     out
 }
 
-/// A picture but its image's id, its drawing's ids and its story's content (compared as the body's).
+/// A picture but its image's id, its drawing's ids, its story's content (compared as the body's) and a VML picture's
+/// markup as written.
 fn bare_picture(p: &Picture) -> Picture {
     let text = p.text.as_ref().map(|t| {
         Box::new(super::super::model::InlineText {
@@ -1585,7 +1589,7 @@ fn bare_picture(p: &Picture) -> Picture {
             ..(**t).clone()
         })
     });
-    Picture { image: None, shape: p.shape.as_deref().map(|s| Box::new(bare_shape(s))), text, ..p.clone() }
+    Picture { image: None, shape: p.shape.as_deref().map(|s| Box::new(bare_shape(s))), text, markup: None, ..p.clone() }
 }
 
 /// A float but its identity, its image's id and its drawing's ids, its place in document order (which reading gives

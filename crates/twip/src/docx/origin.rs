@@ -272,7 +272,7 @@ impl PictureOrigin for Picture {
     }
 
     fn same_but_story(&self, o: &Picture) -> bool {
-        let Picture { w, h, image, alt, lock_aspect, effect, shape, text, origin: _ } = self;
+        let Picture { w, h, image, alt, lock_aspect, effect, shape, text, markup, origin: _ } = self;
         let text = match (text, &o.text) {
             (Some(a), Some(b)) => a.id == b.id && a.text_box.same_box(&b.text_box),
             (a, b) => a.is_none() && b.is_none(),
@@ -283,6 +283,7 @@ impl PictureOrigin for Picture {
             && *alt == o.alt
             && *lock_aspect == o.lock_aspect
             && *effect == o.effect
+            && *markup == o.markup
             && crate::docx::drawing::same_shape(shape.as_deref(), o.shape.as_deref())
     }
 }
