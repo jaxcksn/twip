@@ -257,14 +257,6 @@ pub trait DefinitionsXml {
     #[cfg(test)]
     fn set_latent_xml(&mut self, raw: String) -> Result<(), StyleEditError>;
 
-    /// Adds or replaces a list definition from its `w:abstractNum` XML. Its id, or `None` when it isn't one.
-    #[cfg(test)]
-    fn set_abstract_xml(&mut self, raw: String) -> Option<i64>;
-
-    /// Adds or replaces a list from its `w:num` XML, as [`Self::set_abstract_xml`].
-    #[cfg(test)]
-    fn set_num_xml(&mut self, raw: String) -> Option<i64>;
-
     /// Adds picture bullet `id` from its `w:numPicBullet` XML, its image read through relationship `rel` at `image`.
     fn add_picture(&mut self, id: i64, raw: String, rel: String, image: crate::docx::ResourceId);
 
@@ -422,18 +414,6 @@ impl DefinitionsXml for Definitions {
         self.set_latent(LatentDef::read(parsed.ok_or(StyleEditError::Malformed)?, raw.into()))
     }
 
-    #[cfg(test)]
-    fn set_abstract_xml(&mut self, raw: String) -> Option<i64> {
-        let d = ListDefDirect::from_xml(&raw, &self.typed().numbering.cx())?;
-        Some(self.set_list_def(d).0)
-    }
-
-    #[cfg(test)]
-    fn set_num_xml(&mut self, raw: String) -> Option<i64> {
-        let d = ListDirect::from_xml(&raw, &self.typed().numbering.cx())?;
-        Some(self.set_list(d).0)
-    }
-
     fn add_picture(&mut self, id: i64, raw: String, rel: String, image: crate::docx::ResourceId) {
         let _ = rel;
         if let Some(d) = PictureDirect::from_xml(&raw, &self.typed().numbering.cx()) {
@@ -585,18 +565,6 @@ impl NumberingEdits<'_> {
     /// The typed definitions as the edits so far leave them.
     pub fn typed(&self) -> Rc<TypedDefs> {
         self.0.typed()
-    }
-
-    /// [`Definitions::set_abstract_xml`].
-    #[cfg(test)]
-    pub fn set_abstract_xml(&mut self, raw: String, _colours: &super::props::ThemeColours) -> Option<i64> {
-        self.0.set_abstract_xml(raw)
-    }
-
-    /// [`Definitions::set_num_xml`].
-    #[cfg(test)]
-    pub fn set_num_xml(&mut self, raw: String, _colours: &super::props::ThemeColours) -> Option<i64> {
-        self.0.set_num_xml(raw)
     }
 
     /// [`Definitions::add_picture`].

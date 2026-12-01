@@ -23,15 +23,9 @@ use roxmltree::Node;
 use super::as_read;
 use super::char_props::{self, RprRevisions};
 use super::definitions::ListHolders;
-#[cfg(test)]
-use super::numbering::{AbstractNum, Level, Num, Numbering, PicBullet};
 use super::para_props::{self, Owned};
 use super::prop_xml::{Compare, Out, Sink, Twips, foreign_child, push_esc, read_attr, strip, with_attr};
 use super::props::ThemeColours;
-#[cfg(test)]
-use super::props::{ParaProps as XmlParaProps, RunProps};
-#[cfg(test)]
-use super::styles::StyleOrigin;
 use super::write::props::{Cx, W_NS};
 use super::xml::{R, W, attr, attr_twips, child, children, int, on_off, on_off_str, val};
 use crate::document::authored::Authored;
@@ -1435,10 +1429,6 @@ pub trait NumberingXml: Sized {
 
     /// The namespaces to parse and write this part's elements with.
     fn cx(&self) -> Cx;
-
-    /// The XML path's numbering of the part: each element as this part writes it, read as that path reads it.
-    #[cfg(test)]
-    fn to_numbering(&self, colours: &ThemeColours) -> Numbering;
 }
 
 /// The `w:numbering` start tag of a numbering part, in its holders' origin.
@@ -1484,95 +1474,10 @@ impl NumberingXml for ListHolders {
         }
         Cx::of_xml(self.root())
     }
-
-    #[cfg(test)]
-    fn to_numbering(&self, colours: &ThemeColours) -> Numbering {
-        let cx = self.cx();
-        Numbering {
-            abstracts: self.defs.iter().map(|(k, d)| (k.0, to_abstract_num(d, colours, &cx))).collect(),
-            nums: self.lists.iter().map(|(k, l)| (k.0, to_num(l, colours, &cx))).collect(),
-            pic_bullets: self.pictures.iter().map(|(k, p)| (*k, to_pic_bullet(p, colours, &cx))).collect(),
-            root: self.root().to_string(),
-        }
-    }
-}
-
-// Conversion to the XML path's numbering
-
-#[cfg(test)]
-fn origin_of(o: DefinedIn) -> StyleOrigin {
-    match o {
-        DefinedIn::Document => StyleOrigin::Document,
-        DefinedIn::Glossary => StyleOrigin::Glossary,
-    }
 }
 
 #[cfg(test)]
-/// `l` as the XML path's level: each value as that path gives it, its paragraph and run properties as that path reads
-/// them from the `w:pPr` and `w:rPr` the level is written with.
-pub fn to_level(l: &ListLevel, colours: &ThemeColours, cx: &Cx) -> Level {
-    let xml = |key| {
-        let mut out = Out::new(cx, colours);
-        level_child_xml(&mut out, l, key, colours, cx);
-        out.s
-    };
-    let ppr = cx.parse(&xml("pPr"), |_, el| XmlParaProps::parse(Some(el), colours)).unwrap_or_default();
-    let rpr = cx.parse(&xml("rPr"), |_, el| RunProps::parse(Some(el), colours)).unwrap_or_default();
-    let name = |v: &Option<Rc<str>>| v.as_deref().map(str::to_string);
-    Level {
-        start: l.start.unwrap_or(0),
-        fmt: format_name(l.format.as_ref()).to_string(),
-        text: l.text.as_deref().unwrap_or_default().to_string(),
-        jc: jc_name(l.jc.as_ref()).to_string(),
-        suff: suffix_name(l.suffix.as_ref()).to_string(),
-        is_lgl: l.legal.unwrap_or(false),
-        restart: l.restart,
-        pstyle: name(&l.style),
-        pic_bullet: l.pic_bullet,
-        legacy: legacy_of(l),
-        ppr,
-        rpr,
-    }
-}
-
-#[cfg(test)]
-/// A definition as the XML path's, with the element it writes.
-pub fn to_abstract_num(d: &ListDefDirect, colours: &ThemeColours, cx: &Cx) -> AbstractNum {
-    let v = d.get();
-    let name = |v: &Option<Rc<str>>| v.as_deref().map(str::to_string);
-    AbstractNum {
-        levels: v.levels.iter().map(|l| l.as_ref().map(|l| to_level(l, colours, cx))).collect(),
-        num_style_link: name(&v.num_style_link),
-        style_link: name(&v.style_link),
-        multi_level_type: v.multi_level_type.as_ref().map(|m| literal_name(m, &MULTI).to_string()),
-        name: name(&v.name),
-        origin: origin_of(v.origin),
-        raw: d.xml(colours, cx).into_owned(),
-    }
-}
-
-#[cfg(test)]
-/// A list as the XML path's, with the element it writes.
-pub fn to_num(n: &ListDirect, colours: &ThemeColours, cx: &Cx) -> Num {
-    let v = n.get();
-    Num {
-        abstract_id: v.def.map_or(-1, |d| d.0),
-        start_overrides: v.overrides.iter().filter_map(|o| Some((o.level, o.start?))).collect(),
-        level_overrides: v.overrides.iter().filter_map(|o| Some((o.level, to_level(o.def.as_ref()?, colours, cx)))).collect(),
-        origin: origin_of(v.origin),
-        raw: n.xml(colours, cx).into_owned(),
-    }
-}
-
-#[cfg(test)]
-/// A picture bullet as the XML path's, with the element it writes.
-pub fn to_pic_bullet(p: &PictureDirect, colours: &ThemeColours, cx: &Cx) -> PicBullet {
-    let v = p.get();
-    PicBullet { raw: p.xml(colours, cx).into_owned(), rel: v.rel.as_deref().map(str::to_string), image: v.image }
-}
-
-#[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use crate::document::paragraph::ListJc;
     use crate::format::NumberFormat;
@@ -1581,79 +1486,6 @@ pub(crate) mod tests {
 
     fn cx() -> Cx {
         Cx::of_xml(&format!("<w:numbering {NS}>"))
-    }
-
-    /// Where the XML path's levels differ, field by field.
-    pub(crate) fn level_diff(a: &Level, b: &Level) -> Vec<&'static str> {
-        let mut d = Vec::new();
-        let mut check = |same: bool, name| {
-            if !same {
-                d.push(name);
-            }
-        };
-        check(a.start == b.start, "start");
-        check(a.fmt == b.fmt, "fmt");
-        check(a.text == b.text, "text");
-        check(a.jc == b.jc, "jc");
-        check(a.suff == b.suff, "suff");
-        check(a.is_lgl == b.is_lgl, "is_lgl");
-        check(a.restart == b.restart, "restart");
-        check(a.pstyle == b.pstyle, "pstyle");
-        check(a.pic_bullet == b.pic_bullet, "pic_bullet");
-        check(a.legacy == b.legacy, "legacy");
-        check(a.ppr == b.ppr, "ppr");
-        check(a.rpr == b.rpr, "rpr");
-        d
-    }
-
-    /// Where the XML path's definitions differ (their XML too, when `raw`).
-    pub(crate) fn abstract_diff(a: &AbstractNum, b: &AbstractNum, raw: bool) -> Vec<String> {
-        let mut d = Vec::new();
-        if a.levels.len() != b.levels.len() {
-            d.push("levels".to_string());
-        }
-        for (k, (x, y)) in a.levels.iter().zip(&b.levels).enumerate() {
-            match (x, y) {
-                (Some(x), Some(y)) => d.extend(level_diff(x, y).into_iter().map(|f| format!("level {k}: {f}"))),
-                (None, None) => {}
-                _ => d.push(format!("level {k}")),
-            }
-        }
-        let fields = [
-            (a.num_style_link == b.num_style_link, "num_style_link"),
-            (a.style_link == b.style_link, "style_link"),
-            (a.multi_level_type == b.multi_level_type, "multi_level_type"),
-            (a.name == b.name, "name"),
-            (a.origin == b.origin, "origin"),
-            (!raw || a.raw == b.raw, "raw"),
-        ];
-        d.extend(fields.into_iter().filter(|f| !f.0).map(|f| f.1.to_string()));
-        d
-    }
-
-    /// Where the XML path's lists differ (their XML too, when `raw`).
-    pub(crate) fn num_diff(a: &Num, b: &Num, raw: bool) -> Vec<String> {
-        let mut d = Vec::new();
-        let fields = [
-            (a.abstract_id == b.abstract_id, "abstract_id"),
-            (a.start_overrides == b.start_overrides, "start_overrides"),
-            (a.origin == b.origin, "origin"),
-            (!raw || a.raw == b.raw, "raw"),
-        ];
-        d.extend(fields.into_iter().filter(|f| !f.0).map(|f| f.1.to_string()));
-        let mut keys: Vec<&i64> = a.level_overrides.keys().collect();
-        keys.sort();
-        let mut other: Vec<&i64> = b.level_overrides.keys().collect();
-        other.sort();
-        if keys != other {
-            d.push("level_overrides".to_string());
-        }
-        for k in keys {
-            if let (Some(x), Some(y)) = (a.level_overrides.get(k), b.level_overrides.get(k)) {
-                d.extend(level_diff(x, y).into_iter().map(|f| format!("override {k}: {f}")));
-            }
-        }
-        d
     }
 
     fn def(x: &str) -> ListDefDirect {

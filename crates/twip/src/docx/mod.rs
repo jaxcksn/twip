@@ -2,8 +2,6 @@
 
 pub(crate) mod anchor;
 pub mod as_read;
-#[cfg(test)]
-pub mod baseline;
 pub mod binding;
 pub mod blank;
 pub mod char_props;
@@ -23,7 +21,6 @@ pub mod image;
 pub mod line_style;
 pub mod list_xml;
 pub mod model;
-pub mod numbering;
 pub(crate) mod origin;
 pub mod package;
 pub mod page_borders;
@@ -34,14 +31,11 @@ mod prop_xml;
 pub mod properties;
 pub mod props;
 mod reader;
-#[cfg(test)]
-pub mod resolve;
 pub mod review;
 pub mod run_xml;
 pub mod section;
 mod session;
 pub mod style_xml;
-pub mod styles;
 pub mod table_props;
 pub mod watermark;
 pub mod xml;

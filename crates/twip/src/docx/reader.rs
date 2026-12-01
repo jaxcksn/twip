@@ -388,46 +388,6 @@ impl Base {
     }
 }
 
-/// The XML path's resolver of the package `bytes`, read from its parts apart from the typed definitions: the
-/// baseline the typed cascade is checked against.
-#[cfg(test)]
-pub fn frozen_resolver(bytes: &[u8]) -> Option<super::resolve::Resolver> {
-    use super::numbering::Numbering;
-    use super::styles::Styles;
-    let zip = zip::ZipArchive::new(Cursor::new(bytes.to_vec())).ok()?;
-    let mut pkg = Package { zip, budget: PACKAGE_BUDGET };
-    let root_rels = pkg.rels("");
-    let main = root_rels.values().find(|(k, _)| k == "officeDocument").map(|(_, t)| t.clone()).unwrap_or_else(|| "word/document.xml".into());
-    let rels = pkg.rels(&main);
-    let part_of = |kind: &str| rels.values().find(|(k, _)| k == kind).map(|(_, t)| t.clone());
-    let theme_xml = part_of("theme").and_then(|p| pkg.read_str(&p));
-    let theme = theme_fonts(theme_xml.as_deref());
-    let drawing_theme = crate::docx::drawing::theme::theme(theme_xml.as_deref());
-    let settings_xml = part_of("settings").and_then(|p| pkg.read_str(&p));
-    let settings = read_settings(settings_xml.as_deref());
-    let settings_tree = settings_xml.as_deref().and_then(|x| roxmltree::Document::parse(x).ok());
-    let colour_map = crate::docx::drawing::theme::colour_map(settings_tree.as_ref().map(|d| d.root_element()));
-    let colours = ThemeColours::new(&drawing_theme, &colour_map);
-    let mut styles = Styles::parse(part_of("styles").and_then(|p| pkg.read_str(&p)).as_deref(), colours);
-    let mut numbering = Numbering::parse(part_of("numbering").and_then(|p| pkg.read_str(&p)).as_deref(), &colours);
-    if let Some(path) = part_of("glossaryDocument") {
-        let grels = pkg.rels(&path);
-        let mut gpart = |kind: &str| grels.values().find(|(k, _)| k == kind).and_then(|(_, t)| pkg.read_str(t));
-        let (gs, gn) = (gpart("styles"), gpart("numbering"));
-        let gstyles = gs.as_deref().map_or_else(Styles::default, |x| Styles::parse(Some(x), colours));
-        super::glossary::merge_tables(&mut styles, &mut numbering, gstyles, Numbering::parse(gn.as_deref(), &colours));
-    }
-    styles.compat = settings.compat();
-    styles.word2002_rules = styles.compat == Compat::Legacy && settings.policy.use_word2002_table_style_rules;
-    styles.open_type = styles.compat == Compat::Generic || settings.policy.enable_open_type_features;
-    styles.cell_size_rules = styles.compat == Compat::Legacy && !settings.policy.override_table_style_font_size_and_justification;
-    let fonts = part_of("fontTable").and_then(|p| pkg.read_str(&p)).map(|x| super::font_table::parse(&x)).unwrap_or_default();
-    let mut res = super::resolve::Resolver::new(styles, numbering, theme);
-    res.categories = Rc::new(super::font_table::categories(&fonts));
-    res.divisions = Rc::new(read_divs(part_of("webSettings").and_then(|p| pkg.read_str(&p)).as_deref(), &colours));
-    Some(res)
-}
-
 fn read_with(bytes: &[u8], editable: bool, now: i64) -> Result<(Document, Session), String> {
     read_nested(bytes, editable, now, &mut PACKAGE_BUDGET.clone(), 0)
 }

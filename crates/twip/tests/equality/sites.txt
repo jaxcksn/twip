@@ -32,11 +32,6 @@ A	crates/twip/src/docx/origin.rs	earlier_as_read	Rc<[Foreign]>	let same = r.prev
 L	crates/twip/src/docx/origin.rs	same_but_story	Option<Rc<Foreign>>	&& *markup == o.markup
 L	crates/twip/src/docx/origin.rs	same_but_story	Option<Rc<Foreign>>	&& *markup == o.markup (2)
 L	crates/twip/src/docx/origin.rs	same_but_story	Vec<GroupPart>	&& *parts == o.parts
-L	crates/twip/src/docx/resolve.rs	check	ParaStyle	assert_eq!(*p.style, r.style, "{what}: paragraph {:?}", p.id);
-L	crates/twip/src/docx/resolve.rs	check	RunStyle	assert_eq!(**run, *res.rerun(&r.base, run, cx), "{what}: run {t:?} of {:?}", p.id);
-L	crates/twip/src/docx/resolve.rs	check	RunStyle	assert_eq!(*p.mark, mark, "{what}: the mark of {:?}", p.id);
-L	crates/twip/src/docx/resolve.rs	para_again	ParaStyle	if previous == *c.previous { c.clone() } else { Rc::new(ParaChange { previous: Rc::new(previous), ..(**c).clone() }) }
-L	crates/twip/src/docx/resolve.rs	rerun_xml	Rc<RunStyle>	if previous == f.previous { f.clone() } else { Rc::new(FormatChange { previous, ..(**f).clone() }) }
 L	crates/twip/src/docx/write/drawing.rs	a_written_reflection_reads_as_it_was	EffectList	assert_eq!(read(&written), e);
 L	crates/twip/src/docx/write/drawing.rs	new_shapes_save_as_they_were_made	ShapeKind<Origin>	assert_eq!(back.kind, shape.kind);
 L	crates/twip/src/docx/write/drawing.rs	props_edits	&Option<EffectList>	if ea != eb {

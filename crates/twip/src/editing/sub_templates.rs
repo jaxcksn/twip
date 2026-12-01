@@ -748,11 +748,7 @@ impl Editor {
         let r = Rc::make_mut(&mut next);
         let ours = res.cascade();
         let free = (&*ours.lists, &self.docx.added_lists[..]);
-        #[cfg(test)]
-        let was = r.clone();
         let nums = copy_lists(r, &theirs, &used, free);
-        #[cfg(test)]
-        xml_route::check(was, r, &theirs, &used, free, &self.cx(), &nums);
         let nums = nums.0;
         if nums.is_empty() {
             return Ok(());
@@ -1199,77 +1195,4 @@ pub fn rules(field_type: &str, category: &str) -> crate::api::command::Command {
     crate::api::command::Command::SetSubTemplateRules(SubTemplateRules {
         rules: vec![ReferenceRule { field_type: field_type.into(), argument: None, category: category.into(), gallery: None }],
     })
-}
-
-/// Copying an imported document's lists by rewriting their XML, as they were copied before they were copied typed:
-/// each copy made typed is made this way too and the two compared.
-#[cfg(test)]
-mod xml_route {
-    use super::*;
-    use crate::docx::definitions::DefinitionsXml;
-    use crate::docx::write::props::{Cx, Props};
-
-    /// [`copy_lists`] over the definitions' XML, the document's main part's namespaces `cx` reading it; with `rebind`,
-    /// their own part's reading it, and each element declaring the namespaces it has there that this document's
-    /// numbering part lacks.
-    fn apply(r: &mut Definitions, theirs: &TypedDefs, used: &[i64], free: Free, cx: &Cx, rebind: bool) -> (HashMap<i64, i64>, HashMap<i64, i64>) {
-        let (there, here) = (theirs.numbering.cx(), r.typed().numbering.cx());
-        let cx = if rebind { &there } else { cx };
-        let w = cx.w.clone();
-        let rebound = |raw: String| if rebind { super::super::import::xml_route::rebound(&raw, &there, &here).unwrap_or(raw) } else { raw };
-        let (mut abstract_ids, mut num_ids) = super::super::lists::free_ids(free.0, free.1);
-        let (mut nums, mut abstracts) = (HashMap::new(), HashMap::new());
-        for &n in used {
-            let Some(num_def) = def_of(theirs, n) else { continue };
-            let (Some(num), Some(a)) = (theirs.list_xml(n), theirs.def_xml(num_def)) else { continue };
-            if own_list(r, n, &num, &a) {
-                continue;
-            }
-            let to_abstract = match abstracts.get(&num_def) {
-                Some(&id) => id,
-                None => {
-                    let id = abstract_ids.next().unwrap_or(0);
-                    let mut el = Props::parse(Some(&a), "abstractNum", cx);
-                    el.set_own("abstractNumId", &id.to_string(), cx);
-                    r.set_abstract_xml(rebound(el.xml().unwrap_or_else(|| a.to_string())));
-                    abstracts.insert(num_def, id);
-                    id
-                }
-            };
-            let to = num_ids.next().unwrap_or(1);
-            let mut el = Props::parse(Some(&num), "num", cx);
-            el.set_own("numId", &to.to_string(), cx);
-            el.set("abstractNumId", format!("<{w}abstractNumId {w}val=\"{to_abstract}\"/>"));
-            r.set_num_xml(rebound(el.xml().unwrap_or_else(|| num.to_string())));
-            nums.insert(n, to);
-        }
-        (nums, abstracts)
-    }
-
-    /// The copy made over the XML from `was`, the definitions before it, set against `r` and `typed`, the typed
-    /// route's: the same ids taken, and each definition and list compared.
-    pub(super) fn check(
-        was: Definitions,
-        r: &Definitions,
-        theirs: &TypedDefs,
-        used: &[i64],
-        free: Free,
-        cx: &Cx,
-        typed: &(HashMap<i64, i64>, HashMap<i64, i64>),
-    ) {
-        use super::super::import::xml_route;
-        // Elements whose XML doesn't read under the main part's or this document's numbering part's namespaces: the XML
-        // route set a definition under its id there, or none, its lists numbering with none
-        let here = r.typed().numbering.cx();
-        let reads = |x: &str| cx.parse(x, |_, _| ()).is_some() && here.parse(x, |_, _| ()).is_some();
-        let xml = |n: i64| [theirs.list_xml(n), def_of(theirs, n).and_then(|d| theirs.def_xml(d))].into_iter().flatten();
-        let unread: Vec<String> = used.iter().flat_map(|n| xml(*n)).filter(|x| !reads(x)).map(|x| x.into_owned()).collect();
-        if let Some(first) = unread.first() {
-            xml_route::refused(&format!("elements ({})", unread.len()), first.clone());
-        }
-        let mut old = was;
-        let got = apply(&mut old, theirs, used, free, cx, !unread.is_empty());
-        assert_eq!(&got, typed, "the same ids taken");
-        xml_route::compare_parts(&old, r, &[], &got.0, &got.1);
-    }
 }

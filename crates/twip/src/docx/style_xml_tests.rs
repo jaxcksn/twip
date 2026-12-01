@@ -6,11 +6,10 @@ use super::char_props::tests::lost;
 use super::definitions::StyleHolders;
 use super::props::ThemeColours;
 use super::style_xml::{self as sx, DefaultsDef, LatentDef, StyleDef, StylesPart};
-use super::styles::{self, Styles};
 use super::write::props::Cx;
 use super::xml::W;
 use crate::docx::style_xml::StyleXml;
-use crate::format::cascade::{Cascade, Rules, TableRegion};
+use crate::format::cascade::{Cascade, Rules};
 use crate::format::{Color, Defaults, ParaProp, ParaSet, RegionKind, StyleKind, StyleProp, StyleSet};
 
 const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:x="urn:x""#;
@@ -117,122 +116,6 @@ fn edits(s: &crate::format::Style, raw: &str, cx: &Cx, colours: &ThemeColours, w
         }
         check(held.edited(q, &set), "regions");
     }
-}
-
-/// What the conversion checked.
-#[derive(Default, Debug)]
-pub(crate) struct SheetCounts {
-    pub(crate) styles: usize,
-    pub(crate) table_styles: usize,
-    pub(crate) regions: usize,
-    pub(crate) frozen: usize,
-    pub(crate) run_defaults: usize,
-    pub(crate) exceptions: usize,
-}
-
-fn region_matches(a: &styles::Region, b: &styles::Region, what: &str) {
-    assert_eq!(a.ppr, b.ppr, "{what}: paragraph properties");
-    assert_eq!(a.rpr, b.rpr, "{what}: run properties");
-    assert_eq!(a.tbl, b.tbl, "{what}: table properties");
-    assert_eq!(a.tc, b.tc, "{what}: cell properties");
-    assert_eq!(a.tr, b.tr, "{what}: row properties");
-    assert_eq!(a.size_over_normal, b.size_over_normal, "{what}: size over Normal");
-    assert_eq!(a.sets_text, b.sets_text, "{what}: sets text");
-    assert_eq!(a.mark_at_style, b.mark_at_style, "{what}: mark at the style's size");
-}
-
-fn style_matches(a: &styles::Style, b: &styles::Style, what: &str) {
-    let fields = |s: &styles::Style| {
-        (s.id.clone(), s.name.clone(), s.aliases.clone(), s.quick, s.kind, s.based_on.clone(), s.next.clone(), s.default, s.link.clone(), s.priority)
-    };
-    assert_eq!(fields(a), fields(b), "{what}: fields");
-    assert_eq!((a.meta, a.custom, a.origin, a.frozen, a.order), (b.meta, b.custom, b.origin, b.frozen, b.order), "{what}: flags");
-    assert_eq!(a.raw, b.raw, "{what}: as written");
-    region_matches(&a.base, &b.base, &format!("{what}: base"));
-    let keys = |s: &styles::Style| {
-        let mut k: Vec<String> = s.regions.keys().cloned().collect();
-        k.sort();
-        k
-    };
-    assert_eq!(keys(a), keys(b), "{what}: regions");
-    for (k, r) in &a.regions {
-        region_matches(r, &b.regions[k], &format!("{what}: {k}"));
-    }
-}
-
-/// `typed`, a styles part read by the typed reader, converts to what the XML path's reader holds of the same part.
-pub(crate) fn sheet_matches(frozen: &Styles, typed: &StyleHolders, colours: &ThemeColours, what: &str) -> SheetCounts {
-    let sheet = &typed.sheet;
-    let cx = typed.cx();
-    let mut ids: Vec<&String> = frozen.by_id.keys().collect();
-    ids.sort();
-    let mut typed_ids: Vec<String> = sheet.styles.keys().map(|k| k.to_string()).collect();
-    typed_ids.sort();
-    assert_eq!(ids.iter().map(|s| s.to_string()).collect::<Vec<_>>(), typed_ids, "{what}: style ids");
-    let mut n = SheetCounts::default();
-    for id in ids {
-        let e = &sheet.styles[id.as_str()];
-        let held = &typed.styles[id.as_str()];
-        assert!(Rc::ptr_eq(&e.style, held.get()), "{what}: {id}: the sheet's style is its holder's");
-        let mut converted = sx::frozen_style(e, &held.xml(colours, &cx), colours);
-        let was = &frozen.by_id[id];
-        if converted.raw != was.raw {
-            // Rewritten otherwise by an edit: alike
-            let again = cx.parse(&was.raw, |_, el| sx::parse(el)).flatten();
-            assert_eq!(again.as_ref(), Some(&*e.style), "{what}: {id}: written as {} where the XML path writes {}", converted.raw, was.raw);
-            let written = cx.parse(&converted.raw, |_, el| sx::parse(el)).flatten();
-            assert_eq!(written.as_ref(), Some(&*e.style), "{what}: {id}: written as {}, which reads otherwise", converted.raw);
-            converted.raw.clone_from(&was.raw);
-        }
-        style_matches(&converted, was, &format!("{what}: {id}"));
-        n.styles += 1;
-        n.regions += e.style.regions.len();
-        n.table_styles += usize::from(e.style.kind == StyleKind::Table);
-        n.frozen += usize::from(e.frozen);
-        n.run_defaults += usize::from(e.word_run_defaults);
-    }
-    let text = |v: &Option<Rc<str>>| v.as_deref().map(str::to_string);
-    assert_eq!(sheet.paragraph_order.iter().map(|s| s.to_string()).collect::<Vec<_>>(), frozen.paragraph_order, "{what}: paragraph order");
-    assert_eq!(text(&sheet.default_paragraph), frozen.default_paragraph, "{what}: default paragraph style");
-    assert_eq!(text(&sheet.default_table), frozen.default_table, "{what}: default table style");
-    let (rpr, ppr) = sx::frozen_defaults(sheet.defaults.as_deref(), colours);
-    assert_eq!(rpr, frozen.doc_rpr, "{what}: run defaults");
-    assert_eq!(ppr, frozen.doc_ppr, "{what}: paragraph defaults");
-    let defaults_raw = typed.defaults.as_ref().map(|d| d.xml(colours, &cx).into_owned());
-    assert_eq!(defaults_raw, frozen.defaults_raw, "{what}: defaults as written");
-    let latent_raw = typed.latent.as_ref().map(|d| d.xml(colours, &cx));
-    assert_eq!(sx::frozen_latent(sheet.latent.as_deref(), latent_raw.as_deref()), frozen.latent, "{what}: latent styles");
-    n.exceptions += frozen.latent.exceptions.len();
-    assert_eq!(typed.root(), frozen.root, "{what}: root");
-    n
-}
-
-/// A typed table style region as the XML path holds it; a cell's text flow as Word writes it.
-pub(crate) fn region_as_read(r: &TableRegion, colours: &ThemeColours) -> styles::Region {
-    use super::table_props as tp;
-    styles::Region {
-        ppr: super::para_props::to_para_props(&r.format.para, colours),
-        rpr: super::char_props::to_run_props(&r.format.char, colours),
-        tbl: tp::tbl_props(&r.format.table, colours),
-        tc: tp::tc_props(&r.format.cell, colours),
-        tr: tp::tr_props(&r.format.row),
-        size_over_normal: r.size_over_normal,
-        sets_text: false,
-        mark_at_style: r.mark_at_style,
-    }
-}
-
-pub(crate) fn regions_match(frozen: &styles::Region, typed: &TableRegion, colours: &ThemeColours, what: &str) {
-    use super::table_props as tp;
-    let mut frozen = frozen.clone();
-    frozen.tc.text_direction = frozen.tc.text_direction.as_deref().map(|v| tp::flow_literal(super::model::text_flow(v)).to_string());
-    let typed = region_as_read(typed, colours);
-    assert_eq!(typed.ppr, frozen.ppr, "{what}: paragraph properties");
-    assert_eq!(typed.rpr, frozen.rpr, "{what}: run properties");
-    assert_eq!(typed.tbl, frozen.tbl, "{what}: table properties");
-    assert_eq!(typed.tc, frozen.tc, "{what}: cell properties");
-    assert_eq!(typed.tr, frozen.tr, "{what}: row properties");
-    assert_eq!((typed.size_over_normal, typed.mark_at_style), (frozen.size_over_normal, frozen.mark_at_style), "{what}: cell sizes");
 }
 
 // The reader's rules

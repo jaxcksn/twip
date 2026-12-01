@@ -1186,7 +1186,7 @@ pub struct ListLabel {
     pub suff: ListSuffix,
     /// A picture bullet's image (a resource in [`Document::images`]), drawn instead of the text.
     pub picture: Option<ResourceId>,
-    /// A legacy level's space and indent (the DOCX adapter's `numbering::Level::legacy`).
+    /// A legacy level's space and indent (the DOCX adapter's `list_xml::legacy_of`).
     pub legacy: Option<(f64, f64)>,
 }
 
