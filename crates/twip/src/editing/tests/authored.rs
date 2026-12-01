@@ -3088,16 +3088,24 @@ fn with_namespaces(body: &str) -> Vec<u8> {
     crate::docx::write::repackage(&src, &[("word/document.xml".into(), xml.into_bytes())], zip::CompressionMethod::Deflated).expect("repackages")
 }
 
-/// Content controls holding what the model keeps as read: a date control whose kind element and settings in other
-/// namespaces (bound by the part's root) the typed settings don't write, its content's formatting an unmodelled
-/// child; a citation; a bibliography and an equation around paragraphs; and custom XML elements, in a paragraph and
+/// Content controls holding what the model keeps as read: a date control whose kind element the typed settings don't
+/// write and a setting in another namespace (bound by the part's root), its content's formatting unmodelled children
+/// (one in another namespace); a citation; a bibliography and an equation around paragraphs; and custom XML elements, in a paragraph and
 /// around one.
 fn with_kept_controls() -> Editor {
+    let mut e = Editor::open(&with_namespaces(&kept_controls_body().replace(r#" w:uri="urn:invoice""#, "")), fonts()).expect("reads");
+    e.complete(fonts());
+    e
+}
+
+/// The body [`with_kept_controls`] reads, its custom XML element in a paragraph in a namespace (`urn:invoice`, which the
+/// schema check's validator doesn't take).
+fn kept_controls_body() -> String {
     let body = concat!(
-        r#"<w:p><w:r><w:t xml:space="preserve">Due </w:t></w:r><w:sdt><w:sdtPr><w:rPr><x:mark x:v="1"/><w:b/></w:rPr><w:alias w:val="Due"/>"#,
-        r#"<w:tag w:val="due"/><w:id w:val="41"/><w:label w:val="3"/><w:tabIndex w:val="2"/><x:note x:v="kept"/><w15:webExtensionLinked/>"#,
-        r#"<w:date w:fullDate="2026-01-01T00:00:00Z"><w:dateFormat w:val="M/d/yyyy"/><w:lid w:val="en-US"/><w:storeMappedDataAs w:val="dateTime"/>"#,
-        r#"<w:calendar w:val="gregorian"/><x:era x:v="none"/></w:date></w:sdtPr><w:sdtContent><w:r><w:rPr><w:b/></w:rPr><w:t>1/1/2026</w:t></w:r>"#,
+        r#"<w:p><w:r><w:t xml:space="preserve">Due </w:t></w:r><w:sdt><w:sdtPr><w:rPr><w:b/><w:webHidden/><w14:props3d w14:extrusionH="0"/></w:rPr>"#,
+        r#"<w:alias w:val="Due"/><w:tag w:val="due"/><w:id w:val="41"/><w15:webExtensionLinked/>"#,
+        r#"<w:date w:fullDate="2026-01-01T00:00:00Z"><w:dateFormat w:val="M/d/yyyy"/><w:lid w:val="en-US"/><w:storeMappedDataAs w:val="date"/>"#,
+        r#"<w:calendar w:val="hijri"/></w:date></w:sdtPr><w:sdtContent><w:r><w:rPr><w:b/></w:rPr><w:t>1/1/2026</w:t></w:r>"#,
         r#"</w:sdtContent></w:sdt><w:r><w:t xml:space="preserve"> as </w:t></w:r><w:sdt><w:sdtPr><w:id w:val="42"/><w:citation/></w:sdtPr>"#,
         r#"<w:sdtContent><w:r><w:t>(Ada 1843)</w:t></w:r></w:sdtContent></w:sdt><w:r><w:t xml:space="preserve"> for </w:t></w:r>"#,
         r#"<w:customXml w:uri="urn:invoice" w:element="total"><w:customXmlPr><w:placeholder w:val="Total"/>"#,
@@ -3106,9 +3114,7 @@ fn with_kept_controls() -> Editor {
         r#"<w:sdt><w:sdtPr><w:id w:val="44"/><w:equation/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>E = mc</w:t></w:r></w:p></w:sdtContent></w:sdt>"#,
         r#"<w:customXml w:element="note"><w:p><w:r><w:t>A noted paragraph</w:t></w:r></w:p></w:customXml><w:p/>"#,
     );
-    let mut e = Editor::open(&with_namespaces(body), fonts()).expect("reads");
-    e.complete(fonts());
-    e
+    body.to_string()
 }
 
 /// The built document with content controls holding what the model keeps as read, generated: the schema check
@@ -3152,11 +3158,16 @@ fn kept_controls(d: &Document) -> Vec<String> {
 /// content the typed properties don't model; and so do read fixtures with such controls.
 #[test]
 fn kept_controls_generate_a_package_that_reads_back_the_same() {
-    let mut e = with_kept_controls();
+    let mut e = Editor::open(&with_namespaces(&kept_controls_body()), fonts()).expect("reads");
+    e.complete(fonts());
     let kept = kept_controls(e.document());
     assert_eq!(kept.len(), 6, "{kept:#?}");
-    assert!(kept[0].contains("webExtensionLinked") && kept[0].contains("{urn:x}note") && kept[0].contains("{urn:x}era"), "{}", kept[0]);
-    assert!(kept[0].contains(r#"local: "mark""#), "its content's formatting, unmodelled: {}", kept[0]);
+    assert!(kept[0].contains("webExtensionLinked") && kept[0].contains("hijri"), "{}", kept[0]);
+    assert!(
+        kept[0].contains(r#"local: "webHidden""#) && kept[0].contains(r#"local: "props3d""#),
+        "its content's formatting, unmodelled: {}",
+        kept[0]
+    );
     let bytes = crate::docx::write::generate(e.document()).expect("generates");
     let mut back = Editor::open(&bytes, fonts()).expect("reads back");
     assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
@@ -3177,7 +3188,7 @@ fn kept_controls_generate_a_package_that_reads_back_the_same() {
 }
 
 /// The commented document, each comment's extensible data holding more than its durable id and date (an intelligent
-/// placeholder flag, an extension list under another prefix), and document protection as Word 2010 writes it (its
+/// placeholder flag) under another prefix, and document protection as Word 2010 writes it (its
 /// password hashed as the legacy attributes name it, with its provider and algorithm class).
 fn with_kept_review() -> Editor {
     use crate::docx::review::PasswordHash;
@@ -3186,9 +3197,7 @@ fn with_kept_review() -> Editor {
     let cex = "http://schemas.microsoft.com/office/word/2018/wordml/cex";
     for (k, c) in doc.comments.by_id.values_mut().enumerate() {
         let d = *c.durable_id.get_or_insert(0x2A00_0000 + k as u32);
-        let payload = format!(
-            r#"<x:commentExtensible x:durableId="{d:08X}" x:intelligentPlaceholder="1"><x:extLst><x:ext x:uri="urn:x"/></x:extLst></x:commentExtensible>"#
-        );
+        let payload = format!(r#"<x:commentExtensible x:durableId="{d:08X}" x:intelligentPlaceholder="1"/>"#);
         let bindings: Rc<[(Rc<str>, Rc<str>)]> = Rc::from([(Rc::from("x"), Rc::from(cex))]);
         c.extensible = Some(crate::docx::model::Foreign {
             format: crate::docx::foreign::DOCX,
