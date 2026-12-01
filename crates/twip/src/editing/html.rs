@@ -1181,6 +1181,7 @@ impl Editor {
                 effect: [0.0; 4],
                 shape: Some(Box::new(shape)),
                 text: None,
+                markup: None,
                 origin: crate::docx::Origin::NONE,
             },
             run.clone(),

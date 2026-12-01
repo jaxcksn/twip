@@ -787,6 +787,7 @@ impl Editor {
                         effect: [0.0; 4],
                         shape: shape.clone(),
                         text: None,
+                        markup: None,
                         origin: crate::docx::Origin::NONE,
                     },
                     run,
@@ -1385,6 +1386,7 @@ impl Editor {
             effect: fl.effect,
             shape: fl.shape.clone(),
             text,
+            markup: None,
             origin: crate::docx::Origin::NONE,
         };
         let with = vec![Inline::Picture(pic, run.clone())];

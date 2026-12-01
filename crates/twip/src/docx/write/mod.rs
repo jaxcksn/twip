@@ -5981,52 +5981,12 @@ impl Saver<'_, '_> {
     /// ([`drawing::vml_patch`]). `None` for a watermark, a float without markup, one naming more of its package, or
     /// one whose edits VML can't say (written as DrawingML).
     fn vml_float_xml(&self, f: &Float) -> Option<String> {
-        use crate::drawing::paint::Fill;
-        const O: &str = "urn:schemas-microsoft-com:office:office";
         let m = f.markup.as_deref().filter(|_| f.vml && !super::watermark::is(f))?;
-        let decls: Vec<(String, String)> = m.bindings.iter().map(|(p, u)| (p.to_string(), u.to_string())).collect();
-        let text = super::foreign::declaring(m, &decls).map_or_else(|| m.payload.to_string(), |d| d.payload.to_string());
-        // Each relationship it names, as the image the model holds there
-        let shape = f.shape.as_deref();
-        let blip = |fill: Option<&Fill>| if let Some(Fill::Blip(b)) = fill { b.image } else { None };
-        let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-        {
-            let dom = roxmltree::Document::parse(&text).ok()?;
-            for n in dom.descendants().filter(roxmltree::Node::is_element) {
-                for a in n.attributes() {
-                    let bound = a.namespace() == Some(R) || (a.namespace() == Some(O) && a.name() == "relid");
-                    if !bound {
-                        continue;
-                    }
-                    let image = match n.tag_name().name() {
-                        "imagedata" => shape.and_then(|s| s.pic()).and_then(|p| p.blip.image).or(f.image),
-                        "fill" => blip(shape.and_then(|s| s.sp()).and_then(|s| s.fill.as_ref())),
-                        "stroke" => blip(shape.and_then(|s| s.sp()).and_then(|s| s.line.as_ref()).and_then(|l| l.fill.as_ref())),
-                        _ => None,
-                    }?;
-                    edits.push((a.range_value(), format!("{NEW_IMAGE}{}", image.0)));
-                }
-            }
-        }
-        // Its story's content
-        if let Some(tb) = &f.text_box {
-            let blocks = self.nested_blocks(&tb.blocks).ok()?;
-            edits.extend(box_contents(&text).into_iter().map(|r| (r, blocks.clone())));
-        }
-        let text = drawing::apply(&text, edits);
+        let text = self.vml_markup(m, f.shape.as_deref(), f.image, f.text_box.as_ref())?;
         // The float its markup reads as, for its edits since
-        struct Images;
-        impl crate::docx::drawing::read::Source for Images {
-            fn image(&mut self, rid: &str) -> Option<crate::docx::ResourceId> {
-                rid.strip_prefix(NEW_IMAGE)?.parse().ok().map(crate::docx::ResourceId)
-            }
-            fn diagram(&mut self, _: &str) -> Option<crate::drawing::Shape> {
-                None
-            }
-        }
         let was = {
             let dom = roxmltree::Document::parse(&text).ok()?;
-            let mut ctx = crate::docx::drawing::read::Ctx { source: &mut Images, unknown_presets: Vec::new() };
+            let mut ctx = crate::docx::drawing::read::Ctx { source: &mut MarkupImages, unknown_presets: Vec::new() };
             let v = crate::docx::drawing::vml::read(dom.root_element(), &mut ctx)?;
             let st = &v.style;
             let twips = |v: f64| (v * 20.0 + 0.5 + 1e-7).floor() / 20.0;
@@ -6043,6 +6003,82 @@ impl Saver<'_, '_> {
             }
         };
         drawing::vml_patch(&text, &was, f)
+    }
+
+    /// A picture with no source read from VML whose drawing says what DrawingML can't (a text path): its markup as
+    /// [`Self::vml_markup`] writes it, patched with what changed since as a VML picture's edits are
+    /// ([`drawing::vml_picture_patch`]). `None` for any other, or one whose edits VML can't say.
+    fn vml_picture_xml(&self, p: &Picture) -> Option<String> {
+        let (m, shape) = (p.markup.as_deref()?, p.shape.as_deref()?);
+        if !shape.walk().iter().any(|(_, s)| s.sp().is_some_and(|sp| sp.text_path.is_some())) {
+            return None;
+        }
+        let text = self.vml_markup(m, Some(shape), p.image, p.text.as_ref().map(|t| &t.text_box))?;
+        // The drawing its markup reads as, for its edits since
+        let was = {
+            let dom = roxmltree::Document::parse(&text).ok()?;
+            let mut ctx = crate::docx::drawing::read::Ctx { source: &mut MarkupImages, unknown_presets: Vec::new() };
+            let v = crate::docx::drawing::vml::read(dom.root_element(), &mut ctx)?;
+            let mut was = v.shape;
+            was.xfrm.ext = [v.style.w, v.style.h].map(crate::drawing::units::Emu::from_pt);
+            was
+        };
+        drawing::vml_picture_patch(&text, Some(&was), Some(shape), p.w, p.h)
+    }
+
+    /// VML markup `m` with no source (pasted, or generated), its bindings declared, naming the images the model holds
+    /// by new relationships (its picture's, `shape`'s or `image`; its fill's and line's), its story `story` written from
+    /// the model. `None` when it names more of its package.
+    fn vml_markup(
+        &self,
+        m: &crate::docx::model::Foreign,
+        shape: Option<&crate::drawing::Shape>,
+        image: Option<crate::docx::ResourceId>,
+        story: Option<&crate::docx::model::TextBox>,
+    ) -> Option<String> {
+        use crate::drawing::paint::Fill;
+        const O: &str = "urn:schemas-microsoft-com:office:office";
+        let decls: Vec<(String, String)> = m.bindings.iter().map(|(p, u)| (p.to_string(), u.to_string())).collect();
+        let text = super::foreign::declaring(m, &decls).map_or_else(|| m.payload.to_string(), |d| d.payload.to_string());
+        // Each relationship it names, as the image the model holds there
+        let blip = |fill: Option<&Fill>| if let Some(Fill::Blip(b)) = fill { b.image } else { None };
+        let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+        {
+            let dom = roxmltree::Document::parse(&text).ok()?;
+            for n in dom.descendants().filter(roxmltree::Node::is_element) {
+                for a in n.attributes() {
+                    let bound = a.namespace() == Some(R) || (a.namespace() == Some(O) && a.name() == "relid");
+                    if !bound {
+                        continue;
+                    }
+                    let image = match n.tag_name().name() {
+                        "imagedata" => shape.and_then(|s| s.pic()).and_then(|p| p.blip.image).or(image),
+                        "fill" => blip(shape.and_then(|s| s.sp()).and_then(|s| s.fill.as_ref())),
+                        "stroke" => blip(shape.and_then(|s| s.sp()).and_then(|s| s.line.as_ref()).and_then(|l| l.fill.as_ref())),
+                        _ => None,
+                    }?;
+                    edits.push((a.range_value(), format!("{NEW_IMAGE}{}", image.0)));
+                }
+            }
+        }
+        // Its story's content
+        if let Some(tb) = story {
+            let blocks = self.nested_blocks(&tb.blocks).ok()?;
+            edits.extend(box_contents(&text).into_iter().map(|r| (r, blocks.clone())));
+        }
+        Some(drawing::apply(&text, edits))
+    }
+}
+
+/// The images VML markup written with no source names: each by its id in [`Document::images`].
+struct MarkupImages;
+
+impl crate::docx::drawing::read::Source for MarkupImages {
+    fn image(&mut self, rid: &str) -> Option<crate::docx::ResourceId> {
+        rid.strip_prefix(NEW_IMAGE)?.parse().ok().map(crate::docx::ResourceId)
+    }
+    fn diagram(&mut self, _: &str) -> Option<crate::drawing::Shape> {
+        None
     }
 }
 
@@ -6265,8 +6301,9 @@ impl Saver<'_, '_> {
             };
             return Some(self.new_doc_pr_ids(&x));
         }
+        // A VML picture DrawingML can't say from its markup, another as a new drawing
         if let Inline::Picture(p, _) = i {
-            return self.new_picture_xml(p);
+            return self.vml_picture_xml(p).or_else(|| self.new_picture_xml(p));
         }
         if let Inline::Ruby(r, _) = i
             && r.origin_xml().is_none()

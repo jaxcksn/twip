@@ -3259,6 +3259,7 @@ impl Reader {
                     effect: [0.0; 4],
                     shape: Some(Box::new(shape)),
                     text,
+                    markup: Some(Rc::new(super::foreign::read(pict.document().input_text()[pict.range()].into(), pict.descendants(), false))),
                     origin: Origin::NONE,
                 },
                 run.clone(),
@@ -3398,7 +3399,7 @@ impl Reader {
             let group = item.descendants().any(|n| n.tag_name().name() == "wgp");
             let text = txbx.filter(|_| !group).map(|t| Box::new(InlineText { id: next_para_id(), text_box: self.text_box(item, t, pkg) }));
             out.push(Inline::Picture(
-                Picture { w, h, image, alt, lock_aspect, effect, shape: Some(Box::new(shape)), text, origin: Origin::NONE },
+                Picture { w, h, image, alt, lock_aspect, effect, shape: Some(Box::new(shape)), text, markup: None, origin: Origin::NONE },
                 run.clone(),
             ));
             return;
