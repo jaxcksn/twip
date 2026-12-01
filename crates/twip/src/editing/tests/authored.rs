@@ -833,9 +833,6 @@ fn generating_names_what_it_cannot_write() {
     let mut doc = built();
     doc.sections[0].headers[0] = Some(crate::docx::HeaderFooterId::next());
     assert_eq!(unsupported(&doc), GenerateError::Unsupported("a header or footer without its content"));
-    let mut doc = built();
-    doc.stories.insert(crate::docx::HeaderFooterId::next(), Vec::new());
-    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a header or footer no section shows"));
 
     // Art page borders name their pictures by relationship, which the model holds no image for: left out
     let mut doc = built();
@@ -870,9 +867,10 @@ fn generating_names_what_it_cannot_write() {
     doc.controls.insert(crate::docx::ControlId::next(), crate::docx::Control::new(Default::default()));
     assert_eq!(unsupported(&doc), GenerateError::Unsupported("a content control of no kind"));
 
+    // A note separator of a kind no notes have, which reading never makes
     let mut doc = built();
-    doc.footnotes.insert(0, Vec::new());
-    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a note numbered as a separator"));
+    doc.separators.insert("footnote:other".into(), Vec::new());
+    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a note separator of another kind"));
 
     // A picture bullet whose picture names more of its package than its image
     let mut doc = built();
@@ -3326,4 +3324,101 @@ fn kept_settings_generate_a_package_that_reads_back_the_same() {
     let saved = crate::docx::read(&crate::docx::write::save(&doc, &docx).expect("saves")).expect("reads back");
     assert!(saved.settings.policy.grow_autofit);
     assert_eq!(kept_settings(&saved), kept);
+}
+
+/// `e`'s laid-out pages, but the numbers their paragraphs are known by (which follow the stories' order).
+fn pages_of(e: &Editor) -> String {
+    let text = crate::layout::dump::page_text(&crate::layout::tests::layout(e.document(), fonts()), e.document());
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find("para") {
+        let (head, tail) = rest.split_at(at);
+        out.push_str(head);
+        let name = if tail.starts_with("paras ") {
+            "paras "
+        } else if tail.starts_with("para ") {
+            "para "
+        } else {
+            "para"
+        };
+        out.push_str(name);
+        rest = tail[name.len()..].trim_start_matches(|c: char| name.ends_with(' ') && c.is_ascii_digit());
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Each note's kind and text, in the order the body refers to them.
+fn notes_in_order(d: &Document) -> Vec<(crate::docx::NoteKind, String)> {
+    let text = |b: &[Block]| {
+        all_paras(b)
+            .into_iter()
+            .flat_map(|p| &p.inlines)
+            .filter_map(|i| if let Inline::Text(t, _) = i { Some(t.as_str()) } else { None })
+            .collect::<String>()
+    };
+    let mut out = Vec::new();
+    for p in d.sections.iter().flat_map(|s| all_paras(&s.blocks)) {
+        for i in &p.inlines {
+            if let Inline::NoteRef { kind, id, .. } = i {
+                let notes = if *kind == crate::docx::NoteKind::Foot { &d.footnotes } else { &d.endnotes };
+                out.push((*kind, notes.get(id).map(|b| text(b)).unwrap_or_default()));
+            }
+        }
+    }
+    out
+}
+
+/// Notes numbered as separators (0 and below, as a document read can number them) generate a package that reads back
+/// with them numbered after the others, their references with them, laid out alike; a header a section shows as its
+/// footer too generates as a header and a footer of the same content, and a footer no section shows any more is
+/// written as the writer writes one and lays out nowhere.
+#[test]
+fn notes_numbered_as_separators_and_shared_stories_generate() {
+    use crate::docx::NoteKind;
+    let fonts = fonts();
+    let mut doc = noted(fonts).document().clone();
+    let mut ids: Vec<i64> = doc.footnotes.keys().copied().collect();
+    ids.sort_unstable();
+    let to: std::collections::HashMap<i64, i64> = ids.iter().zip([0, -1]).map(|(a, b)| (*a, b)).collect();
+    doc.footnotes = doc.footnotes.drain().map(|(k, v)| (to.get(&k).copied().unwrap_or(k), v)).collect();
+    let mut renumber = |p: &mut Paragraph| {
+        for i in &mut p.inlines {
+            if let Inline::NoteRef { kind: NoteKind::Foot, id, .. } | Inline::NoteMark(NoteKind::Foot, id, _) = i
+                && let Some(n) = to.get(id)
+            {
+                *id = *n;
+            }
+        }
+    };
+    for b in doc.sections.iter_mut().map(|s| &mut s.blocks).chain(doc.footnotes.values_mut()) {
+        crate::docx::fields::paras(b, &mut renumber);
+    }
+    assert!(doc.footnotes.keys().all(|id| *id < 1) && doc.footnotes.len() == 2, "{:?}", doc.footnotes.keys());
+    let mut e = Editor::with_document(doc, fonts);
+    e.complete(fonts);
+    let back = Editor::open(&crate::docx::write::generate(e.document()).expect("generates"), fonts).expect("reads back");
+    assert!(back.document().footnotes.keys().all(|id| *id >= 1), "{:?}", back.document().footnotes.keys());
+    assert_eq!(notes_in_order(back.document()), notes_in_order(e.document()), "each note where it was");
+    assert_eq!(pages_of(&back), pages_of(&e), "laid out alike");
+
+    let mut doc = with_headers().document().clone();
+    let (header, footer) = (doc.sections[0].headers[0].expect("a header"), doc.sections[0].footers[0].expect("a footer"));
+    doc.sections[0].footers[0] = Some(header);
+    doc.sections.iter_mut().for_each(|s| s.footers.iter_mut().filter(|f| **f == Some(footer)).for_each(|f| *f = Some(header)));
+    let mut e = Editor::with_document(doc, fonts);
+    e.complete(fonts);
+    let back = Editor::open(&crate::docx::write::generate(e.document()).expect("generates"), fonts).expect("reads back");
+    let d = back.document();
+    let (h, f) = (d.sections[0].headers[0].expect("a header"), d.sections[0].footers[0].expect("a footer"));
+    assert_ne!(h, f, "a footer of its own");
+    let text = |b: &[Block]| {
+        all_paras(b)
+            .into_iter()
+            .flat_map(|p| &p.inlines)
+            .filter_map(|i| if let Inline::Text(t, _) = i { Some(t.clone()) } else { None })
+            .collect::<String>()
+    };
+    assert_eq!(text(&d.stories[&h]), text(&d.stories[&f]), "of the header's content");
+    assert_eq!(pages_of(&back), pages_of(&e), "laid out alike");
 }
