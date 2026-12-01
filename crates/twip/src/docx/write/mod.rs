@@ -72,11 +72,36 @@ pub fn save_reporting(doc: &Document, session: &Session) -> Result<(Vec<u8>, Vec
     }
 }
 
+/// The main part of a package [`generate`] writes (the blank package's).
+pub(crate) const GENERATED_MAIN: &str = "word/document.xml";
+
+/// Every part of the package [`generate`] writes for `doc`, by name: what a document read from no package has to
+/// write.
+fn generated_parts(doc: &Document) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let bytes = generate::generate(doc).map_err(|e| e.to_string())?;
+    let mut z = zip::ZipArchive::new(Cursor::new(&bytes)).map_err(|e| e.to_string())?;
+    (0..z.len())
+        .map(|i| {
+            let mut f = z.by_index(i).map_err(|e| e.to_string())?;
+            let mut out = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut out).map_err(|e| e.to_string())?;
+            Ok((f.name().map_err(|e| e.to_string())?.to_string(), out))
+        })
+        .collect()
+}
+
 /// The parts the edits changed, with their new XML: the main part, headers and footers, and the notes parts.
 pub fn edited_parts(doc: &Document, session: &Session) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let src = session.source.as_ref().ok_or("the document was not read for editing")?;
+    match session.source.as_deref() {
+        Some(src) => edited_parts_of(doc, session, src),
+        None => generated_parts(doc),
+    }
+}
+
+/// [`edited_parts`] of a document read from `src`.
+fn edited_parts_of(doc: &Document, session: &Session, src: &Source) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut parts = Vec::new();
-    if let Some(xml) = main_xml(doc, session)? {
+    if let Some(xml) = main_xml_of(doc, session, src)? {
         parts.push((src.main.clone(), xml.into_bytes()));
     }
     for (id, (xml, orig)) in &src.stories {
@@ -125,21 +150,21 @@ pub fn edited_parts(doc: &Document, session: &Session) -> Result<Vec<(String, Ve
             .collect();
         list_notes(doc, src, &mut parts, tag, &listing)?;
     }
-    section_pages(doc, session, &mut parts)?;
-    new_stories(doc, session, &mut parts)?;
-    numbering::numbering(doc, session, &mut parts)?;
-    styles::styles(doc, session, &mut parts)?;
-    fonts::font_renames(session, &mut parts)?;
-    filled_placeholders(doc, session, &mut parts)?;
-    review_parts(doc, session, &mut parts)?;
-    theme::theme_part(doc, session, &mut parts)?;
-    divisions::web_settings_part(doc, session, &mut parts)?;
-    settings_part(doc, session, &mut parts)?;
-    page_background(doc, session, &mut parts)?;
+    section_pages(doc, session, src, &mut parts)?;
+    new_stories(doc, session, src, &mut parts)?;
+    numbering::numbering(doc, src, &mut parts)?;
+    styles::styles(doc, src, &mut parts)?;
+    fonts::font_renames(session, src, &mut parts)?;
+    filled_placeholders(doc, src, &mut parts)?;
+    review_parts(doc, src, &mut parts)?;
+    theme::theme_part(doc, session, src, &mut parts)?;
+    divisions::web_settings_part(doc, src, &mut parts)?;
+    settings_part(doc, src, &mut parts)?;
+    page_background(doc, src, &mut parts)?;
     add_images(&src.package, &doc.images, &mut parts)?;
     unique_ids(src, &mut parts)?;
-    data_parts(doc, session, &mut parts)?;
-    property_parts(doc, session, &mut parts)?;
+    data_parts(doc, session, src, &mut parts)?;
+    property_parts(doc, src, &mut parts)?;
     Ok(parts)
 }
 
@@ -311,9 +336,8 @@ fn tag_ids(xml: &str, (ns, names, id_ns): IdTags) -> Vec<(Range<usize>, i64)> {
 
 /// The document properties parts, when the properties changed or anything else did: an edited document's last saved
 /// time and revision follow.
-fn property_parts(doc: &Document, session: &Session, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+fn property_parts(doc: &Document, src: &Source, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
     use super::properties as p;
-    let src = session.source.as_ref().ok_or("the document was not read for editing")?;
     let part = |rel: &str, parts: &[(String, Vec<u8>)]| package::related(&src.package, parts, "", rel);
     let (core, app, custom) = (part(p::CORE, parts)?, part(p::APP, parts)?, part(p::CUSTOM, parts)?);
     let read_of =
@@ -368,8 +392,7 @@ const SETTINGS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/re
 /// document read again from its package, so a part the reader can't make the same again is never rewritten.
 // shortcut: the package is read again to compare (only for documents with comment or people parts, review content, or
 // a tracking setting that seems changed); keeping the review as read on `Source` would save the read.
-fn review_parts(doc: &Document, session: &Session, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
-    let src = session.source.as_ref().ok_or("the document was not read for editing")?;
+fn review_parts(doc: &Document, src: &Source, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
     let settings = package::related(&src.package, parts, &src.main, SETTINGS)?;
     let settings_xml = match &settings {
         Some(n) => package::read(&src.package, parts, n)?,
@@ -501,8 +524,7 @@ const TAB_AND_HYPHENATION: &[&str] = &[
 
 /// The settings part with the default tab spacing and the hyphenation settings, where they changed since reading; a
 /// document without one gets one when a setting is written.
-fn settings_part(doc: &Document, session: &Session, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
-    let src = session.source.as_ref().ok_or("the document was not read for editing")?;
+fn settings_part(doc: &Document, src: &Source, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
     let existing = package::related(&src.package, parts, &src.main, SETTINGS)?;
     let xml = match &existing {
         Some(n) => package::read(&src.package, parts, n)?.unwrap_or_default(),
@@ -637,8 +659,7 @@ fn add_settings_part(src: &Source, parts: &mut Vec<(String, Vec<u8>)>) -> Result
 /// The fill's markup as read is kept when it still reads as the model's fill under the new colour (a gradient or
 /// pattern that names no colour of its own takes the page's); else the fill is written from the model, as Word writes
 /// it. An untouched background keeps its markup.
-fn page_background(doc: &Document, session: &Session, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
-    let src = session.source.as_ref().ok_or("the document was not read for editing")?;
+fn page_background(doc: &Document, src: &Source, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
     if src.page_background.0 == doc.page_colour && src.page_background.1 == doc.page_fill && src.page_theme == doc.page_colour_theme {
         return Ok(());
     }
@@ -951,8 +972,7 @@ fn item_parts(package: &[u8], item: &str) -> Option<(String, String)> {
 /// the main part's relationship and their content type; removed ones lose the main part's relationship and their
 /// content type (their files go in [`removed_data_files`]).
 // shortcut: its relationship and content-type edits are its own; they move to `package::add_part` when next changed.
-fn data_parts(doc: &Document, session: &Session, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
-    let src = session.source.as_ref().ok_or("the document was not read for editing")?;
+fn data_parts(doc: &Document, session: &Session, src: &Source, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
     let changed: Vec<&DataPart> = doc.data_parts.iter().filter(|p| p.changed).collect();
     if changed.is_empty() && session.removed_data.is_empty() {
         return Ok(());
@@ -1068,11 +1088,10 @@ fn section_props(dom: &roxmltree::Document) -> Vec<Range<usize>> {
 
 /// Sections whose page was edited ([`Session::edited_sections`]): their `w:sectPr` with the page size, margins,
 /// columns and different first page set, everything else in it kept.
-fn section_pages(doc: &Document, session: &Session, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+fn section_pages(doc: &Document, session: &Session, src: &Source, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
     if session.edited_sections.is_empty() {
         return Ok(());
     }
-    let src = session.source.as_ref().ok_or("the document was not read for editing")?;
     let mut xml = match parts.iter().find(|(n, _)| *n == src.main) {
         Some((_, b)) => String::from_utf8(b.clone()).map_err(|e| e.to_string())?,
         None => src.xml.clone(),
@@ -1422,11 +1441,10 @@ fn sect_with_page(
 /// relationships pointing there and its content type added, when the image type changed), and in every part showing
 /// it, the picture's extents as fitted and its content control without `w:showingPlcHdr`.
 // shortcut: its relationship and content-type edits are its own; they move to `package::add_part` when next changed.
-fn filled_placeholders(doc: &Document, session: &Session, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+fn filled_placeholders(doc: &Document, src: &Source, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
     if doc.filled.is_empty() {
         return Ok(());
     }
-    let src = session.source.as_ref().ok_or("the document was not read for editing")?;
     let mut zin = zip::ZipArchive::new(Cursor::new(&src.package[..])).map_err(|e| e.to_string())?;
     let mut read = |parts: &[(String, Vec<u8>)], n: &str| -> Result<Option<String>, String> {
         if let Some((_, b)) = parts.iter().find(|(m, _)| m == n) {
@@ -1582,8 +1600,7 @@ pub(super) const STORY_NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/
 /// the section references to it (inserted first in their sections' `w:sectPr`, where CT_SectPr has them). A section
 /// whose slot shows another part read than it did gets a reference to that part's relationship too.
 // shortcut: its relationship and content-type edits are its own; they move to `package::add_part` when next changed.
-fn new_stories(doc: &Document, session: &Session, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
-    let src = session.source.as_ref().ok_or("the document was not read for editing")?;
+fn new_stories(doc: &Document, session: &Session, src: &Source, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
     let names = story_parts(doc, session);
     // In part name order
     let mut made: Vec<(HeaderFooterId, &String)> =
@@ -2102,8 +2119,18 @@ fn take_closing(qs: &mut Vec<&Paragraph>) -> Option<Range<usize>> {
 
 /// The main part's XML after the edits; `None` when nothing changed.
 pub fn main_xml(doc: &Document, session: &Session) -> Result<Option<String>, String> {
+    match session.source.as_deref() {
+        Some(src) => main_xml_of(doc, session, src),
+        None => {
+            let mut parts = generated_parts(doc)?;
+            Ok(parts.iter().position(|(n, _)| n == GENERATED_MAIN).map(|k| String::from_utf8_lossy(&parts.swap_remove(k).1).into_owned()))
+        }
+    }
+}
+
+/// [`main_xml`] of a document read from `src`.
+fn main_xml_of(doc: &Document, session: &Session, src: &Source) -> Result<Option<String>, String> {
     use std::borrow::Cow;
-    let src = session.source.as_ref().ok_or("the document was not read for editing")?;
     let sources = if session.section_sources.is_empty() { vec![1; doc.sections.len()] } else { session.section_sources.clone() };
     if sources.len() != doc.sections.len() || sources.iter().sum::<usize>() != src.blocks.len() || sources.last() == Some(&0) {
         return Err("the sections don't match the source's".into());

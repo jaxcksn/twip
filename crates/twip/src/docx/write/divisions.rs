@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::{Document, Session, package, props};
+use super::{Document, package, props};
 use crate::docx::Division;
 use crate::docx::props::Border;
 
@@ -14,8 +14,7 @@ const MAX_DEPTH: usize = 64;
 /// A web settings part holding the document's HTML divisions, when it has some and the package read has no such part
 /// (a part read is kept: its divisions are those read, which nothing edits): a new part beside the main part, with its
 /// relationship and content type.
-pub(super) fn web_settings_part(doc: &Document, session: &Session, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
-    let src = session.source.as_ref().ok_or("the document was not read for editing")?;
+pub(super) fn web_settings_part(doc: &Document, src: &crate::docx::model::Source, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
     let Some(divisions) = doc.definitions.as_deref().map(|d| d.cascade().divisions.clone()).filter(|d| !d.is_empty()) else { return Ok(()) };
     if package::related(&src.package, parts, &src.main, WEB_SETTINGS)?.is_some() {
         return Ok(());

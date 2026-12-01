@@ -14,8 +14,12 @@ const THEME: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relat
 /// The theme part, when the theme or its fonts differ from those read (the session's font renames applied to them):
 /// written from the model, in place of the part read, else as a new part beside the main part with its relationship
 /// and content type.
-pub(super) fn theme_part(doc: &Document, session: &Session, parts: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
-    let src = session.source.as_ref().ok_or("the document was not read for editing")?;
+pub(super) fn theme_part(
+    doc: &Document,
+    session: &Session,
+    src: &crate::docx::model::Source,
+    parts: &mut Vec<(String, Vec<u8>)>,
+) -> Result<(), String> {
     let (theme, read) = &src.theme;
     let mut read = read.clone();
     for r in &session.font_renames {
