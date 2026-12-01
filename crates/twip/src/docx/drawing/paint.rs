@@ -329,9 +329,11 @@ pub fn reflection(c: Node, ns: Ns) -> Reflection {
 
 pub fn effect_list(n: Node) -> EffectList {
     let mut e = EffectList::default();
+    let mut kept = Vec::new();
+    let keep = |c: Node| crate::docx::foreign::read(c.document().input_text()[c.range()].into(), c.descendants(), false);
     for c in n.children().filter(Node::is_element) {
         if c.tag_name().namespace() != Some(Ns::A.uri()) {
-            e.kept = true;
+            kept.push(keep(c));
             continue;
         }
         let colour = || child_colour(c).unwrap_or_else(|| Colour::srgb(0));
@@ -348,9 +350,10 @@ pub fn effect_list(n: Node) -> EffectList {
             "softEdge" => e.soft_edge = Some(emu("rad")),
             "blur" => e.blur = Some(emu("rad")),
             "reflection" => e.reflection = Some(reflection(c, Ns::A)),
-            _ => e.kept = true,
+            _ => kept.push(keep(c)),
         }
     }
+    e.kept = kept.into();
     e
 }
 
@@ -417,7 +420,7 @@ mod tests {
         );
         let d = roxmltree::Document::parse(&x).unwrap();
         let e = effect_list(d.root_element().first_element_child().unwrap());
-        assert!(e.kept);
+        assert_eq!(e.kept.iter().map(|k| &*k.payload).collect::<Vec<_>>(), [r#"<a:fillOverlay blend="over"/>"#]);
         assert_eq!(e.outer.as_ref().map(|s| (s.blur, s.dist)), Some((Emu(50800), Emu(38100))));
     }
 
@@ -429,7 +432,7 @@ mod tests {
         let d = roxmltree::Document::parse(&x).unwrap();
         let list = d.root_element().first_element_child().unwrap();
         let e = effect_list(list);
-        assert!(!e.kept && !e.is_empty(), "a reflection is drawn, not kept");
+        assert!(e.kept.is_empty() && !e.is_empty(), "a reflection is drawn, not kept");
         let r = e.reflection.as_ref().expect("the last reflection");
         assert_eq!(
             (r.start_alpha, r.end_alpha, r.end_pos, r.fade_dir, r.sy, r.align, r.rot_with_shape),
@@ -461,7 +464,7 @@ mod tests {
         let d = roxmltree::Document::parse(&a).unwrap();
         let e = effect_list(d.root_element().first_element_child().unwrap());
         assert_eq!(e.outer.as_ref().map(|s| (s.sx, s.align)), Some((Pct::ONE, RectAlign::B)));
-        assert!(e.kept && e.reflection.is_none());
+        assert!(e.kept.len() == 1 && e.reflection.is_none());
     }
 
     #[test]

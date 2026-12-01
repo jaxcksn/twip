@@ -1379,7 +1379,7 @@ fn unanchored_shape(s: &mut Shape, depth: usize) -> Result<(), GenerateError> {
         if k.iter().any(|k| k.package_bound) {
             return fail("3-D effects naming the package");
         }
-        if e.as_ref().is_some_and(|e| e.kept) {
+        if e.as_ref().is_some_and(|e| !e.kept.is_empty()) {
             return fail("effects the model doesn't draw");
         }
         Ok(())
@@ -1395,7 +1395,7 @@ fn unanchored_shape(s: &mut Shape, depth: usize) -> Result<(), GenerateError> {
             {
                 return fail("a custom geometry");
             }
-            if sp.body.kept {
+            if !sp.body.kept.is_empty() {
                 return fail("a text warp or 3-D text");
             }
             kept(&sp.kept, &sp.effects)

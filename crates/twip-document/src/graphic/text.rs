@@ -98,8 +98,9 @@ pub struct BodyProps {
     pub rot: Angle,
     /// The text stays upright when the shape turns.
     pub upright: bool,
-    /// It has properties kept but not drawn (a text warp, 3-D).
-    pub kept: bool,
+    /// What it holds that isn't drawn (a text warp, a 3-D scene and text), kept as the adapter that read it read it,
+    /// for that adapter to write: a warp before how the text fits, the rest after.
+    pub kept: std::rc::Rc<[crate::foreign::Foreign]>,
     /// Text columns (`numCol`, `spcCol`): how many, and the space between them.
     pub columns: (u16, Emu),
 }
@@ -114,7 +115,7 @@ impl Default for BodyProps {
             direction: TextDirection::Horizontal,
             rot: Angle(0),
             upright: false,
-            kept: false,
+            kept: std::rc::Rc::default(),
             columns: (1, Emu(0)),
         }
     }

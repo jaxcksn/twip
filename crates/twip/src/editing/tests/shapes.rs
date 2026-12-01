@@ -1138,3 +1138,37 @@ fn a_shapes_story_is_inset_by_its_outline_as_it_reopens() {
     assert_eq!(outline(&e), Some(5.0));
     assert_eq!(outline(&e), outline(&reopened(&e)));
 }
+
+#[test]
+fn a_shapes_warp_and_effects_not_drawn_stay_as_its_text_and_effects_change() {
+    let warped = sp(0, 0, 144, 72, "rect", "", "FF0000")
+        .replace(
+            "<wps:bodyPr/>",
+            r#"<wps:bodyPr anchor="t"><a:prstTxWarp prst="textArchUp"><a:avLst/></a:prstTxWarp><a:noAutofit/><a:scene3d><a:camera prst="orthographicFront"/><a:lightRig rig="threePt" dir="t"/></a:scene3d></wps:bodyPr>"#,
+        )
+        .replace("</a:ln></wps:spPr>", r#"</a:ln><a:effectLst><a:blur rad="12700"/><a:fillOverlay blend="mult"><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:fillOverlay></a:effectLst></wps:spPr>"#);
+    let body = format!("<w:p><w:r><w:t>Text</w:t></w:r>{}</w:p>", anchor(100, 300, 144, 72, 1, false, 1, &warped));
+    let mut e = editor(&body);
+    let f = floats(&e)[0];
+    let kept = |e: &Editor| {
+        let s = shape_by_id(e, floats(e)[0]).shape.expect("a shape");
+        let sp = s.sp().expect("a shape").clone();
+        let names = |k: &[crate::docx::model::Foreign]| {
+            k.iter().map(|k| k.payload.split([' ', '>', '/']).next().unwrap_or("").to_string()).collect::<Vec<_>>()
+        };
+        (names(&sp.body.kept), sp.effects.as_ref().map(|x| names(&x.kept)).unwrap_or_default())
+    };
+    let held = (vec!["<a:prstTxWarp".to_string(), "<a:scene3d".to_string()], vec!["<a:fillOverlay".to_string()]);
+    assert_eq!(kept(&e), held);
+    e.select_float(FloatId(f));
+    let mut body = shape_by_id(&e, f).shape.and_then(|s| s.sp().map(|s| s.body.clone())).expect("a body");
+    body.anchor = crate::drawing::text::VAnchor::Bottom;
+    assert!(matches!(e.set_shape_body(body, fonts()), super::super::Outcome::Changed(_)));
+    let mut effects = shape_by_id(&e, f).shape.and_then(|s| s.sp().and_then(|s| s.effects.clone())).expect("effects");
+    effects.blur = Some(crate::drawing::units::Emu(25400));
+    assert!(matches!(e.set_shape_effects(Some(effects), fonts()), super::super::Outcome::Changed(_)));
+    let again = Editor::open(&crate::docx::write::save(e.document(), e.docx()).expect("saves"), fonts()).expect("reopens");
+    assert_eq!(kept(&again), held, "the warp, 3-D and overlay saved");
+    let sp = shape_by_id(&again, floats(&again)[0]).shape.and_then(|s| s.sp().cloned()).expect("a shape");
+    assert_eq!((sp.body.anchor, sp.effects.and_then(|x| x.blur)), (crate::drawing::text::VAnchor::Bottom, Some(crate::drawing::units::Emu(25400))));
+}

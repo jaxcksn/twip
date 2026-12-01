@@ -904,10 +904,14 @@ pub fn line_xml(l: &Line) -> String {
 }
 
 pub fn effects_xml(e: &EffectList) -> String {
-    let mut s = String::from("<a:effectLst>");
+    let (kept, decls) = kept_items(&e.kept);
+    let mut s = format!("<a:effectLst{decls}>");
     if let Some(g) = &e.blur {
         s.push_str(&format!(r#"<a:blur rad="{}"/>"#, g.0));
     }
+    // What isn't drawn: an overlay in its place, the rest after the others
+    let overlay = |k: &crate::docx::model::Foreign| local_name(&k.payload) == "fillOverlay";
+    e.kept.iter().zip(&kept).filter(|(k, _)| overlay(k)).for_each(|(_, x)| s.push_str(x));
     if let Some(g) = &e.glow {
         s.push_str(&format!(r#"<a:glow rad="{}">{}</a:glow>"#, g.radius.0, colour_xml(&g.colour)));
     }
@@ -954,6 +958,7 @@ pub fn effects_xml(e: &EffectList) -> String {
     if let Some(r) = e.soft_edge {
         s.push_str(&format!(r#"<a:softEdge rad="{}"/>"#, r.0));
     }
+    e.kept.iter().zip(&kept).filter(|(k, _)| !overlay(k)).for_each(|(_, x)| s.push_str(x));
     s.push_str("</a:effectLst>");
     s
 }
@@ -1092,8 +1097,13 @@ fn body_xml(b: &BodyProps) -> String {
     };
     let up = if b.upright { r#" upright="1""# } else { "" };
     let cols = if b.columns.0 > 1 { format!(r#" numCol="{}" spcCol="{}""#, b.columns.0, b.columns.1.0) } else { String::new() };
+    // What isn't drawn: a warp before the fit, 3-D after
+    let (kept, decls) = kept_items(&b.kept);
+    let warp = |k: &crate::docx::model::Foreign| local_name(&k.payload) == "prstTxWarp";
+    let pick = |w: bool| b.kept.iter().zip(&kept).filter(|(k, _)| warp(k) == w).map(|(_, x)| x.as_str()).collect::<String>();
+    let fit = format!("{}{fit}{}", pick(true), pick(false));
     format!(
-        r#"<wps:bodyPr rot="{}" vert="{}" wrap="{}" lIns="{}" tIns="{}" rIns="{}" bIns="{}"{cols} anchor="{anchor}" anchorCtr="0"{up}>{fit}</wps:bodyPr>"#,
+        r#"<wps:bodyPr{decls} rot="{}" vert="{}" wrap="{}" lIns="{}" tIns="{}" rIns="{}" bIns="{}"{cols} anchor="{anchor}" anchorCtr="0"{up}>{fit}</wps:bodyPr>"#,
         b.rot.0,
         b.direction.name(),
         if b.no_wrap { "none" } else { "square" },
@@ -1199,8 +1209,20 @@ fn shape_xml(s: &Shape, path: &mut Vec<u16>, txbx: Stories, w: &str, ns: Option<
 /// What a shape's properties keep as read (an effect graph, 3-D), as written, and the declarations of the bindings
 /// they use for the properties' start tag: one that would bind a prefix two ways declares it on itself.
 fn kept_xml(kept: &[crate::docx::model::Foreign]) -> (String, String) {
+    let (items, decls) = kept_items(kept);
+    (items.concat(), decls)
+}
+
+/// The local name of the element `xml` starts with.
+fn local_name(xml: &str) -> &str {
+    let name = xml.get(1..).unwrap_or("").split(|c: char| c.is_whitespace() || c == '/' || c == '>').next().unwrap_or("");
+    name.rsplit_once(':').map_or(name, |(_, l)| l)
+}
+
+/// [`kept_xml`], each remainder as written apart.
+fn kept_items(kept: &[crate::docx::model::Foreign]) -> (Vec<String>, String) {
     let mut bound: Vec<(&str, &str)> = Vec::new();
-    let mut out = String::new();
+    let mut out = Vec::with_capacity(kept.len());
     for f in kept {
         if f.bindings.iter().all(|(p, u)| bound.iter().all(|(q, v)| q != &&**p || v == &&**u)) {
             for (p, u) in f.bindings.iter() {
@@ -1208,10 +1230,10 @@ fn kept_xml(kept: &[crate::docx::model::Foreign]) -> (String, String) {
                     bound.push((p, u));
                 }
             }
-            out.push_str(&f.payload);
+            out.push(f.payload.to_string());
         } else {
             let decls: Vec<(String, String)> = f.bindings.iter().map(|(p, u)| (p.to_string(), u.to_string())).collect();
-            out.push_str(&crate::docx::foreign::declaring(f, &decls).map_or_else(|| f.payload.to_string(), |d| d.payload.to_string()));
+            out.push(crate::docx::foreign::declaring(f, &decls).map_or_else(|| f.payload.to_string(), |d| d.payload.to_string()));
         }
     }
     let decls =
@@ -1398,7 +1420,7 @@ mod round_trip {
         let xml = r#"<a:effectLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:reflection blurRad="6350" stA="50000" stPos="1000" endA="300" endPos="35000" dist="12700" dir="5400000" fadeDir="2700000" sx="90000" sy="-100000" kx="60000" ky="120000" algn="bl" rotWithShape="0"/></a:effectLst>"#;
         let read = |x: &str| crate::docx::drawing::paint::effect_list(roxmltree::Document::parse(x).expect("xml").root_element());
         let e = read(xml);
-        assert!(e.reflection.is_some() && !e.kept);
+        assert!(e.reflection.is_some() && e.kept.is_empty());
         let written =
             super::effects_xml(&e).replace("<a:effectLst>", r#"<a:effectLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">"#);
         assert_eq!(read(&written), e);

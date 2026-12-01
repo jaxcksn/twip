@@ -31,7 +31,12 @@ pub fn body_props(n: Node) -> BodyProps {
         direction: TextDirection::parse(n.attribute("vert")),
         rot: n.attribute("rot").and_then(Angle::parse).unwrap_or_default(),
         upright: matches!(n.attribute("upright"), Some("1" | "true")),
-        kept: el("prstTxWarp").is_some() || el("scene3d").is_some() || el("flatTx").is_some(),
+        // A text warp and 3-D, each as read
+        kept: n
+            .children()
+            .filter(|c| c.tag_name().namespace() == Some(A) && matches!(c.tag_name().name(), "prstTxWarp" | "scene3d" | "sp3d" | "flatTx"))
+            .map(|c| crate::docx::foreign::read(c.document().input_text()[c.range()].into(), c.descendants(), false))
+            .collect(),
         columns: (
             n.attribute("numCol").and_then(|v| v.parse::<u16>().ok()).unwrap_or(1).clamp(1, 16),
             n.attribute("spcCol").and_then(Emu::parse).unwrap_or_default(),
