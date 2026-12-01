@@ -1145,9 +1145,17 @@ fn shape_xml(s: &Shape, path: &mut Vec<u16>, txbx: Stories, w: &str, ns: Option<
     let descr = if s.nv.descr.is_empty() { String::new() } else { format!(r#" descr="{}""#, esc(&s.nv.descr)) };
     let descr = if s.nv.title.is_empty() { descr } else { format!(r#"{descr} title="{}""#, esc(&s.nv.title)) };
     let opt = |v: Option<String>| v.unwrap_or_default();
+    // A child's own `cNvPr` closed, its decorative mark in its extensions (the drawing's is in its `wp:docPr`)
+    let end = |p: &str| {
+        if top || !s.nv.decorative {
+            return "/>".to_string();
+        }
+        const ADEC: &str = "http://schemas.microsoft.com/office/drawing/2017/decorative";
+        format!(r#"><a:extLst><a:ext uri="{}"><adec:decorative xmlns:adec="{ADEC}" val="1"/></a:ext></a:extLst></{p}:cNvPr>"#, super::DECORATIVE)
+    };
     match &s.kind {
         ShapeKind::Sp(sp) => {
-            let nv = if top { String::new() } else { format!(r#"<wps:cNvPr id="{}" name="{name}"{descr}{hidden}/>"#, s.nv.id) };
+            let nv = if top { String::new() } else { format!(r#"<wps:cNvPr id="{}" name="{name}"{descr}{hidden}{}"#, s.nv.id, end("wps")) };
             let kind = match (sp.connector, sp.text_box) {
                 (true, _) => "<wps:cNvCnPr/>",
                 (false, true) => r#"<wps:cNvSpPr txBox="1"/>"#,
@@ -1172,8 +1180,9 @@ fn shape_xml(s: &Shape, path: &mut Vec<u16>, txbx: Stories, w: &str, ns: Option<
             format!("<wps:wsp{ns}>{nv}{kind}{props}{style}{text}{body}</wps:wsp>")
         }
         ShapeKind::Pic(p) => format!(
-            r#"<pic:pic{ns}><pic:nvPicPr><pic:cNvPr id="{}" name="{name}"{descr}{hidden}/>{}</pic:nvPicPr>{}<pic:spPr{}>{}{}{}{}{}</pic:spPr></pic:pic>"#,
+            r#"<pic:pic{ns}><pic:nvPicPr><pic:cNvPr id="{}" name="{name}"{descr}{hidden}{}{}</pic:nvPicPr>{}<pic:spPr{}>{}{}{}{}{}</pic:spPr></pic:pic>"#,
             if top { 0 } else { s.nv.id },
+            end("pic"),
             // A group's picture's own locks (the drawing's are its frame's)
             if !top && s.nv.lock_aspect { r#"<pic:cNvPicPr><a:picLocks noChangeAspect="1"/></pic:cNvPicPr>"# } else { "<pic:cNvPicPr/>" },
             blip_xml(&p.blip, "pic:blipFill"),
@@ -1188,7 +1197,7 @@ fn shape_xml(s: &Shape, path: &mut Vec<u16>, txbx: Stories, w: &str, ns: Option<
             let (tag, nv) = if top {
                 ("wpg:wgp", String::new())
             } else {
-                ("wpg:grpSp", format!(r#"<wpg:cNvPr id="{}" name="{name}"{descr}{hidden}/>"#, s.nv.id))
+                ("wpg:grpSp", format!(r#"<wpg:cNvPr id="{}" name="{name}"{descr}{hidden}{}"#, s.nv.id, end("wpg")))
             };
             let mut kids = String::new();
             for (i, c) in g.children.iter().enumerate() {
@@ -1209,15 +1218,16 @@ fn shape_xml(s: &Shape, path: &mut Vec<u16>, txbx: Stories, w: &str, ns: Option<
             let (tag, nv) = if top {
                 ("wpg:wgp", String::new())
             } else {
-                ("wpg:grpSp", format!(r#"<wpg:cNvPr id="{}" name="{name}"{descr}{hidden}/>"#, s.nv.id))
+                ("wpg:grpSp", format!(r#"<wpg:cNvPr id="{}" name="{name}"{descr}{hidden}{}"#, s.nv.id, end("wpg")))
             };
             format!("<{tag}{ns}>{nv}<wpg:cNvGrpSpPr/><wpg:grpSpPr>{}</wpg:grpSpPr></{tag}>", xfrm(None))
         }
         ShapeKind::Raw(r) => {
             let frame = xfrm(None).replacen("<a:xfrm", "<wpg:xfrm", 1).replace("</a:xfrm>", "</wpg:xfrm>");
             format!(
-                r#"<wpg:graphicFrame><wpg:cNvPr id="{}" name="{name}"{descr}{hidden}/><wpg:cNvFrPr/>{frame}<a:graphic>{}</a:graphic></wpg:graphicFrame>"#,
+                r#"<wpg:graphicFrame><wpg:cNvPr id="{}" name="{name}"{descr}{hidden}{}<wpg:cNvFrPr/>{frame}<a:graphic>{}</a:graphic></wpg:graphicFrame>"#,
                 s.nv.id,
+                end("wpg"),
                 raw_data(r)
             )
         }
