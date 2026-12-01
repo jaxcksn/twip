@@ -1228,3 +1228,42 @@ fn a_decorative_shape_grouped_stays_decorative_on_save() {
     let again = Editor::open(&crate::docx::write::save(e.document(), e.docx()).expect("saves"), fonts()).expect("reopens");
     assert_eq!(marks(&again), Some(vec![true, false]), "the star still decorative");
 }
+
+#[test]
+fn a_group_in_a_drawing_canvas_reads_and_saves_as_one() {
+    const WPC: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas";
+    let group = format!(
+        r#"<wpg:wgp><wpg:cNvPr id="7" name="Inner"/><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2540000" cy="1270000"/><a:chOff x="0" y="0"/><a:chExt cx="2540000" cy="1270000"/></a:xfrm></wpg:grpSpPr>{}{}</wpg:wgp>"#,
+        sp(0, 0, 80, 80, "rect", "", "0000FF"),
+        sp(120, 0, 80, 80, "ellipse", "", "00FF00"),
+    );
+    let canvas = format!(r#"<wpc:wpc xmlns:wpc="{WPC}"><wpc:bg><a:noFill/></wpc:bg>{}{group}</wpc:wpc>"#, sp(0, 120, 60, 30, "rect", "", "FF0000"));
+    let drawing = anchor(100, 300, 300, 200, 1, false, 5, &canvas).replace("http://schemas.microsoft.com/office/word/2010/wordprocessingShape", WPC);
+    let mut e = editor(&format!("<w:p><w:r><w:t>Text</w:t></w:r>{drawing}</w:p>"));
+    let kinds = |s: &crate::drawing::Shape| {
+        let g = s.group().expect("a canvas");
+        (g.canvas, g.children.iter().map(|c| c.group().map_or(0, |g| g.children.len())).collect::<Vec<_>>())
+    };
+    assert_eq!(kinds(&shape_of(&e)), (true, vec![0, 2]), "the shape, then the group of two");
+    // As a new drawing: its group written as a canvas holds one
+    let mut doc = e.document().clone();
+    let crate::docx::Block::Para(p) = &mut doc.sections[0].blocks[0] else { panic!("a paragraph") };
+    let (f, run) = p
+        .inlines
+        .iter()
+        .find_map(|i| if let crate::docx::Inline::Float(f, r) = i { Some(((**f).clone(), r.clone())) } else { None })
+        .expect("a float");
+    let made = crate::docx::Float { id: crate::docx::next_para_id(), origin: crate::docx::Origin::NONE, ..f };
+    p.inlines.push(crate::docx::Inline::Float(Box::new(made), run));
+    let bytes = crate::docx::write::save(&doc, e.docx()).expect("saves");
+    let mut xml = String::new();
+    std::io::Read::read_to_string(
+        &mut zip::ZipArchive::new(std::io::Cursor::new(&bytes)).expect("a package").by_name("word/document.xml").expect("the body"),
+        &mut xml,
+    )
+    .expect("text");
+    assert_eq!(xml.matches("<wpg:wgp>").count(), 2, "the group in each canvas: {xml}");
+    e = Editor::open(&bytes, fonts()).expect("reopens");
+    let canvases: Vec<_> = floats(&e).into_iter().filter_map(|f| shape_by_id(&e, f).shape).map(|s| kinds(&s)).collect();
+    assert_eq!(canvases, [(true, vec![0, 2]), (true, vec![0, 2])]);
+}
