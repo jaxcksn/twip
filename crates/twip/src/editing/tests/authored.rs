@@ -913,9 +913,13 @@ fn generating_names_what_it_cannot_write() {
     }
     assert_eq!(unsupported(&art), GenerateError::Unsupported("WordArt"));
 
-    // Paragraphs joined through a hidden mark, which reading makes one
-    let joined = fixture("layout/spec-vanish-c12.docx").document().clone();
-    assert_eq!(unsupported(&joined), GenerateError::Unsupported("paragraphs joined through a hidden paragraph mark"));
+    // A paragraph a hidden mark joined onto another ending past the text, which no edit leaves
+    let mut joined = fixture("layout/spec-vanish-c12.docx").document().clone();
+    let Some(Block::Para(p)) = joined.sections[0].blocks.iter_mut().find(|b| matches!(b, Block::Para(p) if !p.joined.is_empty())) else {
+        panic!("a joined paragraph")
+    };
+    p.joined = p.joined.iter().map(|j| crate::docx::JoinedPart { end: 100_000, ..j.clone() }).collect();
+    assert_eq!(unsupported(&joined), GenerateError::Unsupported("a joined paragraph's part ending past its text"));
 
     // Formatting with nothing authored behind it: a centred paragraph, a bold run.
     let res = doc.definitions.clone().expect("styles");
@@ -3907,4 +3911,92 @@ fn a_font_table_generates_and_reads_back_the_same() {
     };
     assert!(families(e.document()).iter().any(|c| c.iter().any(Option::is_some)), "runs with a generic family");
     assert_eq!(families(&back), families(e.document()));
+}
+
+// Joined paragraphs
+
+/// Each paragraph in `d`'s body (in cells and text boxes too) with paragraphs hidden marks joined onto it: where each
+/// ends, whether its mark is a style separator, whether it is the paragraph's own, and its authored properties.
+fn joins(d: &Document) -> Vec<Vec<(u32, bool, bool, crate::format::ParaProps)>> {
+    let part = |j: &crate::docx::JoinedPart| (j.end, j.spec_vanish, j.own, (**j.ppr.get()).clone());
+    let paras = d.sections.iter().flat_map(|s| all_paras(&s.blocks));
+    paras.filter(|p| !p.joined.is_empty()).map(|p| p.joined.iter().map(part).collect()).collect()
+}
+
+/// Generates `e`'s document and reads it back: the same document, laid out alike, its paragraphs joined as they were,
+/// with the same hidden marks. The joins read back.
+fn joined_back(e: &mut Editor) -> Vec<Vec<(u32, bool, bool, crate::format::ParaProps)>> {
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut back = Editor::open(&bytes, fonts()).expect("reads back");
+    assert_eq!(dump(e), dump(&mut back), "the same document, laid out alike");
+    let held = joins(e.document());
+    assert_eq!(joins(back.document()), held, "joined as it was");
+    let marks = |e: &Editor| all_paras(&e.document().sections[0].blocks).iter().map(|p| e.hidden_marks(ParaId(p.id))).collect::<Vec<_>>();
+    assert_eq!(marks(&back), marks(e), "the same hidden marks");
+    held
+}
+
+/// The style separator fixtures, compat 12 and 15, generate the paragraphs their joined paragraphs were read as, which
+/// read back joined as they were: style separators among them, a separator ending an empty paragraph.
+#[test]
+fn paragraphs_joined_through_hidden_marks_generate_as_they_were_read() {
+    for name in ["layout/spec-vanish-c12.docx", "layout/spec-vanish-c15.docx"] {
+        let mut e = fixture(name);
+        let held = joined_back(&mut e);
+        assert!(held.len() >= 3 && held.iter().flatten().all(|j| j.1), "{name}: style separators: {held:?}");
+        assert!(held.iter().flatten().any(|j| j.0 == 0), "{name}: an empty paragraph's");
+    }
+}
+
+/// A package of the blank document's with a heading run into its paragraph through a vanished mark, in the body and
+/// in a table cell, and a paragraph whose own mark is vanished before the table.
+fn with_joins() -> Vec<u8> {
+    let joined = r#"<w:p><w:pPr><w:pStyle w:val="Strong"/><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:t xml:space="preserve">Head </w:t></w:r></w:p><w:p><w:pPr><w:ind w:left="720"/></w:pPr><w:r><w:t>Body</w:t></w:r></w:p>"#;
+    let own = r#"<w:p><w:pPr><w:rPr><w:vanish/><w:specVanish/></w:rPr></w:pPr><w:r><w:t>Before the table</w:t></w:r></w:p>"#;
+    let cell = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>{joined}</w:tc></w:tr></w:tbl>"#
+    );
+    with_strong_style(&format!("{joined}{own}{cell}<w:p/>"))
+}
+
+/// An edit typed into a joined paragraph's first part moves where it ends; generated, the paragraphs it is written as
+/// end there, in the body and in a cell; a paragraph whose own mark is vanished keeps it.
+#[test]
+fn a_joined_paragraph_edited_generates_with_its_parts_where_the_edit_moved_them() {
+    let mut e = Editor::open(&with_joins(), fonts()).expect("opens");
+    let before = joins(e.document());
+    assert_eq!(before.len(), 3, "{before:?}");
+    assert!(before[1].last().is_some_and(|j| j.2), "its own mark among its joins: {before:?}");
+    let heads: Vec<u64> =
+        all_paras(&e.document().sections[0].blocks).into_iter().filter(|p| p.joined.len() == 1 && !p.joined[0].own).map(|p| p.id).collect();
+    assert_eq!(heads.len(), 2, "in the body and the cell");
+    for id in heads {
+        e.select_range(ParaId(id), Unit(4), Unit(4), fonts());
+        assert!(matches!(e.execute(Command::InsertText("ing".into()), fonts()), Outcome::Changed(_)));
+    }
+    let after = joined_back(&mut e);
+    assert_eq!([after[0][0].0, after[2][0].0], [8, 8], "\"Heading \" ends at 8: {after:?}");
+}
+
+/// A style separator made by its command (Ctrl+Alt+Enter) and read again joins its paragraphs, which generate as the
+/// paragraphs they were, the first one's mark a style separator.
+#[test]
+fn a_style_separator_generates_as_the_paragraphs_it_joins() {
+    let body =
+        r#"<w:p><w:pPr><w:pStyle w:val="Strong"/></w:pPr><w:r><w:t>Run-in heading.</w:t></w:r></w:p><w:p><w:r><w:t>Its paragraph.</w:t></w:r></w:p>"#;
+    let mut e = Editor::open(&with_strong_style(body), fonts()).expect("opens");
+    let first = all_paras(&e.document().sections[0].blocks)[0].id;
+    e.select_range(ParaId(first), Unit(15), Unit(15), fonts());
+    assert!(matches!(e.insert_style_separator(fonts()), Outcome::Changed(_)), "a style separator");
+    let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
+    let mut e = Editor::open(&saved, fonts()).expect("reopens");
+    let held = joined_back(&mut e);
+    assert_eq!(held.len(), 1, "one paragraph: {held:?}");
+    assert_eq!((held[0][0].0, held[0][0].1, held[0][0].2), (15, true, false), "the heading's mark a style separator");
+    assert_eq!(held[0][0].3.style.as_deref(), Some("Strong"), "the heading's style");
+}
+
+/// The joined paragraphs of the body and a cell generated: the schema check validates it.
+pub(crate) fn generated_joined_package() -> Vec<u8> {
+    crate::docx::write::generate(Editor::open(&with_joins(), fonts()).expect("opens").document()).expect("generates")
 }

@@ -16,8 +16,8 @@ use std::rc::Rc;
 use super::super::Session;
 use super::super::model::{
     Block, BuildingBlock, Cell, Columns, Control, ControlId, ControlKind, ControlProps, ControlRun, DataPart, Document, Float, Foreign, FormField,
-    Glossary, HeaderFooterId, Inline, NoteKind, Origin, ParaStyle, Paragraph, PartState, Picture, ResourceId, Row, Ruby, Run, RunStyle, Section,
-    SectionPage, Table, VMerge,
+    Glossary, HeaderFooterId, Inline, JoinedPart, NoteKind, Origin, ParaStyle, Paragraph, PartState, Picture, ResourceId, Row, Ruby, Run, RunStyle,
+    Section, SectionPage, Table, VMerge,
 };
 use super::super::para_props::ParaDirect;
 use super::super::review::run_in;
@@ -52,7 +52,8 @@ impl fmt::Display for GenerateError {
 impl std::error::Error for GenerateError {}
 
 /// `doc` as a new package, written from the model alone, whatever it was read from: body paragraphs of text, tabs and
-/// breaks, their character and paragraph formatting and paragraph style, in the lists the document defines, tables of
+/// breaks (those hidden marks joined as the paragraphs they were read as), their character and paragraph formatting
+/// and paragraph style, in the lists the document defines, tables of
 /// them (their table style, table, row and cell properties), in sections of their page setup (each written as an edit of
 /// the new document's section's page) and the settings the model keeps for them (a paper tray, right-to-left order)
 /// with the headers and footers they show, of the same content, each written as a
@@ -156,10 +157,13 @@ fn generate_at(doc: &Document, depth: usize) -> Result<(Vec<u8>, Vec<(WarningCod
     let session = Session { source: Some(src), edited_sections, section_sources, ..Default::default() };
     // Imported content in its placeholders' places, as parts of its own
     let chunks = imported(doc, depth)?;
+    // Joined paragraphs as the paragraphs they were read as
+    let apart = written_apart(&out);
+    let written = apart.as_ref().unwrap_or(&out);
     let bytes = if chunks.is_empty() {
-        super::save(&out, &session).map_err(GenerateError::Write)?
+        super::save(written, &session).map_err(GenerateError::Write)?
     } else {
-        let mut marked = out.clone();
+        let mut marked = written.clone();
         mark_chunks(&mut marked, &chunks)?;
         chunked(&super::save(&marked, &session).map_err(GenerateError::Write)?, &chunks)?
     };
@@ -182,6 +186,7 @@ fn generate_at(doc: &Document, depth: usize) -> Result<(Vec<u8>, Vec<(WarningCod
     revisions_read_back(&out, &back)?;
     fields_read_back(&out, &back)?;
     paragraphs_read_back(&out, &back)?;
+    joins_read_back(&out, &back)?;
     sections_read_back(&out, &back)?;
     glossary_read_back(&out, &back)?;
     chunks_read_back(&out, &chunks, &back)?;
@@ -1098,10 +1103,6 @@ fn data_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> 
 fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableRegion>) -> Result<Paragraph, GenerateError> {
     let fail = |what| Err(GenerateError::Unsupported(what));
     let c = res.cascade();
-    // Where each paragraph a hidden mark joined onto it ends is known only from what it was read from
-    if !p.style.parts.is_empty() {
-        return fail("paragraphs joined through a hidden paragraph mark");
-    }
     if p.style.num.is_some_and(|n| !c.lists.lists.contains_key(&n.list)) {
         return fail("a list without its definition");
     }
@@ -1121,9 +1122,14 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
     let mut style = (*p.style).clone();
     style.direct = again.style.direct.clone();
     style.change = p.style.change.as_deref().map(|ch| earlier_para(ch, c.styles.default_paragraph.as_deref()));
-    let base = again.base.clone();
+    // The paragraphs hidden marks joined onto it, joined again from their typed properties as reading joins them
+    let joined = joined_parts(p, res, &style.direct)?;
+    let before = joined.split_last().map_or(&joined[..], |(last, before)| if last.own { before } else { &joined[..] });
+    let len = p.inlines.iter().map(Inline::units).sum::<usize>() as u32;
+    let typed_part = |j: &JoinedPart| crate::docx::para_xml::with(res, j.ppr.clone(), None, region);
+    let (again, bases) = crate::docx::para_xml::joined(before, again, len, c.rules.compat, typed_part);
     // Its tracked change's earlier formatting resolved again from its typed properties
-    let mut again = crate::docx::para_xml::again(res, &style, again.style, region, cx);
+    let mut again = crate::docx::para_xml::again(res, &style, again, region, cx);
     // A frame after a page break breaks the page before the paragraph it is anchored at, as reading makes it again
     let broken = p.inlines.iter().any(|i| match i {
         Inline::Float(f, _) if crate::docx::origin::FloatOrigin::is_frame(&**f) => {
@@ -1135,34 +1141,40 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
     if !style.layout_eq(&again) {
         return fail("paragraph formatting that is not its own");
     }
+    let mut at = 0;
     // Foreign content naming its package goes (counted by [`dropped`]).
-    let inlines = p
-        .inlines
+    let inlines = apart_at(&p.inlines, before)
         .iter()
         .filter(|i| !matches!(i, Inline::Foreign(f) if f.package_bound))
-        .map(|i| match i {
-            Inline::Text(t, r) => Ok(Inline::Text(t.clone(), run(r, res, &base, cx)?)),
-            Inline::Tab(r) => Ok(Inline::Tab(run(r, res, &base, cx)?)),
-            Inline::Break(k, r) => Ok(Inline::Break(*k, run(r, res, &base, cx)?)),
+        .map(|i| {
+            // The runs of each paragraph joined onto it over its own base
+            let base = &bases[bases.iter().rposition(|(s, _)| *s <= at).unwrap_or(0)].1;
+            at += i.units() as u32;
+            (i, base)
+        })
+        .map(|(i, base)| match i {
+            Inline::Text(t, r) => Ok(Inline::Text(t.clone(), run(r, res, base, cx)?)),
+            Inline::Tab(r) => Ok(Inline::Tab(run(r, res, base, cx)?)),
+            Inline::Break(k, r) => Ok(Inline::Break(*k, run(r, res, base, cx)?)),
             Inline::NoteRef { kind, id, custom, run: r } => {
-                Ok(Inline::NoteRef { kind: *kind, id: *id, custom: *custom, run: run(r, res, &base, cx)? })
+                Ok(Inline::NoteRef { kind: *kind, id: *id, custom: *custom, run: run(r, res, base, cx)? })
             }
-            Inline::NoteMark(kind, id, r) => Ok(Inline::NoteMark(*kind, *id, run(r, res, &base, cx)?)),
+            Inline::NoteMark(kind, id, r) => Ok(Inline::NoteMark(*kind, *id, run(r, res, base, cx)?)),
             Inline::Range(m) if matches!(m.kind, RangeKind::CommentStart | RangeKind::CommentEnd) => Ok(i.clone()),
-            Inline::CommentRef { id, run: r } => Ok(Inline::CommentRef { id: *id, run: run(r, res, &base, cx)? }),
+            Inline::CommentRef { id, run: r } => Ok(Inline::CommentRef { id: *id, run: run(r, res, base, cx)? }),
             Inline::Separator { continuation, full, run: r } => {
-                Ok(Inline::Separator { continuation: *continuation, full: *full, run: run(r, res, &base, cx)? })
+                Ok(Inline::Separator { continuation: *continuation, full: *full, run: run(r, res, base, cx)? })
             }
-            Inline::Picture(pic, r) => Ok(Inline::Picture(picture(pic, res, cx)?, run(r, res, &base, cx)?)),
-            Inline::Float(f, r) => Ok(Inline::Float(Box::new(float(f, res, cx)?), run(r, res, &base, cx)?)),
+            Inline::Picture(pic, r) => Ok(Inline::Picture(picture(pic, res, cx)?, run(r, res, base, cx)?)),
+            Inline::Float(f, r) => Ok(Inline::Float(Box::new(float(f, res, cx)?), run(r, res, base, cx)?)),
             Inline::Range(r) if r.bookmark().is_some() || r.permission().is_some() => Ok(Inline::Range(range(r))),
             Inline::Range(m) if is_move(m.kind) => Ok(i.clone()),
             Inline::ControlStart(_) | Inline::ControlEnd(_) => Ok(i.clone()),
             Inline::Sym { ch, font, run: r, control } => {
-                Ok(Inline::Sym { ch: *ch, font: font.clone(), run: run(r, res, &base, cx)?, control: *control })
+                Ok(Inline::Sym { ch: *ch, font: font.clone(), run: run(r, res, base, cx)?, control: *control })
             }
-            Inline::PTab(t, r) => Ok(Inline::PTab(*t, run(r, res, &base, cx)?)),
-            Inline::DateBlock(name, shown, r) => Ok(Inline::DateBlock(name, shown.clone(), run(r, res, &base, cx)?)),
+            Inline::PTab(t, r) => Ok(Inline::PTab(*t, run(r, res, base, cx)?)),
+            Inline::DateBlock(name, shown, r) => Ok(Inline::DateBlock(name, shown.clone(), run(r, res, base, cx)?)),
             Inline::FieldBegin { id, kind, lock, dirty, view, label, value, form, run: r } => Ok(Inline::FieldBegin {
                 id: *id,
                 kind: kind.clone(),
@@ -1172,30 +1184,184 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
                 label: label.clone(),
                 value: value.clone(),
                 form: form.as_ref().map(|f| Rc::new(FormField { data: f.data.clone(), origin: Origin::NONE })),
-                run: run(r, res, &base, cx)?,
+                run: run(r, res, base, cx)?,
             }),
-            Inline::FieldSep { id, run: r } => Ok(Inline::FieldSep { id: *id, run: run(r, res, &base, cx)? }),
-            Inline::FieldEnd { id, run: r } => Ok(Inline::FieldEnd { id: *id, run: run(r, res, &base, cx)? }),
-            Inline::FieldEdge { edge, run: r } => Ok(edge.kind.clone().inline(run(r, res, &base, cx)?)),
-            Inline::Ruby(r, rr) => Ok(Inline::Ruby(Rc::new(ruby(r, res, &base, cx)?), run(rr, res, &base, cx)?)),
+            Inline::FieldSep { id, run: r } => Ok(Inline::FieldSep { id: *id, run: run(r, res, base, cx)? }),
+            Inline::FieldEnd { id, run: r } => Ok(Inline::FieldEnd { id: *id, run: run(r, res, base, cx)? }),
+            Inline::FieldEdge { edge, run: r } => Ok(edge.kind.clone().inline(run(r, res, base, cx)?)),
+            Inline::Ruby(r, rr) => Ok(Inline::Ruby(Rc::new(ruby(r, res, base, cx)?), run(rr, res, base, cx)?)),
             Inline::Foreign(f) => Ok(Inline::Foreign(Rc::new(foreign(f)))),
             other => Err(GenerateError::Unsupported(unsupported(other))),
         })
         .collect::<Result<_, _>>()?;
     let mut out = Paragraph {
         style: Rc::new(again),
-        mark: run(&p.mark, res, &base, cx)?,
+        mark: run(&p.mark, res, &bases[bases.len() - 1].1, cx)?,
         list: p.list.clone(),
         inlines,
         origin: Origin::NONE,
         id: p.id,
         controls: p.controls.clone(),
         div: p.div.clone(),
-        joined: Default::default(),
+        joined: joined.into(),
     };
     // The divisions around it over its formatting as written
     out.refresh_div();
     Ok(out)
+}
+
+/// The paragraphs hidden marks joined onto `p` as read ([`Paragraph::joined`]), each one's authored properties typed
+/// with its paragraph style named, as `p`'s own (`own`) are written; its own mark among them as reading the paragraph
+/// written gives it, when that is vanished: at its end, of its own properties and its mark's style separator (nothing
+/// reads those of the one read). A chain longer than [`crate::format::resolve::MAX_PARTS`] is written whole: reading it
+/// keeps as many parts as before. The ends must not go back or past its end.
+fn joined_parts(p: &Paragraph, res: &Definitions, own: &ParaDirect) -> Result<Vec<JoinedPart>, GenerateError> {
+    let c = res.cascade();
+    let len = p.inlines.iter().map(Inline::units).sum::<usize>() as u32;
+    let mut prev = 0;
+    let mut out = Vec::with_capacity(p.joined.len());
+    for (k, j) in p.joined.iter().enumerate().filter(|(_, j)| !j.own) {
+        if j.end < prev || j.end > len {
+            return Err(GenerateError::Unsupported("a joined paragraph's part ending past its text"));
+        }
+        prev = j.end;
+        let mut props = (**j.ppr.get()).clone();
+        if let Some(crate::format::ListChoice::In(id)) = props.list
+            && !c.lists.lists.contains_key(&id)
+        {
+            return Err(GenerateError::Unsupported("a list without its definition"));
+        }
+        if props.style.is_none()
+            && let Some(id) = p.style.parts.get(k).and_then(|s| s.style_id.as_deref()).filter(|id| Some(*id) != c.styles.default_paragraph.as_deref())
+        {
+            props.style = Some(id.into());
+        }
+        out.push(JoinedPart { ppr: ParaDirect::typed(Rc::new(props)), ..j.clone() });
+    }
+    if p.joined.last().is_some_and(|j| j.own) && p.mark.hidden {
+        out.push(JoinedPart { end: len, ppr: own.clone(), spec_vanish: p.mark.direct.spec_vanish(), own: true });
+    }
+    Ok(out)
+}
+
+/// `inlines` with their text apart where each of `parts` ends.
+fn apart_at<'i>(inlines: &'i [Inline], parts: &[JoinedPart]) -> std::borrow::Cow<'i, [Inline]> {
+    if parts.is_empty() {
+        return std::borrow::Cow::Borrowed(inlines);
+    }
+    let mut out = Vec::with_capacity(inlines.len() + parts.len());
+    let mut at = 0u32;
+    for i in inlines {
+        let n = i.units() as u32;
+        match i {
+            Inline::Text(t, r) if parts.iter().any(|j| at < j.end && j.end < at + n) => {
+                // The ends inside it, in order (they don't go back)
+                let mut from = 0;
+                for cut in parts.iter().map(|j| j.end).filter(|&e| at < e && e < at + n).map(|e| e - at) {
+                    if cut > from {
+                        out.push(Inline::Text(t[char_at(t, from)..char_at(t, cut)].to_string(), r.clone()));
+                        from = cut;
+                    }
+                }
+                out.push(Inline::Text(t[char_at(t, from)..].to_string(), r.clone()));
+            }
+            _ => out.push(i.clone()),
+        }
+        at += n;
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// The byte offset of character `k` of `t`.
+fn char_at(t: &str, k: u32) -> usize {
+    t.char_indices().nth(k as usize).map_or(t.len(), |(b, _)| b)
+}
+
+/// `d` with each paragraph hidden marks joined as the paragraphs it was read as, in every story; `None` when it has
+/// none.
+fn written_apart(d: &Document) -> Option<Document> {
+    let mut paras = Vec::new();
+    every_story(d).into_iter().for_each(|s| paras_and_boxes(s, &mut paras));
+    if paras.iter().all(|p| p.joined.is_empty()) {
+        return None;
+    }
+    let mut d = d.clone();
+    let comments = d.comments.by_id.values_mut().map(|c| &mut c.body);
+    let glossary = d.glossary.iter_mut().flat_map(|g| g.parts.iter_mut()).map(|b| &mut b.body);
+    let notes = d.footnotes.values_mut().chain(d.endnotes.values_mut()).chain(d.separators.values_mut());
+    let stories = d.sections.iter_mut().map(|s| &mut s.blocks).chain(d.stories.values_mut()).chain(notes);
+    stories.chain(comments).chain(glossary).for_each(blocks_apart);
+    Some(d)
+}
+
+/// `blocks` with each paragraph hidden marks joined as the paragraphs it was read as ([`paragraph_apart`]), in cells
+/// and text boxes too. Nested no deeper than reading nests the stories it reads.
+fn blocks_apart(blocks: &mut Vec<Block>) {
+    let joined = blocks.iter().any(|b| matches!(b, Block::Para(p) if !p.joined.is_empty()));
+    for b in blocks.iter_mut() {
+        match b {
+            Block::Para(p) => {
+                for i in &mut p.inlines {
+                    if let Inline::Float(f, _) = i {
+                        f.parts.iter_mut().filter_map(|g| g.text_box.as_mut()).for_each(|tb| blocks_apart(&mut tb.blocks));
+                    }
+                    if let Some(tb) = i.story_mut() {
+                        blocks_apart(&mut tb.blocks);
+                    }
+                }
+            }
+            Block::Table(t) => t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()).for_each(|c| blocks_apart(&mut c.blocks)),
+        }
+    }
+    if joined {
+        *blocks = std::mem::take(blocks)
+            .into_iter()
+            .flat_map(|b| match b {
+                Block::Para(p) if !p.joined.is_empty() => paragraph_apart(p).into_iter().map(Block::Para).collect(),
+                b => vec![b],
+            })
+            .collect();
+    }
+}
+
+/// `p`, a paragraph hidden marks joined, as the paragraphs it was read as: its inlines apart where each part ends (those
+/// of no units at a part's end the next one's, as they resolve over its base), each part a paragraph of its own
+/// properties and a mark written vanished alone (a style separator where it was one), in `p`'s content controls; the
+/// last `p` itself. Of each part only what the writer writes is its own: its authored properties and its mark's. What
+/// the earlier marks' other formatting was the model doesn't hold: reading keeps the last mark alone, and nothing
+/// reads theirs.
+fn paragraph_apart(mut p: Paragraph) -> Vec<Paragraph> {
+    let joined = std::mem::take(&mut p.joined);
+    let parts = joined.split_last().map_or(&joined[..], |(last, before)| if last.own { before } else { &joined[..] });
+    let mut out = Vec::with_capacity(parts.len() + 1);
+    let mut inlines = std::mem::take(&mut p.inlines).into_iter().peekable();
+    let mut at = 0u32;
+    for j in parts {
+        let mut own = Vec::new();
+        while let Some(i) = inlines.next_if(|_| at < j.end) {
+            at += i.units() as u32;
+            own.push(i);
+        }
+        let mut mark = crate::format::CharProps { spec_vanish: j.spec_vanish.then_some(true), ..Default::default() };
+        mark.toggles.put(crate::format::Toggle::HIDDEN, true);
+        let direct = crate::format::RunDirect::typed(Some(Rc::new(mark)));
+        let mark = RunStyle { direct, hidden: true, rev: Default::default(), ..(*p.mark).clone() };
+        let style = ParaStyle { direct: j.ppr.clone(), change: None, joined: Rc::from([]), parts: Rc::from([]), ..(*p.style).clone() };
+        out.push(Paragraph {
+            style: Rc::new(style),
+            mark: Rc::new(mark),
+            list: None,
+            inlines: own,
+            origin: Origin::NONE,
+            id: super::super::model::next_para_id(),
+            controls: p.controls.clone(),
+            div: None,
+            joined: Rc::from([]),
+        });
+    }
+    p.inlines = inlines.collect();
+    out.push(p);
+    out
 }
 
 /// A paragraph's tracked property change, its earlier properties typed, their paragraph style among them as a
@@ -2200,6 +2366,21 @@ fn paragraphs_read_back(out: &Document, back: &Document) -> Result<(), GenerateE
     };
     if a.len() != b.len() || a.iter().zip(&b).any(|(p, q)| held(p) != held(q)) {
         return Err(GenerateError::Unsupported("a frame or an HTML division that reads back otherwise"));
+    }
+    Ok(())
+}
+
+/// `back`, the package written, reads back with each paragraph in every story joined as it was: where each paragraph a
+/// hidden mark joined onto it ends, its authored properties, whether its mark is a style separator, and whether its own
+/// mark is among them.
+fn joins_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    every_story(out).into_iter().for_each(|s| paras_and_boxes(s, &mut a));
+    every_story(back).into_iter().for_each(|s| paras_and_boxes(s, &mut b));
+    let same = |x: &JoinedPart, y: &JoinedPart| (x.end, x.spec_vanish, x.own) == (y.end, y.spec_vanish, y.own) && x.ppr.authored_eq(&y.ppr);
+    let joined = |p: &Paragraph, q: &Paragraph| p.joined.len() == q.joined.len() && p.joined.iter().zip(q.joined.iter()).all(|(x, y)| same(x, y));
+    if a.len() != b.len() || a.iter().zip(&b).any(|(p, q)| !joined(p, q)) {
+        return Err(GenerateError::Unsupported("paragraphs joined through a hidden paragraph mark that read back otherwise"));
     }
     Ok(())
 }
