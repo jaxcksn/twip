@@ -623,7 +623,8 @@ fn cut(inlines: &mut Vec<Inline>, u: Unit, after_markers: bool) -> usize {
 }
 
 /// Moves the ends of the paragraphs a vanished mark joined onto `p`'s start past a splice of `range` with `added`
-/// units, or to `exact`: their ends before, when that moved them.
+/// units, or to `exact`, and where each later one's own style starts with them (compat ≤ 14,
+/// [`crate::docx::ParaStyle::joined`]): their ends before, when that moved them.
 fn shift_parts(p: &mut Paragraph, range: &Range<Unit>, added: u32, exact: Option<&[u32]>) -> Option<Rc<[u32]>> {
     let joined = Some(&p.joined).filter(|j| !j.is_empty())?;
     let (start, end) = (range.start.0, range.end.0);
@@ -636,11 +637,17 @@ fn shift_parts(p: &mut Paragraph, range: &Range<Unit>, added: u32, exact: Option
     if joined.iter().enumerate().all(|(k, j)| moved(k, j.end) == j.end) {
         return None;
     }
-    let before = joined.iter().map(|j| j.end).collect();
+    let before: Rc<[u32]> = joined.iter().map(|j| j.end).collect();
     p.move_joined(moved);
     // Its source copied: saving pairs it with no paragraph as read
     if let Some(s) = p.src().cloned() {
         p.origin = crate::docx::Origin::new(s);
+    }
+    if !p.style.joined.is_empty() {
+        let to = |at: u32| before.iter().position(|&e| e == at).map_or(at, |k| p.joined[k].end);
+        let styles = p.style.joined.iter().map(|(at, s)| (to(*at), s.clone())).collect();
+        p.style = Rc::new(crate::docx::ParaStyle { joined: styles, ..(*p.style).clone() });
+        p.refresh_div();
     }
     Some(before)
 }

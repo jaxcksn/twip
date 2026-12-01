@@ -570,6 +570,23 @@ fn a_paragraph_joined_by_a_hidden_mark_keeps_its_parts_through_an_undone_delete_
 }
 
 #[test]
+fn a_joined_paragraph_s_later_part_takes_its_own_style_where_it_starts_after_an_edit() {
+    let starts = |e: &Editor| {
+        let p = first_para(e);
+        (p.joined.iter().map(|j| j.end).collect::<Vec<_>>(), p.style.joined.iter().map(|(at, _)| *at).collect::<Vec<_>>())
+    };
+    let mut e = joined();
+    assert_eq!(starts(&e), (vec![5], vec![5]), "compat 14: the body's own style from its start");
+    let para = crate::layout::ParaId(first_para(&e).id);
+    e.select_range(para, crate::layout::Unit(4), crate::layout::Unit(4), fonts());
+    e.execute(Command::InsertText("ing".into()), fonts());
+    assert_eq!(starts(&e), (vec![8], vec![8]), "\"Heading \"");
+    assert_eq!(starts(&reopened(&e)), starts(&e), "as reading it again gives");
+    e.execute(Command::Undo(Default::default()), fonts());
+    assert_eq!(starts(&e), (vec![5], vec![5]));
+}
+
+#[test]
 fn a_table_style_dialog_refuses_an_indent_or_cell_margin_out_of_range() {
     use crate::api::services::{DialogValues, StyleOpen};
     let mut e = open_pkg(&pkg(GRID, "<w:p/>"));
