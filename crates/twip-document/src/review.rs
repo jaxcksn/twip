@@ -7,7 +7,7 @@ use std::rc::Rc;
 use crate::foreign::Foreign;
 use crate::format::{Border, CellDirect, ExceptionsDirect, Jc, Look, RowDirect, TableDirect, Width};
 use crate::model::{
-    Block, Cell, HeightRule, Origin, PageSetup, ParaStyle, Paragraph, Raw, Row, Run, RunStyle, Section, SectionPage, Table, VMerge, VerticalAlignment,
+    Block, Cell, HeightRule, Origin, PageSetup, ParaStyle, Paragraph, Row, Run, RunStyle, Section, SectionPage, Table, VMerge, VerticalAlignment,
 };
 
 /// The people who made revisions and comments, in order of first appearance: an [`AuthorId`] is an index here.
@@ -331,15 +331,12 @@ pub struct SectionChange {
     pub previous_grid: (Option<i32>, bool),
     /// The settings the model doesn't type before the change ([`crate::model::Section::kept`]).
     pub previous_kept: Rc<[Foreign]>,
-    /// The earlier `w:sectPr` as written.
-    pub previous_raw: Raw,
 }
 
 impl SectionChange {
-    /// Authored equality: the same mark, earlier section as read and earlier page, line grid, gutter and settings kept.
+    /// Authored equality: the same mark, earlier page, line grid, gutter and settings kept.
     pub fn authored_eq(&self, o: &SectionChange) -> bool {
         self.mark == o.mark
-            && self.previous_raw == o.previous_raw
             && self.previous.authored_eq(&o.previous)
             && self.previous_grid == o.previous_grid
             && self.previous_kept == o.previous_kept

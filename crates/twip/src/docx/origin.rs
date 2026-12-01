@@ -404,15 +404,32 @@ impl PermissionOrigin for super::review::Permission {
     }
 }
 
+/// A section as read: its page, and its tracked change with the earlier `w:sectPr` as written.
+#[derive(Clone, Debug)]
+pub(crate) struct SectionSrc {
+    pub page: SectionPage,
+    pub change: Option<(Rc<super::review::SectionChange>, Rc<str>)>,
+}
+
 /// A section read from DOCX: its page as read.
 pub(crate) trait SectionOrigin {
     /// Its page as read.
     fn read_page(&self) -> Option<&SectionPage>;
+
+    /// The earlier `w:sectPr` of its tracked change as read, while `c`'s earlier page, line grid, gutter and settings
+    /// are those it holds.
+    fn earlier_as_read(&self, c: &super::review::SectionChange) -> Option<&str>;
 }
 
 impl SectionOrigin for Section {
     fn read_page(&self) -> Option<&SectionPage> {
-        self.origin.get()
+        self.origin.get::<SectionSrc>().map(|s| &s.page)
+    }
+
+    fn earlier_as_read(&self, c: &super::review::SectionChange) -> Option<&str> {
+        let (r, xml) = self.origin.get::<SectionSrc>()?.change.as_ref()?;
+        let same = r.previous.authored_eq(&c.previous) && r.previous_grid == c.previous_grid && r.previous_kept == c.previous_kept;
+        same.then_some(&**xml)
     }
 }
 

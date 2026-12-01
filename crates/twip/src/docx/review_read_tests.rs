@@ -193,7 +193,8 @@ fn section_changes_keep_the_previous_page() {
     assert_eq!((s.page_w, s.page_h, s.top), (792.0, 612.0, 54.0));
     assert_eq!((c.previous.page_w, c.previous.page_h, c.previous.top, c.previous.left), (612.0, 792.0, 72.0, 72.0));
     assert_eq!(who(&doc, &c.mark), C);
-    assert!(c.previous_raw.0.as_deref().is_some_and(|x| x.starts_with("<w:sectPr")));
+    use crate::docx::origin::SectionOrigin;
+    assert!(s.earlier_as_read(c).is_some_and(|x| x.starts_with("<w:sectPr")), "the earlier section as read");
     // The twins have none.
     assert!(read("FX-REVIEW-SECTIONS-ACCEPTED").0.sections.iter().all(|s| s.change.is_none()));
     integrity("FX-REVIEW-SECTIONS");

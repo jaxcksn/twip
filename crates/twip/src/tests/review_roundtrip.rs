@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::docx::char_props::RunXml;
-use crate::docx::model::{Block, Document, Inline, Paragraph, Raw, Run, RunStyle};
+use crate::docx::model::{Block, Document, Inline, Paragraph, Run, RunStyle};
 use crate::docx::para_props::ParaXml;
 use crate::docx::review::{
     AuthorId, CellMarkKind, CellRevisions, Comment, CommentId, FormatChange, GridChange, Identity, MarkKind, ParaChange, RangeKind, RangeMark,
@@ -509,7 +509,6 @@ fn section_changes_are_written_last() {
         previous,
         previous_grid: (doc.sections[0].line_grid, doc.sections[0].rtl_gutter),
         previous_kept: doc.sections[0].kept.clone(),
-        previous_raw: Raw(Some("<w:sectPr><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/></w:sectPr>".into())),
     }));
     docx.edited_sections.insert(0);
     let saved = write::save(&doc, &docx).expect("saves");

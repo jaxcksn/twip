@@ -305,17 +305,6 @@ pub struct Typography {
     pub stylistic_sets: u32,
 }
 
-/// Source XML carried for saving (a run's `w:rPr`, a paragraph's `w:pPr`). Never part of equality: formatting
-/// compares by its effect.
-#[derive(Clone, Debug, Default)]
-pub struct Raw(pub Option<Rc<str>>);
-
-impl PartialEq for Raw {
-    fn eq(&self, _: &Raw) -> bool {
-        true
-    }
-}
-
 /// A table row's HTML division.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RowDiv {

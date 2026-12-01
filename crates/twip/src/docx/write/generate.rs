@@ -16,7 +16,7 @@ use std::rc::Rc;
 use super::super::Session;
 use super::super::model::{
     Block, Cell, Columns, Control, ControlId, ControlKind, ControlProps, ControlRun, DataPart, Document, Float, Foreign, FormField, HeaderFooterId,
-    Inline, NoteKind, Origin, ParaStyle, Paragraph, Picture, Raw, ResourceId, Row, Ruby, Run, RunStyle, Section, SectionPage, Table, VMerge,
+    Inline, NoteKind, Origin, ParaStyle, Paragraph, Picture, ResourceId, Row, Ruby, Run, RunStyle, Section, SectionPage, Table, VMerge,
 };
 use super::super::para_props::ParaDirect;
 use super::super::review::run_in;
@@ -297,9 +297,16 @@ fn page(s: &Section, blank: &Section, blocks: Vec<Block>) -> Result<Section, Gen
     let change = s.change.as_deref().map(|c| {
         let page = typed(&c.previous.page_borders_direct);
         let previous = super::super::SectionPage { page_borders_direct: page, ..c.previous.clone() };
-        Rc::new(SectionChange { previous, previous_kept: kept(&c.previous_kept), previous_raw: Raw::default(), ..c.clone() })
+        Rc::new(SectionChange { previous, previous_kept: kept(&c.previous_kept), ..c.clone() })
     });
-    Ok(Section { blocks, page_borders_direct: borders, kept: kept(&s.kept), change, origin: Origin::new(blank.page()), ..s.clone() })
+    Ok(Section {
+        blocks,
+        page_borders_direct: borders,
+        kept: kept(&s.kept),
+        change,
+        origin: Origin::new(crate::docx::origin::SectionSrc { page: blank.page(), change: None }),
+        ..s.clone()
+    })
 }
 
 /// Whether foreign content `c` names something in its package by relationship.
