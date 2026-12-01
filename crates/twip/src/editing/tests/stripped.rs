@@ -102,14 +102,8 @@ fn documents_generated_with_no_source_read_back_as_they_were() {
             }
         };
         let before = dump(&mut e);
-        let bytes = match crate::docx::write::generate_reporting(e.document()) {
-            Ok((_, dropped)) if !dropped.is_empty() => {
-                let what: Vec<&str> = dropped.iter().map(|(_, m)| m.as_str()).collect();
-                writeln!(report, "{name}: generated with {} dropped: {}", dropped.len(), what.join("; ")).unwrap();
-                with_dropped += 1;
-                continue;
-            }
-            Ok((b, _)) => b,
+        let (bytes, dropped) = match crate::docx::write::generate_reporting(e.document()) {
+            Ok((b, dropped)) => (b, dropped),
             Err(err) => {
                 *refused.entry(err.to_string()).or_default() += 1;
                 writeln!(report, "{name}: not generated: {err}").unwrap();
@@ -123,7 +117,16 @@ fn documents_generated_with_no_source_read_back_as_they_were() {
                 continue;
             }
         };
-        match first_difference(&before, &dump(&mut back)) {
+        let difference = first_difference(&before, &dump(&mut back));
+        if !dropped.is_empty() {
+            // What generating leaves out, reported; the rest laid out alike or not
+            let what: Vec<&str> = dropped.iter().map(|(_, m)| m.as_str()).collect();
+            let alike = difference.as_deref().map_or_else(|| "the rest alike".to_string(), |d| format!("the rest {d}"));
+            writeln!(report, "{name}: generated with {} dropped ({}): {alike}", dropped.len(), what.join("; ")).unwrap();
+            with_dropped += 1;
+            continue;
+        }
+        match difference {
             None => same += 1,
             Some(d) => writeln!(report, "{name}: {d}").unwrap(),
         }
