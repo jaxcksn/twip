@@ -4,11 +4,9 @@
 
 use super::props::{Cx, Props, esc};
 use crate::docx::char_props::RunXml;
-use crate::docx::model::{Foreign, Raw, RunStyle, VMerge};
+use crate::docx::model::{Foreign, RunStyle, VMerge};
 use crate::docx::props::ThemeColours;
-use crate::docx::review::{
-    CellMarkKind, CellRevisions, FormatChange, GridChange, MarkKind, People, PreviousProps, RevisionMark, RowRevisions, TableChange,
-};
+use crate::docx::review::{CellMarkKind, CellRevisions, GridChange, MarkKind, People, PreviousProps, RevisionMark, RowRevisions, TableChange};
 use crate::docx::table_props::PreviousXml;
 
 /// ` w:id=".." w:author=".." w:date=".."`: a mark's attributes, its date as it was read.
@@ -68,8 +66,8 @@ pub(super) fn wrappers(w: &str, ins: Option<&RevisionMark>, del: Option<&Revisio
 
 /// A property-change element: `name` with its mark's attributes around the earlier `inner` properties as read (an
 /// empty `inner` element when there were none).
-pub(super) fn change(w: &str, name: &str, inner: &str, m: &RevisionMark, previous: &Raw, people: &People) -> String {
-    let prev = match previous.0.as_deref().map(str::trim) {
+pub(super) fn change(w: &str, name: &str, inner: &str, m: &RevisionMark, previous: Option<&str>, people: &People) -> String {
+    let prev = match previous.map(str::trim) {
         Some(p) if is_element(p, inner) => p.to_string(),
         Some(p) if !p.is_empty() => format!("<{w}{inner}>{p}</{w}{inner}>"),
         _ => format!("<{w}{inner}/>"),
@@ -88,13 +86,8 @@ pub(super) fn run_rpr(run: &RunStyle, colours: &ThemeColours, cx: &Cx, people: &
     let direct = run.direct.xml(colours, cx);
     let Some(f) = &run.rev.fmt else { return direct.unwrap_or_default().into_owned() };
     let mut p = Props::parse(direct.as_deref(), "rPr", cx);
-    p.set("rPrChange", change(&cx.w, "rPrChange", "rPr", &f.mark, &previous(f, colours, cx), people));
+    p.set("rPrChange", change(&cx.w, "rPrChange", "rPr", &f.mark, f.previous.direct.xml(colours, cx).as_deref(), people));
     p.xml().unwrap_or_default()
-}
-
-/// A formatting change's earlier `w:rPr` as written.
-fn previous(f: &FormatChange, colours: &ThemeColours, cx: &Cx) -> Raw {
-    Raw(f.previous.direct.xml(colours, cx).map(|x| x.into()))
 }
 
 /// A paragraph mark's `w:rPr`: its direct properties, its insertion or deletion first and its formatting change last
@@ -108,7 +101,7 @@ pub(super) fn mark_rpr(mark: &RunStyle, colours: &ThemeColours, cx: &Cx, people:
         p.set(tag(m), mark_element(&cx.w, m, people));
     }
     if let Some(f) = &mark.rev.fmt {
-        p.set("rPrChange", change(&cx.w, "rPrChange", "rPr", &f.mark, &previous(f, colours, cx), people));
+        p.set("rPrChange", change(&cx.w, "rPrChange", "rPr", &f.mark, f.previous.direct.xml(colours, cx).as_deref(), people));
     }
     p.xml()
 }
@@ -121,7 +114,7 @@ pub(super) fn grid_change(w: &str, g: &GridChange, people: &People) -> String {
 
 /// A table-level change element (`w:tblPrChange`, `w:trPrChange`, `w:tcPrChange`, `w:tblPrExChange`).
 pub(super) fn table_change(w: &str, name: &str, inner: &str, c: &TableChange, colours: &ThemeColours, cx: &Cx, people: &People) -> String {
-    change(w, name, inner, &c.mark, &Raw(c.previous_direct.xml(colours, cx).map(|x| x.into())), people)
+    change(w, name, inner, &c.mark, c.previous_direct.xml(colours, cx).as_deref(), people)
 }
 
 /// CT_TrPr's children in schema order (the base properties are a choice group: any order before the marks).
@@ -219,14 +212,14 @@ pub(super) fn cell_marks(w: &str, c: &CellRevisions, people: &People, colours: &
 fn cell_change(w: &str, c: &TableChange, colours: &ThemeColours, cx: &Cx, people: &People) -> String {
     let xml = c.previous_direct.xml(colours, cx);
     let Some(PreviousProps::Cell { width: Some(width), .. }) = &c.previous else {
-        return change(w, "tcPrChange", "tcPr", &c.mark, &Raw(xml.map(|x| x.into())), people);
+        return change(w, "tcPrChange", "tcPr", &c.mark, xml.as_deref(), people);
     };
     let mut p = Props::parse(xml.as_deref(), "tcPr", cx);
     p.reorder(TCPR);
     if p.get("tcW").is_none() {
         p.set("tcW", super::width(w, "tcW", width));
     }
-    change(w, "tcPrChange", "tcPr", &c.mark, &Raw(p.xml().map(Into::into)), people)
+    change(w, "tcPrChange", "tcPr", &c.mark, p.xml().as_deref(), people)
 }
 
 #[cfg(test)]
@@ -291,13 +284,8 @@ mod tests {
         assert!(m.starts_with(r#"<w:rPr><w:ins w:id="8" w:author="B &amp; C""#), "{m}");
         assert!(m.ends_with("</w:rPrChange></w:rPr>"), "{m}");
         // Children of the earlier properties as read are wrapped in their element.
-        assert_eq!(
-            change("w:", "rPrChange", "rPr", &mark(1, 0, MarkKind::Insert), &Raw(Some("<w:i/>".into())), &People::default())
-                .matches("<w:rPr>")
-                .count(),
-            1
-        );
-        assert!(change("w:", "pPrChange", "pPr", &mark(1, 0, MarkKind::Insert), &Raw(None), &People::default()).ends_with("<w:pPr/></w:pPrChange>"));
+        assert_eq!(change("w:", "rPrChange", "rPr", &mark(1, 0, MarkKind::Insert), Some("<w:i/>"), &People::default()).matches("<w:rPr>").count(), 1);
+        assert!(change("w:", "pPrChange", "pPr", &mark(1, 0, MarkKind::Insert), None, &People::default()).ends_with("<w:pPr/></w:pPrChange>"));
     }
 
     #[test]

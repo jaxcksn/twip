@@ -2253,9 +2253,10 @@ impl Reader {
             .map(|c| super::foreign::read(raw(c), c.descendants(), false))
             .collect();
         sec.kept = kept.into();
+        let mut before = None;
         if let Some(c) = child(s, "sectPrChange") {
             let mark = self.mark(c, MarkKind::Format);
-            let before = child(c, "sectPr");
+            before = child(c, "sectPr");
             let earlier = match before {
                 Some(b) => self.read_sect(b),
                 None => self.default_sect(),
@@ -2265,11 +2266,11 @@ impl Reader {
                 previous: earlier.page(),
                 previous_grid: (earlier.line_grid, earlier.rtl_gutter),
                 previous_kept: earlier.kept.clone(),
-                previous_raw: Raw(before.map(raw)),
             }));
         }
         if self.record {
-            sec.origin = Origin::new(sec.page());
+            let change = sec.change.clone().zip(before.map(raw));
+            sec.origin = Origin::new(super::origin::SectionSrc { page: sec.page(), change });
         }
         sec
     }

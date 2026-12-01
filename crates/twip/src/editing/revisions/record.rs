@@ -10,7 +10,7 @@ use crate::docx::review::{
     AuthorId, CellMarkKind, FormatChange, GridChange, IdCounter, MarkKind, ParaChange, PreviousProps, RevisionId, RevisionMark, RunRevisions,
     SectionChange, TableChange, Timestamp,
 };
-use crate::docx::{Block, Cell, Document, Inline, NoteKind, ParaStyle, Paragraph, Raw, Row, Run, RunStyle, Section, SectionPage};
+use crate::docx::{Block, Cell, Document, Inline, NoteKind, ParaStyle, Paragraph, Row, Run, RunStyle, Section, SectionPage};
 use crate::layout::{FloatId, ParaId, TableId, Unit};
 
 use super::super::index::DocIndex;
@@ -257,12 +257,12 @@ impl Recording {
         if crate::docx::page_borders::same_page(page, &s.page()) || !self.track_formatting {
             return s.change.clone();
         }
-        let (previous, previous_grid, previous_kept, previous_raw) = match &s.change {
-            Some(c) => (c.previous.clone(), c.previous_grid, c.previous_kept.clone(), c.previous_raw.clone()),
-            None => (s.page(), (s.line_grid, s.rtl_gutter), s.kept.clone(), Raw::default()),
+        let (previous, previous_grid, previous_kept) = match &s.change {
+            Some(c) => (c.previous.clone(), c.previous_grid, c.previous_kept.clone()),
+            None => (s.page(), (s.line_grid, s.rtl_gutter), s.kept.clone()),
         };
         (!crate::docx::page_borders::same_page(&previous, page))
-            .then(|| Rc::new(SectionChange { mark: self.fmt_mark(ids), previous, previous_grid, previous_kept, previous_raw }))
+            .then(|| Rc::new(SectionChange { mark: self.fmt_mark(ids), previous, previous_grid, previous_kept }))
     }
 
     // Inlines and blocks
@@ -1197,7 +1197,11 @@ mod tests {
         let read = crate::docx::read(&saved).expect("reads back");
         let c = read.sections[0].change.as_ref().expect("the change is saved");
         assert!(crate::docx::page_borders::same_page(&c.previous, &before) && read.sections[0].page_w > read.sections[0].page_h, "{c:?}");
-        let earlier = c.previous_raw.0.as_deref().expect("the earlier section");
+        let mut xml = String::new();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(&saved)).expect("a package");
+        std::io::Read::read_to_string(&mut z.by_name("word/document.xml").expect("the main part"), &mut xml).expect("text");
+        let at = xml.find("sectPrChange").expect("the change");
+        let earlier = &xml[at..at + xml[at..].find("</w:sectPrChange>").expect("its end")];
         assert!(earlier.contains("cols") && !earlier.contains("headerReference"), "the section as read, its page earlier: {earlier}");
         let mut e = tracked(&saved);
         e.execute(Command::RejectAllRevisions(Default::default()), fonts());

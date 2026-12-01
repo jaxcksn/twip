@@ -1091,7 +1091,8 @@ fn section_pages(doc: &Document, session: &Session, parts: &mut Vec<(String, Vec
         let r = sects[k].clone();
         let s = &doc.sections[k];
         let page = SectPage { page: &s.page(), was: s.read_page(), grid: Some((s.line_grid, s.rtl_gutter)), kept: Some(&s.kept) };
-        let new = sect_with_page(&xml[r.clone()], &w, page, s.change.as_deref(), &doc.people, &cx, &colours);
+        let change = s.change.as_deref().map(|c| (c, s.earlier_as_read(c)));
+        let new = sect_with_page(&xml[r.clone()], &w, page, change, &doc.people, &cx, &colours);
         xml.replace_range(r, &new);
     }
     match parts.iter_mut().find(|(n, _)| *n == src.main) {
@@ -1123,9 +1124,18 @@ pub(super) fn line_grid_of(pitch: i64) -> i32 {
 }
 
 /// A `w:sectPr` with the page size, margins, columns and different first page of `page`, and `change` as its tracked
-/// change. Only those differing from the page as read when given. Typed page borders are written in the part `cx`
+/// change (with its earlier `w:sectPr` as read, while it holds the change's earlier settings). Only those differing
+/// from the page as read when given. Typed page borders are written in the part `cx`
 /// describes, a theme colour's value as `colours` resolve it.
-fn sect_with_page(sect: &str, w: &str, page: SectPage, change: Option<&SectionChange>, people: &People, cx: &Cx, colours: &ThemeColours) -> String {
+fn sect_with_page(
+    sect: &str,
+    w: &str,
+    page: SectPage,
+    change: Option<(&SectionChange, Option<&str>)>,
+    people: &People,
+    cx: &Cx,
+    colours: &ThemeColours,
+) -> String {
     let (p, was) = (page.page, page.was);
     // CT_SectPr's children in schema order.
     const ORDER: [&str; 22] = [
@@ -1175,9 +1185,12 @@ fn sect_with_page(sect: &str, w: &str, page: SectPage, change: Option<&SectionCh
     };
     // The tracked change goes first (its earlier `w:sectPr` holds the same children) and comes back from the model last.
     put(&mut s, "sectPrChange", None);
-    // A change recorded here has no earlier `w:sectPr` as read: it is this one as read, with the earlier page, line
-    // grid, gutter and settings kept.
-    let earlier = change.filter(|c| c.previous_raw.0.is_none()).map(|c| {
+    // The earlier `w:sectPr` as read while the change's earlier page, line grid, gutter and settings are the ones read;
+    // else this one as read, with them.
+    let earlier = change.map(|(c, read)| {
+        if let Some(x) = read {
+            return x.to_string();
+        }
         let mut base = s.clone();
         for local in ["headerReference", "footerReference"] {
             while find_tag(&base, local, open_end).is_some() {
@@ -1200,7 +1213,7 @@ fn sect_with_page(sect: &str, w: &str, page: SectPage, change: Option<&SectionCh
             }
         }
         let page = SectPage { page: &c.previous, was: None, grid: Some(c.previous_grid), kept: Some(&c.previous_kept) };
-        Raw(Some(sect_with_page(&base, w, page, None, people, cx, colours).into()))
+        sect_with_page(&base, w, page, None, people, cx, colours)
     });
     let existing = |s: &str, local: &str| find_tag(s, local, open_end).map(|(a, e)| s[a..e].to_string());
     let changed = |f: &dyn Fn(&SectionPage) -> bool| was.is_none_or(f);
@@ -1401,11 +1414,7 @@ fn sect_with_page(sect: &str, w: &str, page: SectPage, change: Option<&SectionCh
             s.insert_str(at, &x);
         }
     }
-    put(
-        &mut s,
-        "sectPrChange",
-        change.map(|c| revisions::change(w, "sectPrChange", "sectPr", &c.mark, earlier.as_ref().unwrap_or(&c.previous_raw), people)),
-    );
+    put(&mut s, "sectPrChange", change.map(|(c, _)| revisions::change(w, "sectPrChange", "sectPr", &c.mark, earlier.as_deref(), people)));
     s
 }
 
@@ -3746,8 +3755,7 @@ impl<'a, 'i> Saver<'a, 'i> {
                 // A numbering change alone records no earlier properties.
                 if c.properties {
                     let earlier = c.previous.direct.xml(&self.colours, &self.cx);
-                    let earlier = super::model::Raw(earlier.map(|x| Rc::from(&*x)));
-                    pr.set("pPrChange", revisions::change(&self.w, "pPrChange", "pPr", &c.mark, &earlier, self.people));
+                    pr.set("pPrChange", revisions::change(&self.w, "pPrChange", "pPr", &c.mark, earlier.as_deref(), self.people));
                 }
                 if let (Some(nc), Some(num)) = (c.numbering_change.as_deref(), pr.get("numPr")) {
                     let mut n = Props::parse(Some(num), "numPr", &self.cx);
