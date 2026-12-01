@@ -155,6 +155,7 @@ fn edited_parts_of(doc: &Document, session: &Session, src: &Source) -> Result<Ve
     numbering::numbering(doc, src, &mut parts)?;
     styles::styles(doc, src, &mut parts)?;
     fonts::font_renames(session, src, &mut parts)?;
+    fonts::font_table_part(doc, src, &mut parts)?;
     filled_placeholders(doc, src, &mut parts)?;
     review_parts(doc, src, &mut parts)?;
     theme::theme_part(doc, session, src, &mut parts)?;

@@ -3872,3 +3872,23 @@ fn word_art_in_line_generates_from_its_markup() {
     assert_eq!(drawings(back.document()), drawings(e.document()), "the same drawing");
     assert_eq!(art(back.document()), held);
 }
+
+/// Generated, a document's font table reads back as it was: each family's class, pitch, PANOSE classification and
+/// character set, and so the generic families its runs fall back to.
+#[test]
+fn a_font_table_generates_and_reads_back_the_same() {
+    let e = fixture("tables.docx");
+    let held = &e.document().font_descriptions;
+    assert!(held.values().any(|d| d.class.is_some() && d.panose.is_some()), "a described family");
+    let back = crate::docx::read(&crate::docx::write::generate(e.document()).expect("generates")).expect("reads back");
+    assert_eq!(&back.font_descriptions, held);
+    let families = |d: &crate::docx::Document| {
+        let mut out = Vec::new();
+        for p in all_paras(&d.sections[0].blocks) {
+            out.extend(p.inlines.iter().filter_map(Inline::run).map(|r| r.categories));
+        }
+        out
+    };
+    assert!(families(e.document()).iter().any(|c| c.iter().any(Option::is_some)), "runs with a generic family");
+    assert_eq!(families(&back), families(e.document()));
+}
