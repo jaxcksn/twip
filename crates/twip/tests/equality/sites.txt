@@ -1,9 +1,14 @@
 # relation	file	function	type	line (see audit.py for the relations)
+derive	crates/twip-document/src/graphic/mod.rs	-	GraphicData	#[derive(PartialEq)]
 derive	crates/twip-document/src/graphic/mod.rs	-	GroupShape	#[derive(PartialEq)]
 derive	crates/twip-document/src/graphic/mod.rs	-	PicShape	#[derive(PartialEq)]
+derive	crates/twip-document/src/graphic/mod.rs	-	RawGraphic	#[derive(PartialEq)]
 derive	crates/twip-document/src/graphic/mod.rs	-	Shape	#[derive(PartialEq)]
 derive	crates/twip-document/src/graphic/mod.rs	-	ShapeKind	#[derive(PartialEq)]
 derive	crates/twip-document/src/graphic/mod.rs	-	SpShape	#[derive(PartialEq)]
+derive	crates/twip-document/src/graphic/paint.rs	-	EffectList	#[derive(PartialEq)]
+derive	crates/twip-document/src/graphic/text.rs	-	BodyProps	#[derive(PartialEq)]
+derive	crates/twip-document/src/graphic/theme.rs	-	Theme	#[derive(PartialEq)]
 derive	crates/twip-document/src/model.rs	-	Edge	#[derive(PartialEq)]
 derive	crates/twip-document/src/model.rs	-	SectionPage	#[derive(PartialEq)]
 A	crates/twip-document/src/model.rs	authored_eq	&Section	self == o
@@ -19,23 +24,31 @@ none	crates/twip-document/src/policy.rs	any_option	LayoutPolicy	*self != LayoutP
 A	crates/twip-document/src/review.rs	authored_eq	Rc<[Foreign]>	&& self.previous_kept == o.previous_kept
 L	crates/twip/src/docx/drawing/mod.rs	same_kind	&ShapeKind<Origin>	a == b && same_child_spans(a, b)
 L	crates/twip/src/docx/drawing/mod.rs	same_shape	&Shape<Origin>	(Some(a), Some(b)) => a == b && same_spans(a, b),
+L	crates/twip/src/docx/drawing/theme.rs	the_default_theme_is_the_office_format_scheme_as_read	Theme	assert_eq!(read, Theme::default());
 none	crates/twip/src/docx/merge_tests.rs	controls_read_with_their_properties	Inline	assert!(p.iter().any(|p| p.inlines.contains(&Inline::ControlStart(name)) && p.inlines.contains(&Inline::ControlEnd(name))));
 none	crates/twip/src/docx/merge_tests.rs	controls_read_with_their_properties	Inline	assert!(p.iter().any(|p| p.inlines.contains(&Inline::ControlStart(name)) && p.inlines.contains(&Inline::ControlEnd(name)))); (2)
 A	crates/twip/src/docx/origin.rs	earlier_as_read	Rc<[Foreign]>	let same = r.previous.authored_eq(&c.previous) && r.previous_grid == c.previous_grid && r.previous_kept == c.previous_kept;
 L	crates/twip/src/docx/origin.rs	same_but_story	Option<Rc<Foreign>>	&& *markup == o.markup
+L	crates/twip/src/docx/origin.rs	same_but_story	Option<Rc<Foreign>>	&& *markup == o.markup (2)
 L	crates/twip/src/docx/origin.rs	same_but_story	Vec<GroupPart>	&& *parts == o.parts
 L	crates/twip/src/docx/resolve.rs	check	ParaStyle	assert_eq!(*p.style, r.style, "{what}: paragraph {:?}", p.id);
 L	crates/twip/src/docx/resolve.rs	check	RunStyle	assert_eq!(**run, *res.rerun(&r.base, run, cx), "{what}: run {t:?} of {:?}", p.id);
 L	crates/twip/src/docx/resolve.rs	check	RunStyle	assert_eq!(*p.mark, mark, "{what}: the mark of {:?}", p.id);
 L	crates/twip/src/docx/resolve.rs	para_again	ParaStyle	if previous == *c.previous { c.clone() } else { Rc::new(ParaChange { previous: Rc::new(previous), ..(**c).clone() }) }
 L	crates/twip/src/docx/resolve.rs	rerun_xml	Rc<RunStyle>	if previous == f.previous { f.clone() } else { Rc::new(FormatChange { previous, ..(**f).clone() }) }
+L	crates/twip/src/docx/write/drawing.rs	a_written_reflection_reads_as_it_was	EffectList	assert_eq!(read(&written), e);
 L	crates/twip/src/docx/write/drawing.rs	new_shapes_save_as_they_were_made	ShapeKind<Origin>	assert_eq!(back.kind, shape.kind);
+L	crates/twip/src/docx/write/drawing.rs	props_edits	&Option<EffectList>	if ea != eb {
+L	crates/twip/src/docx/write/drawing.rs	rest	(&Geometry, &Option<EffectList>, &BlipMode, Option<ResourceId>)	(&x.geom, &x.effects, &x.blip.mode, x.blip.image) == (&y.geom, &y.effects, &y.blip.mode, y.blip.image)
+L	crates/twip/src/docx/write/drawing.rs	rest	BodyProps	fn rest(s: &crate::drawing::SpShape) -> impl PartialEq + '_ {
+L	crates/twip/src/docx/write/drawing.rs	shape_edits_in	BodyProps	if x.body != y.body
 derive	crates/twip/src/docx/write/generate.rs	-	Held	#[derive(PartialEq)]
 L	crates/twip/src/docx/write/generate.rs	fields_read_back	Vec<Vec<Held>>	if listed(out) != listed(back) {
 L	crates/twip/src/docx/write/generate.rs	objects_read_back	Float	&& bare_float(s) == bare_float(t)
 L	crates/twip/src/docx/write/generate.rs	objects_read_back	Picture	&& bare_picture(s) == bare_picture(t)
 L	crates/twip/src/docx/write/generate.rs	same_tables	Table	bare(x) == bare(y)
 L	crates/twip/src/docx/write/generate.rs	settings_read_back	LayoutPolicy	if known(policy) != known(&b.policy) || options(policy) != options(&b.policy) {
+L	crates/twip/src/docx/write/generate.rs	theme_read_back	Theme	if *out.theme != *back.theme || out.colour_map != back.colour_map || fonts(out) != fonts(back) {
 derive	crates/twip/src/docx/write/mod.rs	-	Marker	#[derive(PartialEq)]
 A	crates/twip/src/docx/write/mod.rs	group_as	Marker	a.eq(b) && now_ids.iter().all(|id| s.controls.get(id).is_some_and(|k| k.as_read() || sdt_of(id).is_some()))
 A	crates/twip/src/docx/write/mod.rs	headers	CellRevisions	if a.rev != b.rev {
@@ -46,6 +59,7 @@ A	crates/twip/src/docx/write/mod.rs	separator_edits	Option<&Vec<Block>>	(now != 
 A	crates/twip/src/docx/write/mod.rs	table_xml	Option<Rc<TableChange>>	if a.change != t.change {
 A	crates/twip/src/docx/write/settings.rs	document_settings	LayoutPolicy	if read.policy != now.policy {
 A	crates/twip/src/docx/write/settings.rs	document_settings	Rc<[Foreign]>	let el = compat_xml(out, w, &now.policy, read.policy.other == now.policy.other)?;
+A	crates/twip/src/docx/write/theme.rs	theme_part	Theme	if (Rc::ptr_eq(theme, &doc.theme) || **theme == *doc.theme) && *fonts == read {
 none	crates/twip/src/editing/elements.rs	para	Inline	let end = p.inlines[k..].iter().position(|x| *x == Inline::ControlEnd(*c)).map_or(p.inlines.len(), |e| k + e);
 L	crates/twip/src/editing/format.rs	reresolve_stale	TableProps	if props != TableProps::of(t) {
 L	crates/twip/src/editing/format.rs	table_again	Vec<Row>	let rows = (rows != t.rows).then_some(rows);
@@ -82,8 +96,10 @@ none	crates/twip/src/editing/tables.rs	unmarked	RunRevisions	if r.rev == RunRevi
 L	crates/twip/src/editing/tests/authored.rs	a_built_table_and_page_setup_generate_a_package_that_reads_back_the_same	Table	assert_eq!(bare(first_table(back)), bare(first_table(e.document())), "the table reads back");
 L	crates/twip/src/editing/tests/authored.rs	built_content_controls_generate_a_package_that_reads_back_the_same	Vec<(Inline, Vec<u8>)>	assert_eq!(picture(back.document()), picture(e.document()), "its picture and image");
 L	crates/twip/src/editing/tests/authored.rs	built_pictures_generate_a_package_that_reads_back_the_same	Inline	assert_eq!(bare_object(a), bare_object(b), "the picture reads back");
+L	crates/twip/src/editing/tests/authored.rs	drawings_generate_with_what_they_keep	Vec<(Option<Shape<Origin>>, Vec<[f64; 4]>, String, Vec<Vec<u8>>)>	assert_eq!(drawings(back.document()), held, "the same drawings, but what names the package");
 L	crates/twip/src/editing/tests/authored.rs	drawn_back	Vec<(Option<Shape<Origin>>, Vec<[f64; 4]>, String, Vec<Vec<u8>>)>	assert_eq!(drawings(e.document()), drawings(back.document()), "the same drawings");
 L	crates/twip/src/editing/tests/authored.rs	objects_and_linked_text_boxes_made_by_commands_generate	Vec<(Option<Shape<Origin>>, Vec<[f64; 4]>, String, Vec<Vec<u8>>)>	assert_eq!(drawings(e.document()), drawings(back.document()), "the same drawings");
+L	crates/twip/src/editing/tests/authored.rs	word_art_in_line_generates_from_its_markup	Vec<(Option<Shape<Origin>>, Vec<[f64; 4]>, String, Vec<Vec<u8>>)>	assert_eq!(drawings(back.document()), drawings(e.document()), "the same drawing");
 A	crates/twip/src/editing/tests/basics.rs	escape_from_select_objects_ends_an_object_drag	Vec<Float>	assert_eq!(body_floats(&r.e), was, "the release moves nothing");
 A	crates/twip/src/editing/tests/basics.rs	live_layout_lays_the_dragged_float_out_where_the_pointer_is	Vec<Float>	assert_eq!(body_floats(&r.e), was);
 A	crates/twip/src/editing/tests/basics.rs	live_layout_lays_the_dragged_float_out_where_the_pointer_is	Vec<Float>	assert_eq!(body_floats(&r.e), was, "one undo step");
@@ -121,6 +137,7 @@ none	crates/twip/src/features.rs	blocks	CellRevisions	let row_revised = |r: &cra
 none	crates/twip/src/features.rs	blocks	RowRevisions	let row_revised = |r: &crate::docx::Row| r.rev != Default::default() || r.cells.iter().any(|c| c.rev != Default::default());
 derive	crates/twip/src/layout/env.rs	-	Chain	#[derive(PartialEq)]
 derive	crates/twip/src/layout/env.rs	-	LayoutEnv	#[derive(PartialEq)]
+derive	crates/twip/src/layout/env.rs	-	TextEnv	#[derive(PartialEq)]
 derive	crates/twip/src/layout/float/mod.rs	-	Placed	#[derive(PartialEq)]
 L	crates/twip/src/layout/incremental.rs	changed_parts	&Vec<Block>	if was != now {
 L	crates/twip/src/layout/incremental.rs	changed_parts	HashMap<String, Vec<Block>>	&& self.separators == doc.separators
@@ -129,18 +146,25 @@ L	crates/twip/src/layout/incremental.rs	changed_parts	HashMap<i64, Vec<Block>>	&
 L	crates/twip/src/layout/incremental.rs	changed_parts	LayoutEnv	&& self.env == *env
 L	crates/twip/src/layout/incremental.rs	preview	Option<&Preview>	if self.preview.as_deref() == preview.as_ref() {
 L	crates/twip/src/layout/incremental.rs	reuse_page	BodySpace	if space != body.space {
+L	crates/twip/src/layout/line/mod.rs	matches	ParaSpace	&& (self.space == *p.space || omit_width() && self.space == ParaSpace { width: self.space.width, ..p.space.clone() })
+L	crates/twip/src/layout/line/mod.rs	matches	ParaSpace	&& (self.space == *p.space || omit_width() && self.space == ParaSpace { width: self.space.width, ..p.space.clone() }) (2)
 derive	crates/twip/src/layout/mod.rs	-	Preview	#[derive(PartialEq)]
 derive	crates/twip/src/layout/record.rs	-	PageEffects	#[derive(PartialEq)]
 derive	crates/twip/src/layout/space.rs	-	BodySpace	#[derive(PartialEq)]
+derive	crates/twip/src/layout/space.rs	-	ParaSpace	#[derive(PartialEq)]
 derive	crates/twip/src/layout/space.rs	-	ShapeSpace	#[derive(PartialEq)]
+derive	crates/twip/src/layout/story/mod.rs	-	StoryKey	#[derive(PartialEq)]
 L	crates/twip/src/layout/story/mod.rs	eq	Vec<Placed>	&& *tables == o.tables
+L	crates/twip/src/layout/story/mod.rs	matches	&StoryKey	self == p
 L	crates/twip/src/layout/table/key.rs	matches	&Block	self.blocks.iter().eq(loose_blocks(t)) && self.closings.iter().copied().eq(closings(t)) && self.rows.iter().copied().eq(row_flags(t, text))
+L	crates/twip/src/layout/table/key.rs	matches	TextEnv	&& self.text == *p.text
 L	crates/twip/src/layout/table/key.rs	same_shell	CellRevisions	&& *rev == d.rev
 L	crates/twip/src/layout/table/key.rs	same_shell	Option<Rc<TableChange>>	&& *change == t.change
 L	crates/twip/src/layout/table/key.rs	same_shell	RowRevisions	&& *rev == q.rev
 L	crates/twip/src/layout/tests/cache_keys.rs	a_preview_is_in_the_keys_of_its_paragraphs_only	ShapeSpace	assert_eq!(space(other, Some(&here)), space(other, None));
 L	crates/twip/src/layout/tests/cache_keys.rs	a_preview_is_in_the_keys_of_its_paragraphs_only	ShapeSpace	assert_ne!(space(home, Some(&here)), space(home, None));
 L	crates/twip/src/layout/tests/cache_keys.rs	markup_view_is_in_the_keys	ShapeSpace	assert_ne!(shape_space(&p, &FieldValues::default(), &notes, &all, None), shape_space(&p, &FieldValues::default(), &notes, &none, None));
+L	crates/twip/src/layout/tests/cache_keys.rs	markup_view_is_in_the_keys	TextEnv	assert_ne!(all, none);
 derive	crates/twip/src/layout/text.rs	-	Object	#[derive(PartialEq)]
 derive	crates/twip/src/layout/text.rs	-	Part	#[derive(PartialEq)]
 derive	crates/twip/src/layout/text.rs	-	RubyShape	#[derive(PartialEq)]
@@ -151,6 +175,7 @@ L	crates/twip/src/layout/text.rs	same_shaping	&Inline	_ => x == y,
 L	crates/twip/src/layout/text.rs	shape	ShapedPara	cached_refreshed(memos, |c| &mut c.shaped, probe, bytes, refresh, |m| shape_uncached(para, space, fonts, m))
 L	crates/twip/src/layout/text.rs	with_stories_of	Option<&TextBox>	Some((_, tb, Inline::Float(g, _))) if f.text_box.as_ref() != Some(tb) => Some(Object::Float(Rc::new((**g).clone()))),
 L	crates/twip/src/layout/text.rs	with_stories_of	TextBox	Some((id, tb, _)) if t.text_box != *tb => {
+L	crates/twip/src/render/mod.rs	set_page_background	Theme	let same_theme = |t: &std::rc::Rc<crate::drawing::theme::Theme>| std::rc::Rc::ptr_eq(t, &doc.theme) || **t == *doc.theme;
 L	crates/twip/src/tests/review_equivalence.rs	differs	Shape	if let Some(k) = (0..got.len().min(want.len())).find(|&k| got[k] != want[k]) {
 derive	crates/twip/src/tests/review_resolve.rs	-	Shape	#[derive(PartialEq)]
 L	crates/twip/src/tests/review_resolve.rs	accepting_or_rejecting_all_gives_the_twins	&Shape	assert_eq!(g, w, "{name} {twin}: block {k}");
