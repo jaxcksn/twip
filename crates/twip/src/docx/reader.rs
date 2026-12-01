@@ -532,6 +532,7 @@ fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth
         para_count: 0,
         float_order: 0,
         pending_hidden: None,
+        pending_joins: Vec::new(),
         pending_spec: None,
         uncounted: false,
         part: main.clone(),
@@ -1374,6 +1375,8 @@ struct Reader {
     para_count: u64,
     float_order: usize,
     pending_hidden: Option<Paragraph>,
+    /// The paragraphs the pending join holds so far, as its paragraph's [`Paragraph::joined`] takes them once it ends.
+    pending_joins: Vec<JoinedPart>,
     /// Compat 15: the empty paragraph whose `w:specVanish` mark started the pending join; its alignment and indents
     /// go to the joined paragraph.
     pending_spec: Option<Rc<ParaStyle>>,
@@ -1839,9 +1842,10 @@ impl Reader {
     /// The paragraph whose vanished mark is pending with nothing after it to join: its own mark the last of its joins.
     fn take_hidden(&mut self) -> Option<Paragraph> {
         let mut p = self.pending_hidden.take()?;
-        if let Some((last, before)) = p.joined.split_last() {
-            p.joined = before.iter().cloned().chain([JoinedPart { own: true, ..last.clone() }]).collect();
+        if let Some(last) = self.pending_joins.last_mut() {
+            last.own = true;
         }
+        p.joined = std::mem::take(&mut self.pending_joins).into();
         Some(p)
     }
 
@@ -2514,7 +2518,7 @@ impl Reader {
                     id: prev.id,
                     div: None,
                     controls: para.controls,
-                    joined: prev.joined,
+                    joined: Default::default(),
                 }
             }
             None => para,
@@ -2527,12 +2531,14 @@ impl Reader {
             }
             let end = para.inlines.iter().map(Inline::units).sum::<usize>() as u32;
             if self.record {
-                let part = JoinedPart { end, ppr: para.style.direct.clone(), spec_vanish, own: false };
-                para.joined = para.joined.iter().cloned().chain([part]).collect();
+                self.pending_joins.push(JoinedPart { end, ppr: para.style.direct.clone(), spec_vanish, own: false });
             }
             para.mark = mark;
             self.pending_hidden = Some(para);
             return None;
+        }
+        if !self.pending_joins.is_empty() {
+            para.joined = std::mem::take(&mut self.pending_joins).into();
         }
         Some(para)
     }
