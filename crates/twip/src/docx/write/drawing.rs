@@ -1221,8 +1221,9 @@ fn shape_xml(s: &Shape, path: &mut Vec<u16>, txbx: Stories, w: &str, ns: Option<
         }
         ShapeKind::Raw(r) => {
             let frame = xfrm(None).replacen("<a:xfrm", "<wpg:xfrm", 1).replace("</a:xfrm>", "</wpg:xfrm>");
+            let tag = if in_canvas { "wpc:graphicFrame" } else { "wpg:graphicFrame" };
             format!(
-                r#"<wpg:graphicFrame><wpg:cNvPr id="{}" name="{name}"{descr}{hidden}{}<wpg:cNvFrPr/>{frame}<a:graphic>{}</a:graphic></wpg:graphicFrame>"#,
+                r#"<{tag}><wpg:cNvPr id="{}" name="{name}"{descr}{hidden}{}<wpg:cNvFrPr/>{frame}<a:graphic>{}</a:graphic></{tag}>"#,
                 s.nv.id,
                 end("wpg"),
                 raw_data(r)
