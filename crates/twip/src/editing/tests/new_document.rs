@@ -165,3 +165,28 @@ fn same_inline(a: &crate::docx::Inline, b: &crate::docx::Inline) -> bool {
     };
     kind && run && a.units() == b.units()
 }
+
+#[test]
+fn headers_and_footers_made_together_are_named_in_id_order() {
+    let mut doc = crate::docx::Document::new();
+    let ids: Vec<crate::docx::HeaderFooterId> = (0..24).map(|_| crate::docx::HeaderFooterId::next()).collect();
+    let mut sections = Vec::new();
+    for six in ids.chunks(6) {
+        let mut s = doc.sections[0].clone();
+        s.headers = [Some(six[0]), Some(six[1]), Some(six[2])];
+        s.footers = [Some(six[3]), Some(six[4]), Some(six[5])];
+        sections.push(s);
+    }
+    doc.sections = sections;
+    for id in &ids {
+        doc.stories.insert(*id, Vec::new());
+    }
+    let names = crate::docx::write::story_parts(&doc, &crate::docx::Session::default());
+    for footer in [false, true] {
+        let mut kind: Vec<(&String, crate::docx::HeaderFooterId)> =
+            names.iter().filter(|(id, _)| doc.sections.iter().any(|s| s.footers.contains(&Some(**id))) == footer).map(|(id, n)| (n, *id)).collect();
+        assert_eq!(kind.len(), 12);
+        kind.sort();
+        assert!(kind.windows(2).all(|w| w[0].1 < w[1].1), "by name in id order: {kind:?}");
+    }
+}
