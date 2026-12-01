@@ -57,7 +57,7 @@ impl std::error::Error for GenerateError {}
 /// the new document's section's page) and the settings the model keeps for them (a paper tray, right-to-left order)
 /// with the headers and footers they show, of the same content, each written as a
 /// new part; footnotes and endnotes of the same content (their references, numbers, note properties and separator
-/// stories); comments (their ranges and references, authors, dates, threads, done state and bodies); pictures, inline
+/// stories, those reading made as Word's built-in ones left for reading to make again); comments (their ranges and references, authors, dates, threads, done state and bodies); pictures, inline
 /// and floating, with their images; bookmarks, editable ranges and the document's protection; content controls; tracked
 /// changes (insertions, deletions and moves of text, paragraph marks, rows and cells, merges, and changes of
 /// character, paragraph, list numbering, section, table, grid, row and cell properties, with their authors, dates and
@@ -87,7 +87,7 @@ pub fn generate_reporting(doc: &Document) -> Result<(Vec<u8>, Vec<(WarningCode, 
     let controls = controls(doc, &cx)?;
     let sections = doc.sections.iter().map(|s| page(s, &blank.sections[0], blocks(&s.blocks, res, &cx, None)?)).collect::<Result<Vec<_>, _>>()?;
     let (footnotes, endnotes, separators) =
-        (stories(&doc.footnotes, res, &cx)?, stories(&doc.endnotes, res, &cx)?, stories(&doc.separators, res, &cx)?);
+        (stories(&doc.footnotes, res, &cx)?, stories(&doc.endnotes, res, &cx)?, stories(&own_separators(doc, res), res, &cx)?);
     let story_cx = Cx::of_xml(&format!("<w:hdr {}/>", super::STORY_NS));
     let headers_footers = doc.stories.iter().map(|(id, b)| Ok((*id, blocks(b, res, &story_cx, None)?))).collect::<Result<_, GenerateError>>()?;
     let comments = comments(doc, res, &cx)?;
@@ -171,6 +171,28 @@ fn blocks(blocks: &[Block], res: &Definitions, cx: &Cx, region: Option<&TableReg
 /// Each story of `m` (notes, separators) unanchored, as the body's content.
 fn stories<K: Clone + Eq + Hash>(m: &HashMap<K, Vec<Block>>, res: &Definitions, cx: &Cx) -> Result<HashMap<K, Vec<Block>>, GenerateError> {
     m.iter().map(|(k, b)| Ok((k.clone(), blocks(b, res, cx, None)?))).collect()
+}
+
+/// `doc`'s separator stories but those reading made as Word's built-in ones (the package listed none of their type),
+/// which reading the package written makes again: each one Word's line, its formatting not its own.
+fn own_separators(doc: &Document, res: &Definitions) -> HashMap<String, Vec<Block>> {
+    use super::super::model::NoteSeparator;
+    let made = |key: &str, blocks: &[Block]| {
+        let built = [NoteKind::Foot, NoteKind::End]
+            .into_iter()
+            .flat_map(|k| [NoteSeparator::Separator, NoteSeparator::Continuation].map(|s| (k, s)))
+            .find(|(k, s)| s.key(*k) == key)
+            .and_then(|(k, s)| doc.built_in_separator(k, s));
+        let (Some([Block::Para(b)]), [Block::Para(p)]) = (built.as_deref(), blocks) else { return false };
+        let line = |p: &Paragraph| match p.inlines.as_slice() {
+            [Inline::Separator { continuation, full, run }] => Some((*continuation, *full, run.clone())),
+            _ => None,
+        };
+        let own = crate::docx::para_xml::with(res, p.style.direct.clone(), None, None).style.layout_eq(&p.style);
+        let same_line = line(p).zip(line(b)).is_some_and(|(x, y)| (x.0, x.1) == (y.0, y.1) && x.2.layout_eq(&y.2));
+        !own && same_line && p.style.layout_eq(&b.style) && p.mark.layout_eq(&b.mark)
+    };
+    doc.separators.iter().filter(|(k, b)| !made(k, b)).map(|(k, b)| (k.clone(), b.clone())).collect()
 }
 
 /// `doc`'s comments unanchored: each one's body as the body's content, its initials as they are written (its own, else
@@ -384,8 +406,8 @@ fn shown(doc: &Document) -> (Vec<Option<usize>>, Vec<HeaderFooterId>) {
 /// The definitions `back` read from the package written are `ours`, those written: every style (whether Word's read
 /// order leaves it as it was, and its run defaults), the default styles, the document defaults, the latent styles,
 /// the list definitions and lists, and the style links the paragraph styles' order decides, so text resolves as it
-/// did. The styles' order in the part is the writer's (new ones after the part's own, by id), which nothing resolves
-/// by but those links.
+/// did. The styles' order in the part is the writer's (new ones after the part's own, those read in the order they were
+/// read, then by id), which nothing resolves by but those links and the table styles' read-order facts.
 fn definitions_read_back(ours: Option<&Definitions>, back: Option<&Definitions>) -> Result<(), GenerateError> {
     let (Some(ours), Some(back)) = (ours, back) else { return Err(GenerateError::Write("the package reads back without its styles".into())) };
     let (a, b) = (ours.cascade(), back.cascade());
@@ -511,19 +533,22 @@ fn marks(blocks: &[Block], notes: bool) -> Vec<Mark> {
 /// but the identity of what they were read from, and of their paragraphs, whose formatting is checked as they are
 /// written.
 fn same_tables(a: &[Block], b: &[Block]) -> bool {
-    // Their tracked changes by their authors' names, as [`revisions_read_back`] compares them
+    // Their tracked changes by their authors' names, as [`revisions_read_back`] compares them; the controls around
+    // them by their places, as [`controls_read_back`] does
     let bare = |t: &Table| Table {
         origin: Origin::NONE,
         id: 0,
         change: None,
         grid_change: None,
+        controls: Vec::new(),
         rows: t
             .rows
             .iter()
             .map(|r| Row {
                 origin: Origin::NONE,
                 rev: RowRevisions::default(),
-                cells: r.cells.iter().map(|c| Cell { blocks: Vec::new(), rev: Default::default(), ..c.clone() }).collect(),
+                controls: Vec::new(),
+                cells: r.cells.iter().map(|c| Cell { blocks: Vec::new(), rev: Default::default(), controls: Vec::new(), ..c.clone() }).collect(),
                 ..r.clone()
             })
             .collect(),

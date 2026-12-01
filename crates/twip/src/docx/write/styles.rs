@@ -103,11 +103,13 @@ pub(super) fn styles(doc: &Document, session: &Session, parts: &mut Vec<(String,
             splices.push((n.range(), now.to_string()));
         }
     }
-    let mut added: Vec<(&&str, &String)> = written.iter().filter(|(id, _)| !last.contains_key(**id)).collect();
-    added.sort_by(|a, b| a.0.cmp(b.0));
+    // In the order they were read, then those made since by id
+    let mut added: Vec<(Option<u32>, &&str, &String)> =
+        written.iter().filter(|(id, _)| !last.contains_key(**id)).map(|(id, x)| (part.sheet.styles.get(*id).and_then(|e| e.order), id, x)).collect();
+    added.sort_by(|a, b| (a.0.is_none(), a.0, a.1).cmp(&(b.0.is_none(), b.0, b.1)));
     if !added.is_empty() {
         let at = xml.rfind("</").ok_or("a styles part without its end tag")?;
-        splices.push((at..at, added.iter().map(|s| s.1.as_str()).collect()));
+        splices.push((at..at, added.iter().map(|s| s.2.as_str()).collect()));
     }
     if splices.is_empty() {
         return Ok(());

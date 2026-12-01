@@ -2897,3 +2897,193 @@ fn objects_and_linked_text_boxes_made_by_commands_generate() {
     let back = drawn_back(&mut e);
     assert_eq!(linked(&back), 2, "the chain read back");
 }
+
+// Formatting
+
+/// `body` in the blank package, with `styles` (`w:style` elements) at the end of its styles part.
+fn with_styles(styles: &str, body: &str) -> Vec<u8> {
+    let src = super::blank_body(body);
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(src)).expect("the blank package");
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).expect("an entry");
+        let name = f.name().expect("a name").to_string();
+        let mut data = String::new();
+        f.read_to_string(&mut data).expect("text");
+        if name == "word/styles.xml" {
+            data = data.replacen("</w:styles>", &format!("{styles}</w:styles>"), 1);
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default()).expect("writes");
+        out.write_all(data.as_bytes()).expect("writes");
+    }
+    out.finish().expect("writes").into_inner()
+}
+
+/// Each table in `d`'s stories, its cells' too, as it lays out: its table style, borders (their theme colours too),
+/// shading and grid, and each cell's borders, shading and margins; then its table styles' read-order facts (whether
+/// each is frozen on a base read after it, whether it starts from Word's built-in run defaults) and the paragraph
+/// styles' order; then its separator stories' paragraph formatting.
+fn formatting_of(d: &Document) -> Vec<String> {
+    fn tables(blocks: &[Block], out: &mut Vec<String>) {
+        for b in blocks {
+            if let Block::Table(t) = b {
+                out.push(format!("{:?} {:?} {:?} {:?}", t.style_id, t.borders, t.shd, t.grid));
+                for c in t.rows.iter().flat_map(|r| &r.cells) {
+                    out.push(format!(
+                        "  {:?} {:?} {:?} {:?} {:?} {:?}",
+                        [&c.top, &c.left, &c.bottom, &c.right],
+                        c.diagonals,
+                        c.shading,
+                        c.hatch,
+                        c.margins,
+                        c.v_align
+                    ));
+                    tables(&c.blocks, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut stories: Vec<&[Block]> = d.sections.iter().map(|s| s.blocks.as_slice()).collect();
+    stories
+        .extend(d.sections.iter().flat_map(|s| s.headers.iter().chain(&s.footers)).flatten().filter_map(|id| d.stories.get(id)).map(Vec::as_slice));
+    let mut notes: Vec<_> = d.footnotes.iter().chain(&d.endnotes).collect();
+    notes.sort_by_key(|(id, _)| **id);
+    stories.extend(notes.into_iter().map(|(_, b)| b.as_slice()));
+    stories.into_iter().for_each(|s| tables(s, &mut out));
+    let c = d.definitions.as_deref().expect("styles").cascade();
+    let mut styles: Vec<_> = c
+        .styles
+        .styles
+        .iter()
+        .filter(|(_, e)| e.style.kind == crate::format::StyleKind::Table)
+        .map(|(id, e)| format!("{id} {} {}", e.frozen, e.word_run_defaults))
+        .collect();
+    styles.sort();
+    out.extend(styles);
+    out.push(format!("{:?}", c.styles.paragraph_order));
+    let mut separators: Vec<_> = d.separators.iter().collect();
+    separators.sort_by_key(|(k, _)| k.as_str());
+    for (k, b) in separators {
+        for p in all_paras(b) {
+            let style = crate::docx::ParaStyle { direct: Default::default(), ..(*p.style).clone() };
+            out.push(format!("{k} {style:?}"));
+        }
+    }
+    out
+}
+
+/// Generates `e`'s document, reads it back, and compares the dumps and the formatting the dumps don't show; the
+/// editor read back.
+fn formatted_back(e: &mut Editor) -> Editor {
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut back = Editor::open(&bytes, fonts()).expect("reads back");
+    assert_eq!(dump(e), dump(&mut back), "the same document, laid out alike");
+    assert_eq!(formatting_of(e.document()), formatting_of(back.document()), "the same formatting");
+    back
+}
+
+/// A table style read before the style it is based on, which it is then worked out without; a table whose borders
+/// are theme colours; a table in a content control; a footnote under Word's built-in separators, which the package
+/// doesn't list.
+fn formatted() -> Editor {
+    let line = |name: &str| format!(r#"<w:{name} w:val="single" w:sz="4" w:space="0" w:color="45B0E1" w:themeColor="accent1" w:themeTint="99"/>"#);
+    let styles = format!(
+        r#"<w:style w:type="table" w:styleId="Zebra"><w:name w:val="Zebra"/><w:basedOn w:val="Alpha"/><w:tblPr><w:tblBorders>{}</w:tblBorders></w:tblPr><w:tblStylePr w:type="firstRow"><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="FF0000"/></w:tcPr></w:tblStylePr></w:style><w:style w:type="table" w:styleId="Alpha"><w:name w:val="Alpha"/><w:tblPr><w:tblCellMar><w:left w:w="400" w:type="dxa"/><w:right w:w="400" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>"#,
+        line("top")
+    );
+    let cell = |text: &str| format!(r#"<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"#);
+    let table = |pr: &str, text: &str| {
+        format!(
+            r#"<w:tbl><w:tblPr>{pr}<w:tblW w:w="4000" w:type="dxa"/><w:tblLook w:firstRow="1"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl><w:p/>"#,
+            cell(text),
+            cell("b"),
+            cell("c"),
+            cell("d")
+        )
+    };
+    let body = [
+        table(r#"<w:tblStyle w:val="Zebra"/>"#, "frozen"),
+        table(&format!("<w:tblBorders>{}{}{}</w:tblBorders>", line("top"), line("bottom"), line("insideV")), "themed"),
+        format!(
+            r#"<w:sdt><w:sdtPr><w:id w:val="7"/></w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt><w:p/>"#,
+            table("", "controlled").trim_end_matches("<w:p/>")
+        ),
+    ]
+    .concat();
+    let fonts = fonts();
+    let mut e = Editor::open(&with_styles(&styles, &body), fonts).expect("reads");
+    let c = e.document().definitions.as_deref().expect("styles").cascade();
+    assert!(c.styles.styles.get("Zebra").is_some_and(|z| z.frozen), "worked out before its base");
+    at_end_of(&mut e, 0);
+    assert!(matches!(e.execute(C::InsertFootnote, fonts), Outcome::Changed(_)), "a footnote");
+    e.complete(fonts);
+    // Under the separators Word has built in: the package lists none
+    let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
+    let unlisted = edited_package(&bytes, "word/settings.xml", |x| {
+        let at = x.find("<w:footnotePr>").map(|a| a..a + x[a..].find("</w:footnotePr>").expect("closed") + "</w:footnotePr>".len());
+        at.map_or(x.to_string(), |r| format!("{}{}", &x[..r.start], &x[r.end..]))
+    });
+    let mut e = Editor::open(&unlisted, fonts).expect("reads");
+    e.complete(fonts);
+    e
+}
+
+/// `package` with its part `name` changed by `edit`.
+fn edited_package(package: &[u8], name: &str, edit: impl Fn(&str) -> String) -> Vec<u8> {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(package)).expect("a package");
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).expect("an entry");
+        let part = f.name().expect("a name").to_string();
+        let mut data = Vec::new();
+        f.read_to_end(&mut data).expect("reads");
+        if part == name {
+            data = edit(&String::from_utf8(data).expect("text")).into_bytes();
+        }
+        out.start_file(part, zip::write::SimpleFileOptions::default()).expect("writes");
+        out.write_all(&data).expect("writes");
+    }
+    out.finish().expect("writes").into_inner()
+}
+
+/// The formatted document, generated: the schema check validates it.
+pub(crate) fn generated_formatting_package() -> Vec<u8> {
+    crate::docx::write::generate(formatted().document()).expect("generates")
+}
+
+/// A table style worked out before its base, theme-coloured table borders, a table in a content control and Word's
+/// built-in note separators generate a package that reads back with the same formatting, laid out alike.
+#[test]
+fn built_formatting_generates_a_package_that_reads_back_the_same() {
+    let mut e = formatted();
+    let d = e.document();
+    assert!(d.separators.contains_key("footnote:separator") && d.settings.listed_notes.is_empty(), "the built-in separators");
+    let themed = d.sections[0].blocks.iter().filter_map(|b| if let Block::Table(t) = b { Some(t) } else { None }).nth(1).expect("the themed table");
+    assert!(themed.borders[0].as_ref().is_some_and(|b| b.color_theme.is_some()), "a theme colour");
+    let back = formatted_back(&mut e);
+    assert!(back.document().settings.listed_notes.is_empty(), "left to the reader to make again");
+}
+
+/// Fixtures whose tables, table styles and note separators read back otherwise before generate the same packages.
+#[test]
+fn formatting_fixtures_generate_packages_that_read_back_the_same() {
+    for name in [
+        "tables.docx",
+        "big.docx",
+        "render/diagonals.docx",
+        "render/table-shading.docx",
+        "model/theme-references.docx",
+        "model/style-toggles.docx",
+        "editor/FX-STYLES.docx",
+        "editor/FX-STYLES-LOCKED.docx",
+        "editor/FX-CONTROLS.docx",
+        "editor/review/FX-REVIEW-MOVES-STORIES.docx",
+    ] {
+        let mut e = fixture(name);
+        let bytes = crate::docx::write::generate(e.document()).unwrap_or_else(|err| panic!("{name}: {err}"));
+        let mut back = Editor::open(&bytes, fonts()).expect("reads back");
+        assert_eq!(dump(&mut e), dump(&mut back), "{name}: the same document, laid out alike");
+        assert_eq!(formatting_of(e.document()), formatting_of(back.document()), "{name}: the same formatting");
+    }
+}
