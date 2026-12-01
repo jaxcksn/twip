@@ -485,7 +485,14 @@ impl Editor {
             let s = &self.doc.sections[section];
             let Some(c) = s.change.as_ref().filter(|c| pick.block(&c.mark, Spot::Section(section))) else { continue };
             let page = if accept { s.page() } else { c.previous.clone() };
+            let earlier = (!accept && (c.previous_grid != (s.line_grid, s.rtl_gutter) || c.previous_kept != s.kept)).then(|| {
+                let (line_grid, rtl_gutter) = c.previous_grid;
+                Step::SectionKept { section, line_grid, rtl_gutter, kept: c.previous_kept.clone() }
+            });
             self.step(tx, Step::SectionPage { section, page: Box::new(page), change: None })?;
+            if let Some(step) = earlier {
+                self.step(tx, step)?;
+            }
         }
         let (tables, _) = tables_and_paras(&self.doc, self.index.flow);
         for t in tables {

@@ -325,6 +325,7 @@ pub fn step_bytes(s: &Step) -> usize {
         | Step::Para { .. }
         | Step::TableProps { .. }
         | Step::SectionPage { .. }
+        | Step::SectionKept { .. }
         | Step::DefaultTab(_)
         | Step::Hyphenation(_)
         | Step::PageSettings(_)
