@@ -112,6 +112,8 @@ pub fn generate_reporting(doc: &Document) -> Result<(Vec<u8>, Vec<(WarningCode, 
     // The separator stories are listed as the writer lists those it writes.
     let mut settings = doc.settings.clone();
     settings.listed_notes = Vec::new();
+    // The compatibility options no field names, declaring the namespaces they use
+    settings.policy.other = settings.policy.other.iter().map(foreign).collect();
     let data_parts = doc.data_parts.iter().map(|p| DataPart { src: None, changed: true, ..p.clone() }).collect();
     let out = Document {
         sections,
@@ -597,13 +599,6 @@ fn covered(doc: &Document, _: &Definitions) -> Result<(), GenerateError> {
     if !doc.alt_chunks.is_empty() {
         return fail("imported content");
     }
-    // Options the reader knows only as being on, by no name
-    if doc.settings.policy.other {
-        return fail("a compatibility option");
-    }
-    if doc.settings.revision_view_raw.0.as_deref().is_some_and(|x| !bare_revision_view(x)) {
-        return fail("an opening view kept as read");
-    }
     Ok(())
 }
 
@@ -654,28 +649,10 @@ fn rebound(c: &crate::format::ForeignChild, rel: &str, to: &str) -> Option<crate
     Some(crate::format::ForeignChild { payload: payload.into(), ..c.clone() })
 }
 
-/// Whether a `w:revisionView` element as read holds only what the model holds: which markup shows, and the markup and
-/// ink annotations shown.
-fn bare_revision_view(raw: &str) -> bool {
-    let name = raw.get(1..).unwrap_or("").split(|c: char| c.is_whitespace() || c == '/' || c == '>').next().unwrap_or("");
-    let declared = match name.rsplit_once(':') {
-        Some((p, _)) => format!(" xmlns:{p}=\"{}\"", crate::docx::xml::W),
-        None => format!(" xmlns=\"{}\"", crate::docx::xml::W),
-    };
-    let wrapped = format!("<r{declared}>{raw}</r>");
-    let Ok(dom) = roxmltree::Document::parse(&wrapped) else { return false };
-    let mut els = dom.root_element().children().filter(roxmltree::Node::is_element);
-    let typed = |a: &roxmltree::Attribute| match a.name() {
-        "insDel" | "formatting" | "comments" => true,
-        "markup" | "inkAnnotations" => crate::docx::xml::on_off_str(Some(a.value())),
-        _ => false,
-    };
-    els.next().is_some_and(|e| !e.has_children() && e.attributes().all(|a| typed(&a))) && els.next().is_none()
-}
-
-/// `back`, the package written, reads back with `out`'s settings, field by field: the notes listed as the writer lists
-/// the separator stories it writes, document protection by its settings (checked with the objects), the opening view
-/// by the markup it shows; and the styles' rules, which follow from them.
+/// `back`, the package written, reads back with `out`'s settings, field by field: the compatibility options no field
+/// names by their elements, the notes listed as the writer lists the separator stories it writes, document protection
+/// by its settings (checked with the objects), the opening view by the markup it shows and hides; and the styles'
+/// rules, which follow from them.
 fn settings_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
     let fail = |what| Err(GenerateError::Unsupported(what));
     let super::super::model::Settings {
@@ -707,13 +684,21 @@ fn settings_read_back(out: &Document, back: &Document) -> Result<(), GenerateErr
         endnotes_sect_end,
         listed_notes: _,
         protection: _,
-        revision_view_raw: _,
         revision_view,
+        hides_markup_area,
+        hides_ink,
         hides_page_boundaries,
         display_background_shape,
     } = &out.settings;
     let b = &back.settings;
-    if *policy != b.policy {
+    // The options no field names, in any order: the writer writes them in schema order
+    let options = |p: &crate::docx::model::LayoutPolicy| {
+        let mut v = p.other.iter().map(|f| kept_canonical(Some(f), &[])).collect::<Vec<_>>();
+        v.sort();
+        v
+    };
+    let known = |p: &crate::docx::model::LayoutPolicy| crate::docx::model::LayoutPolicy { other: Rc::default(), ..p.clone() };
+    if known(policy) != known(&b.policy) || options(policy) != options(&b.policy) {
         return fail("a compatibility mode or option that reads back otherwise");
     }
     let flags = [
@@ -735,6 +720,8 @@ fn settings_read_back(out: &Document, back: &Document) -> Result<(), GenerateErr
         (*do_not_track_formatting, b.do_not_track_formatting),
         (*endnotes_sect_end, b.endnotes_sect_end),
         (*hides_page_boundaries, b.hides_page_boundaries),
+        (*hides_markup_area, b.hides_markup_area),
+        (*hides_ink, b.hides_ink),
         (*display_background_shape, b.display_background_shape),
     ];
     let values =

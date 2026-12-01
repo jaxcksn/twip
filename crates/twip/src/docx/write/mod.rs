@@ -50,6 +50,7 @@ use props::{Cx, Props};
 #[cfg(test)]
 pub(crate) use generate::canonical;
 pub use generate::{GenerateError, generate, generate_reporting};
+pub(crate) use settings::{held_option, held_setting};
 
 /// The edited document as package bytes: the original package when nothing changed; a document read from no package,
 /// every part written from the model ([`generate`]).

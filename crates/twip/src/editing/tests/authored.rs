@@ -874,17 +874,6 @@ fn generating_names_what_it_cannot_write() {
     doc.footnotes.insert(0, Vec::new());
     assert_eq!(unsupported(&doc), GenerateError::Unsupported("a note numbered as a separator"));
 
-    // A compatibility option the reader knows by no name; an opening view with more than the markup it shows
-    let mut doc = built();
-    doc.settings.policy.other = true;
-    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a compatibility option"));
-    let mut doc = built();
-    doc.settings.revision_view_raw = crate::docx::model::Raw(Some(Rc::from(r#"<w:revisionView w:markup="0"/>"#)));
-    assert_eq!(unsupported(&doc), GenerateError::Unsupported("an opening view kept as read"));
-    doc.settings.revision_view_raw = crate::docx::model::Raw(Some(Rc::from(r#"<w:revisionView w:markup="1" w:insDel="0"/>"#)));
-    doc.settings.revision_view.insertions_deletions = false;
-    crate::docx::write::generate(&doc).expect("the markup it shows generates");
-
     // A picture bullet whose picture names more of its package than its image
     let mut doc = built();
     let mut res = (**doc.definitions.as_ref().expect("styles")).clone();
@@ -1784,12 +1773,7 @@ fn edited_fixture(name: &str, edits: &[(&str, &str, &str)]) -> Vec<u8> {
 
 /// `d`'s settings, but the notes listed (which follow the separator stories written) and what is kept as read.
 fn settings_of(d: &Document) -> String {
-    let s = crate::docx::model::Settings {
-        listed_notes: Vec::new(),
-        protection: None,
-        revision_view_raw: crate::docx::model::Raw(None),
-        ..d.settings.clone()
-    };
+    let s = crate::docx::model::Settings { listed_notes: Vec::new(), protection: None, ..d.settings.clone() };
     format!("{s:?} {:?}", d.definitions.as_deref().map(|r| r.cascade().rules))
 }
 
@@ -3295,4 +3279,51 @@ fn kept_review_generates_a_package_that_reads_back_the_same() {
     let p = back.settings.protection.expect("protection");
     assert_eq!(p.edit, crate::docx::review::ProtectionKind::Comments);
     assert!(p.kept.is_some_and(|k| !k.payload.contains("cryptProviderType")), "written from its settings");
+}
+
+/// A package of `bytes` with its settings part's `w:compat` holding `compat` too and its opening view `view`.
+fn with_compat_and_view(bytes: Vec<u8>, compat: &str, view: &str) -> Vec<u8> {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("the package");
+    let mut xml = String::new();
+    z.by_name("word/settings.xml").expect("the settings part").read_to_string(&mut xml).expect("text");
+    let xml = xml.replacen("<w:compat>", &format!("<w:compat>{compat}"), 1).replacen("<w:defaultTabStop", &format!("{view}<w:defaultTabStop"), 1);
+    let src = z.into_inner().into_inner();
+    crate::docx::write::repackage(&src, &[("word/settings.xml".into(), xml.into_bytes())], zip::CompressionMethod::Deflated).expect("repackages")
+}
+
+/// The compatibility options no field names, by their elements in canonical form, and the opening view.
+fn kept_settings(d: &Document) -> (Vec<String>, (bool, bool, bool)) {
+    let s = &d.settings;
+    let options = s.policy.other.iter().filter_map(|f| crate::docx::write::canonical(&f.payload, &f.bindings)).collect();
+    (options, (s.revision_view.insertions_deletions, s.hides_markup_area, s.hides_ink))
+}
+
+/// Compatibility options no field names (a `w:compat` child, an off one, and a `w:compatSetting`) and an opening view
+/// hiding its markup area's indicators and ink annotations generate a package that reads back with them; a save of
+/// the document read, its known options edited, keeps them as read.
+#[test]
+fn kept_settings_generate_a_package_that_reads_back_the_same() {
+    let fonts = fonts();
+    let compat = concat!(
+        r#"<w:doNotSnapToGridInCell w:val="0"/><w:useFELayout/>"#,
+        r#"<w:compatSetting w:name="differentiateMultirowTableHeaders" w:uri="http://schemas.microsoft.com/office/word" w:val="1"/>"#
+    );
+    let view = r#"<w:revisionView w:markup="false" w:insDel="0" w:inkAnnotations="0"/>"#;
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/editor/FX-STORIES.docx");
+    let bytes = with_compat_and_view(std::fs::read(path).expect("the fixture"), compat, view);
+    let mut e = Editor::open(&bytes, fonts).expect("reads");
+    let kept = kept_settings(e.document());
+    assert_eq!((kept.0.len(), kept.1), (3, (false, true, true)), "{kept:?}");
+    let generated = crate::docx::write::generate(e.document()).expect("generates");
+    let mut back = Editor::open(&generated, fonts).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    assert_eq!(kept_settings(back.document()), kept, "the options and the view");
+    crate::docx::write::generate(back.document()).expect("generates again");
+
+    // Saved as read, its known options edited
+    let (mut doc, docx) = crate::docx::read_editable(&bytes).expect("reads");
+    doc.settings.policy.grow_autofit = true;
+    let saved = crate::docx::read(&crate::docx::write::save(&doc, &docx).expect("saves")).expect("reads back");
+    assert!(saved.settings.policy.grow_autofit);
+    assert_eq!(kept_settings(&saved), kept);
 }

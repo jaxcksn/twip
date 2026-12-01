@@ -1127,7 +1127,7 @@ pub(crate) fn opening_view(root: Node) -> (ShowMarkup, bool) {
 }
 
 /// Turns on the compatibility option `name` (a `w:compat` child, an on/off `w:compatSetting`, or
-/// `useWord2013TrackBottomHyphenation=0` for that setting off).
+/// `useWord2013TrackBottomHyphenation=0` for that setting off); nothing for one no field names.
 pub(crate) fn set_option(p: &mut LayoutPolicy, name: &str) {
     match name {
         "adjustLineHeightInTable" => p.adjust_line_height_in_table = true,
@@ -1169,7 +1169,7 @@ pub(crate) fn set_option(p: &mut LayoutPolicy, name: &str) {
         "useWord97LineBreakRules" => p.use_word97_line_break_rules = true,
         "wpJustification" => p.wp_justification = true,
         "useWord2013TrackBottomHyphenation=0" => p.word2013_track_bottom_hyphenation_off = true,
-        _ => p.other = true,
+        _ => {}
     }
 }
 
@@ -1247,9 +1247,21 @@ pub(crate) fn read_settings(xml: Option<&str>) -> Settings {
         }
     }
     s.protection = child(root, "documentProtection").map(protection);
-    s.revision_view_raw = Raw(child(root, "revisionView").map(raw));
+    if let Some(v) = child(root, "revisionView") {
+        (s.hides_markup_area, s.hides_ink) = (!on_off_str(attr(v, "markup")), !on_off_str(attr(v, "inkAnnotations")));
+    }
     if let Some(c) = child(root, "compat") {
+        let mut other = Vec::new();
         for e in c.children().filter(|e| e.is_element()) {
+            // An option no field names, kept as read
+            let held = match attr(e, "name") {
+                _ if !is_w(e, "compatSetting") => is_w(e, e.tag_name().name()) && super::write::held_option(e.tag_name().name()),
+                name => super::write::held_setting(name.unwrap_or("")),
+            };
+            if !held {
+                other.push(super::foreign::read(xml.unwrap_or_default()[e.range()].into(), e.descendants(), false));
+                continue;
+            }
             if is_w(e, "compatSetting") {
                 if attr(e, "name") == Some("compatibilityMode")
                     && let Some(m) = int(attr(e, "val"))
@@ -1271,6 +1283,7 @@ pub(crate) fn read_settings(xml: Option<&str>) -> Settings {
                 set_option(&mut s.policy, e.tag_name().name());
             }
         }
+        s.policy.other = other.into();
     }
     s
 }
