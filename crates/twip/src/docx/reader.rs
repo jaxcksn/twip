@@ -12,6 +12,7 @@ use roxmltree::Node;
 use super::char_props::{self, RunDirect};
 use super::definitions::Definitions;
 use super::diagnostics::{Diagnostics, WarningCode};
+use super::drawing::theme::theme_fonts;
 use super::model::*;
 use super::origin::{ControlSrc, EdgeSource, ParaSrc, xml_origin};
 use super::para_props::{self, ParaDirect};
@@ -24,7 +25,6 @@ use super::review::{
 };
 use super::run_xml;
 use super::session::Session;
-use super::styles::theme_fonts;
 use super::table_props::{self, CellDirect, ExceptionsDirect, PreviousDirect, RowDirect, TableDirect};
 use super::xml::*;
 use crate::docx::char_props::RunXml;

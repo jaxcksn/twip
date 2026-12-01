@@ -150,10 +150,10 @@ pub fn merge_tables(styles: &mut Styles, numbering: &mut Numbering, glossary_sty
     map
 }
 
-/// Adds the glossary's typed styles and list definitions to the document's, as [`merge_tables`] adds them to the XML
-/// path's tables, and returns how their ids map: a style named as one of the document's maps to it, another joins
-/// under its own id (`~g~` before it when the document has that id), its base, next style, link, paragraph style, list
-/// and character style mapped; the definitions (their style links mapped) and lists join under ids past the document's.
+/// Adds the glossary's typed styles and list definitions to the document's, and returns how their ids map: a style
+/// named as one of the document's maps to it, another joins under its own id (`~g~` before it when the document has
+/// that id), its base, next style, link, paragraph style, list and character style mapped; the definitions (their
+/// style links mapped) and lists join under ids past the document's.
 pub fn merge_definitions(styles: &mut StyleSheet, lists: &mut Lists, glossary_styles: &StyleSheet, glossary_lists: &Lists) -> GlossaryMap {
     let mut map = GlossaryMap::default();
     let fresh = |mut ids: Vec<i64>, free: &mut dyn Iterator<Item = i64>, m: &mut IdMap<i64>| {

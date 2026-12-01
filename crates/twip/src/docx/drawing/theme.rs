@@ -7,6 +7,7 @@ use super::paint::{effect_list, fill, line};
 use crate::docx::xml::{A, W, is};
 use crate::drawing::colour::SchemeSlot;
 use crate::drawing::theme::{ColourMap, Theme};
+use crate::format::ThemeFonts;
 
 /// A theme part's colours and format scheme over the default theme's; Word's built-in theme lines without one.
 pub fn theme(xml: Option<&str>) -> Theme {
@@ -64,6 +65,34 @@ pub fn colour_map(settings_root: Option<Node>) -> ColourMap {
     m.hlink = get("hyperlink").unwrap_or(m.hlink);
     m.fol_hlink = get("followedHyperlink").unwrap_or(m.fol_hlink);
     m
+}
+
+/// The fonts of a theme part's XML (Calibri Light and Calibri without one).
+pub fn theme_fonts(theme: Option<&str>) -> ThemeFonts {
+    let mut t = ThemeFonts { major: "Calibri Light".into(), minor: "Calibri".into(), ..Default::default() };
+    let Some(xml) = theme else { return t };
+    let Ok(doc) = roxmltree::Document::parse(xml) else { return t };
+    let face = |scheme: Node, kind: &str| {
+        scheme.children().find(|c| is(*c, A, kind)).and_then(|n| n.attribute("typeface")).filter(|s| !s.is_empty()).map(str::to_string)
+    };
+    for n in doc.descendants().filter(|n| is(*n, A, "majorFont") || is(*n, A, "minorFont")) {
+        let major = n.tag_name().name() == "majorFont";
+        let (latin, ea, cs) = (face(n, "latin"), face(n, "ea"), face(n, "cs"));
+        if major {
+            if let Some(l) = latin {
+                t.major = l;
+            }
+            t.major_ea = ea;
+            t.major_cs = cs;
+        } else {
+            if let Some(l) = latin {
+                t.minor = l;
+            }
+            t.minor_ea = ea;
+            t.minor_cs = cs;
+        }
+    }
+    t
 }
 
 #[cfg(test)]

@@ -282,34 +282,6 @@ pub enum StyleEditError {
 pub const REGION_ORDER: [&str; 12] =
     ["band1Horz", "band2Horz", "band1Vert", "band2Vert", "lastCol", "firstCol", "lastRow", "firstRow", "seCell", "swCell", "neCell", "nwCell"];
 
-/// The fonts of a theme part's XML (Calibri Light and Calibri without one).
-pub fn theme_fonts(theme: Option<&str>) -> ThemeFonts {
-    let mut t = ThemeFonts { major: "Calibri Light".into(), minor: "Calibri".into(), ..Default::default() };
-    let Some(xml) = theme else { return t };
-    let Ok(doc) = roxmltree::Document::parse(xml) else { return t };
-    let face = |scheme: Node, kind: &str| {
-        scheme.children().find(|c| is(*c, A, kind)).and_then(|n| n.attribute("typeface")).filter(|s| !s.is_empty()).map(str::to_string)
-    };
-    for n in doc.descendants().filter(|n| is(*n, A, "majorFont") || is(*n, A, "minorFont")) {
-        let major = n.tag_name().name() == "majorFont";
-        let (latin, ea, cs) = (face(n, "latin"), face(n, "ea"), face(n, "cs"));
-        if major {
-            if let Some(l) = latin {
-                t.major = l;
-            }
-            t.major_ea = ea;
-            t.major_cs = cs;
-        } else {
-            if let Some(l) = latin {
-                t.minor = l;
-            }
-            t.minor_ea = ea;
-            t.minor_cs = cs;
-        }
-    }
-    t
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct Styles {
     pub colours: ThemeColours,

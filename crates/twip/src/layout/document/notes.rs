@@ -144,7 +144,7 @@ impl JobNotes {
                 let k = usize::from(kind == NoteKind::End);
                 let p = &s.notes[k];
                 let fmt = p.fmt.as_deref().unwrap_or(if k == 0 { "decimal" } else { "lowerRoman" });
-                let mut number = crate::docx::numbering::format_number(p.start + count[k], fmt);
+                let mut number = crate::document::numbers::format_number(p.start + count[k], fmt);
                 if p.restart == NoteRestart::EachPage && !custom {
                     if generic {
                         // Keys are looked up among the footnotes: an endnote's reference finds none and shows 8, as
@@ -160,7 +160,7 @@ impl JobNotes {
                                 .and_then(|cp| foot_starts.partition_point(|e| e.1 <= cp).checked_sub(1).map(|j| foot_starts[j].1)),
                         };
                         if kind == NoteKind::End {
-                            number = crate::docx::numbering::format_number(8, foot_fmt);
+                            number = crate::document::numbers::format_number(8, foot_fmt);
                         }
                         let first_para = |b: &Vec<Block>| b.iter().find_map(|b| if let Block::Para(p) = b { Some(ParaId(p.id)) } else { None });
                         let mark = if kind == NoteKind::End { doc.endnotes.get(&id).and_then(first_para) } else { None };
@@ -169,7 +169,7 @@ impl JobNotes {
                                 keyed.push(Keyed { kind, id, key, fmt: foot_fmt.to_string(), mark });
                             }
                             _ if kind == NoteKind::End => {
-                                numbers.insert(mark_key(kind, id), crate::docx::numbering::format_number(8, foot_fmt));
+                                numbers.insert(mark_key(kind, id), crate::document::numbers::format_number(8, foot_fmt));
                             }
                             _ => {}
                         }
@@ -238,7 +238,7 @@ impl JobNotes {
         for &(kind, id, start, ref fmt) in &self.paged {
             let Some(pi) = page_of(kind, id) else { continue };
             let c = count.entry((kind, pi)).or_insert(0);
-            let n = crate::docx::numbering::format_number(start + *c, fmt);
+            let n = crate::document::numbers::format_number(start + *c, fmt);
             *c += 1;
             if self.numbers.get(&(kind, id)) != Some(&n) {
                 changed.insert((kind, id), n);
@@ -266,7 +266,7 @@ impl JobNotes {
         }
         for (k, pi) in self.keyed.iter().zip(&on) {
             let Some(keys) = pi.and_then(|pi| keys.get(&pi)) else { continue };
-            let n = crate::docx::numbering::format_number(keys.partition_point(|&x| x < k.key) as i64 + 1, &k.fmt);
+            let n = crate::document::numbers::format_number(keys.partition_point(|&x| x < k.key) as i64 + 1, &k.fmt);
             let at = if k.mark.is_some() { mark_key(k.kind, k.id) } else { (k.kind, k.id) };
             if self.numbers.get(&at) != Some(&n) {
                 changed.insert(at, n);
