@@ -442,8 +442,9 @@ pub struct EffectList {
     pub blur: Option<Emu>,
     /// Its reflection.
     pub reflection: Option<Reflection>,
-    /// It has effects kept but not drawn.
-    pub kept: bool,
+    /// The effects it holds that aren't drawn, kept as the adapter that read it read them, for that adapter to write
+    /// with the others.
+    pub kept: std::rc::Rc<[crate::foreign::Foreign]>,
 }
 
 impl EffectList {
