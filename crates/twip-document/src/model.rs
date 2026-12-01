@@ -1446,6 +1446,37 @@ pub struct ControlProps {
     /// Every other `w:sdtPr` child (and `w:rPr`, `w:id`, `w:placeholder`, `w:temporary`, `w:dataBinding`,
     /// `w15:appearance` and `w15:color` as read), by local name, in reading order.
     pub rest: Vec<(String, String)>,
+    /// The namespace bindings the markup it keeps as read (its kind element, `rest`) uses and doesn't declare itself,
+    /// as prefix (empty: the default namespace) and URI: what the part it is written in must bind.
+    pub kept_bindings: Rc<[(Rc<str>, Rc<str>)]>,
+    /// A custom XML element's markup (`w:customXml`), for a wrapper that is one: the element it stands for and its
+    /// properties.
+    pub custom_xml: Option<Box<CustomXml>>,
+}
+
+/// A custom XML element (`w:customXml`): the element of the document's own schema its content is, by namespace and
+/// name, with its attributes and the placeholder text it shows while empty.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct CustomXml {
+    /// `w:uri`: the element's namespace.
+    pub uri: Option<String>,
+    /// `w:element`: the element's name.
+    pub element: String,
+    /// `w:customXmlPr/w:placeholder`: the text it shows while empty.
+    pub placeholder: Option<String>,
+    /// `w:customXmlPr/w:attr`: the element's attributes, in order.
+    pub attrs: Vec<CustomXmlAttr>,
+}
+
+/// An attribute of a custom XML element (`w:attr`).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct CustomXmlAttr {
+    /// `w:uri`: its namespace.
+    pub uri: Option<String>,
+    /// `w:name`: its name.
+    pub name: String,
+    /// `w:val`: its value.
+    pub val: String,
 }
 
 /// A content control's data binding (`w:dataBinding`), its attributes as given.

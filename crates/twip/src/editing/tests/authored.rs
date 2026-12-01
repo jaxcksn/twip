@@ -865,6 +865,11 @@ fn generating_names_what_it_cannot_write() {
     let read = back.sections[0].page_borders_direct.get().clone().expect("page borders");
     assert!(read.foreign.as_ref().is_none_or(|f| f.children.is_empty()), "the kept child left out: {read:?}");
 
+    // A content control of no kind, which no read control is (a custom XML element is one)
+    let mut doc = built();
+    doc.controls.insert(crate::docx::ControlId::next(), crate::docx::Control::new(Default::default()));
+    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a content control of no kind"));
+
     let mut doc = built();
     doc.footnotes.insert(0, Vec::new());
     assert_eq!(unsupported(&doc), GenerateError::Unsupported("a note numbered as a separator"));
@@ -1672,7 +1677,8 @@ fn controls_of(d: &Document) -> Vec<(crate::docx::ControlProps, String)> {
                 }
                 value.get_or_insert(face == checked);
             }
-            let props = crate::docx::ControlProps { kind, kind_xml: None, rest: Vec::new(), id: None, run, ..p.clone() };
+            let props =
+                crate::docx::ControlProps { kind, kind_xml: None, rest: Vec::new(), kept_bindings: Rc::default(), id: None, run, ..p.clone() };
             (props, text.get(c).cloned().unwrap_or_default())
         })
         .collect()
@@ -3089,5 +3095,107 @@ fn formatting_fixtures_generate_packages_that_read_back_the_same() {
         let mut back = Editor::open(&bytes, fonts()).expect("reads back");
         assert_eq!(dump(&mut e), dump(&mut back), "{name}: the same document, laid out alike");
         assert_eq!(formatting_of(e.document()), formatting_of(back.document()), "{name}: the same formatting");
+    }
+}
+
+// Controls and package parts
+
+/// A package of the blank document's, its body `body` under a root binding `w14`, `w15` and `x` (`urn:x`) too.
+fn with_namespaces(body: &str) -> Vec<u8> {
+    let bytes = with_strong_style(body);
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("the package");
+    let mut xml = String::new();
+    z.by_name("word/document.xml").expect("the main part").read_to_string(&mut xml).expect("text");
+    let (w14, w15) = (crate::docx::xml::W14, crate::docx::xml::W15);
+    let xml = xml.replacen("<w:document ", &format!(r#"<w:document xmlns:w14="{w14}" xmlns:w15="{w15}" xmlns:x="urn:x" "#), 1);
+    let src = z.into_inner().into_inner();
+    crate::docx::write::repackage(&src, &[("word/document.xml".into(), xml.into_bytes())], zip::CompressionMethod::Deflated).expect("repackages")
+}
+
+/// Content controls holding what the model keeps as read: a date control whose kind element and settings in other
+/// namespaces (bound by the part's root) the typed settings don't write, its content's formatting an unmodelled
+/// child; a citation; a bibliography and an equation around paragraphs; and custom XML elements, in a paragraph and
+/// around one.
+fn with_kept_controls() -> Editor {
+    let body = concat!(
+        r#"<w:p><w:r><w:t xml:space="preserve">Due </w:t></w:r><w:sdt><w:sdtPr><w:rPr><x:mark x:v="1"/><w:b/></w:rPr><w:alias w:val="Due"/>"#,
+        r#"<w:tag w:val="due"/><w:id w:val="41"/><w:label w:val="3"/><w:tabIndex w:val="2"/><x:note x:v="kept"/><w15:webExtensionLinked/>"#,
+        r#"<w:date w:fullDate="2026-01-01T00:00:00Z"><w:dateFormat w:val="M/d/yyyy"/><w:lid w:val="en-US"/><w:storeMappedDataAs w:val="dateTime"/>"#,
+        r#"<w:calendar w:val="gregorian"/><x:era x:v="none"/></w:date></w:sdtPr><w:sdtContent><w:r><w:rPr><w:b/></w:rPr><w:t>1/1/2026</w:t></w:r>"#,
+        r#"</w:sdtContent></w:sdt><w:r><w:t xml:space="preserve"> as </w:t></w:r><w:sdt><w:sdtPr><w:id w:val="42"/><w:citation/></w:sdtPr>"#,
+        r#"<w:sdtContent><w:r><w:t>(Ada 1843)</w:t></w:r></w:sdtContent></w:sdt><w:r><w:t xml:space="preserve"> for </w:t></w:r>"#,
+        r#"<w:customXml w:uri="urn:invoice" w:element="total"><w:customXmlPr><w:placeholder w:val="Total"/>"#,
+        r#"<w:attr w:name="currency" w:val="EUR"/><w:attr w:uri="urn:x" w:name="exact" w:val="1"/></w:customXmlPr><w:r><w:t>12</w:t></w:r></w:customXml></w:p>"#,
+        r#"<w:sdt><w:sdtPr><w:id w:val="43"/><w:bibliography/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Works cited</w:t></w:r></w:p></w:sdtContent></w:sdt>"#,
+        r#"<w:sdt><w:sdtPr><w:id w:val="44"/><w:equation/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>E = mc</w:t></w:r></w:p></w:sdtContent></w:sdt>"#,
+        r#"<w:customXml w:element="note"><w:p><w:r><w:t>A noted paragraph</w:t></w:r></w:p></w:customXml><w:p/>"#,
+    );
+    let mut e = Editor::open(&with_namespaces(body), fonts()).expect("reads");
+    e.complete(fonts());
+    e
+}
+
+/// The built document with content controls holding what the model keeps as read, generated: the schema check
+/// validates it.
+pub(crate) fn generated_controls_parts_package() -> Vec<u8> {
+    crate::docx::write::generate(with_kept_controls().document()).expect("generates")
+}
+
+/// The content controls of `d`'s body in document order, each as its kind, what the editor keeps it as, its custom XML
+/// element, tag, its content's formatting (with what it holds unmodelled), and what it keeps as read in canonical
+/// form: its kind element and its other settings (but those written from their typed value), by name.
+fn kept_controls(d: &Document) -> Vec<String> {
+    let mut placed = Vec::new();
+    for b in &d.sections[0].blocks {
+        let p = match b {
+            Block::Para(p) => p,
+            Block::Table(_) => continue,
+        };
+        placed.extend(&p.controls);
+        placed.extend(p.inlines.iter().filter_map(|i| if let Inline::ControlStart(c) = i { Some(*c) } else { None }));
+    }
+    let mut seen = std::collections::HashSet::new();
+    placed.retain(|c| seen.insert(*c));
+    let typed = ["rPr", "id", "placeholder", "temporary", "dataBinding", "appearance", "color"];
+    placed
+        .iter()
+        .map(|c| {
+            let p = &d.controls[c].props;
+            let canonical = |x: &str| crate::docx::write::canonical(x, &p.kept_bindings);
+            let kind = p.kind_xml.as_ref().map(|k| canonical(&k.xml));
+            let rest: Vec<_> = p.rest.iter().filter(|(n, _)| !typed.contains(&n.as_str())).map(|(n, x)| (n.clone(), canonical(x))).collect();
+            let run = p.run.as_ref().map(|r| r.props.clone());
+            format!("{:?} {:?} {:?} {:?} {run:?} {kind:?} {rest:?}", p.kind, p.kept, p.custom_xml, p.tag)
+        })
+        .collect()
+}
+
+/// Content controls with what the model keeps as read generate a package that reads back with the same controls,
+/// each keeping it, laid out alike: kind elements and settings the typed settings don't write (declaring the
+/// namespaces they use), a citation, a bibliography and an equation, custom XML elements, and formatting of their
+/// content the typed properties don't model; and so do read fixtures with such controls.
+#[test]
+fn kept_controls_generate_a_package_that_reads_back_the_same() {
+    let mut e = with_kept_controls();
+    let kept = kept_controls(e.document());
+    assert_eq!(kept.len(), 6, "{kept:#?}");
+    assert!(kept[0].contains("webExtensionLinked") && kept[0].contains("{urn:x}note") && kept[0].contains("{urn:x}era"), "{}", kept[0]);
+    assert!(kept[0].contains(r#"local: "mark""#), "its content's formatting, unmodelled: {}", kept[0]);
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut back = Editor::open(&bytes, fonts()).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    assert_eq!(kept_controls(back.document()), kept, "the controls read back with what they keep");
+    let mut main = String::new();
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("the package");
+    z.by_name("word/document.xml").expect("the main part").read_to_string(&mut main).expect("text");
+    assert!(main.contains(r#"<w:customXml w:uri="urn:invoice" w:element="total">"#), "a custom XML element: {main}");
+    crate::docx::write::generate(back.document()).expect("generates again");
+
+    let root = crate::layout::tests::output::root().join("fixtures");
+    for name in ["editor/FX-CHECKBOXES.docx", "model/namespace-dependencies.docx", "model/unknown-attributes.docx"] {
+        let mut e = Editor::open(&std::fs::read(root.join(name)).expect("the fixture"), fonts()).expect("reads");
+        let mut back = Editor::open(&crate::docx::write::generate(e.document()).expect("generates"), fonts()).expect("reads back");
+        assert_eq!(dump(&mut e), dump(&mut back), "{name}: the same document, laid out alike");
+        assert_eq!(kept_controls(back.document()), kept_controls(e.document()), "{name}: the same controls");
     }
 }
