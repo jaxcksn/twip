@@ -14,7 +14,7 @@ use crate::docx::{Block, Cell, Document, Inline, NoteKind, ParaStyle, Paragraph,
 use crate::layout::{FloatId, ParaId, TableId, Unit};
 
 use super::super::index::DocIndex;
-use super::super::step::{Edges, Step, para_len};
+use super::super::step::{Edges, Rejoined, Step, para_len};
 
 // Transactions the recorder tracks by their label: the producers begin them with these.
 pub(in crate::editing) const MERGE_CELLS: &str = "Merge Cells";
@@ -92,8 +92,8 @@ impl Recording {
         match step {
             Step::Text { para, range, with, edges } => self.text(para, range, with, edges, doc, idx, ids),
             Step::Restyle { para, inlines } => self.restyle(para, inlines, doc, idx, ids),
-            Step::Split { para, at, second, kept } => self.split(para, at, second, kept, doc, idx, ids),
-            Step::Join { first, second } => self.join(first, second, doc, idx, ids),
+            Step::Split { para, at, second, kept, rejoined } => self.split(para, at, second, kept, rejoined, doc, idx, ids),
+            Step::Join { first, second, rejoined } => self.join(first, second, rejoined, doc, idx, ids),
             Step::Para { para, style, mark, list } => match idx.para(doc, para) {
                 Some(p) => {
                     let style = if self.new_here(&p.mark) { style } else { self.para_change(&p.style, style, ids) };
@@ -613,29 +613,38 @@ impl Recording {
         at: Unit,
         mut second: Paragraph,
         kept: Vec<Inline>,
+        rejoined: Option<Box<Rejoined>>,
         doc: &Document,
         idx: &DocIndex,
         ids: &mut IdCounter,
     ) -> Vec<Step> {
         let Some(p) = idx.para(doc, para).filter(|_| second.inlines.is_empty() && kept.is_empty()) else {
-            return vec![Step::Split { para, at, second, kept }];
+            return vec![Step::Split { para, at, second, kept, rejoined }];
         };
         if second.mark.rev != p.mark.rev {
             second.mark = with_rev(&second.mark, p.mark.rev.clone());
         }
         let mark = with_rev(&p.mark, RunRevisions { ins: Some(self.ins_mark(ids)), del: None, fmt: None });
-        vec![Step::Split { para, at, second, kept }, Step::Para { para, style: p.style.clone(), mark, list: p.list.clone() }]
+        // What it becomes when vanished marks joined paragraphs onto it
+        let style = rejoined.as_ref().map_or_else(|| p.style.clone(), |r| r.style.clone());
+        vec![Step::Split { para, at, second, kept, rejoined }, Step::Para { para, style, mark, list: p.list.clone() }]
     }
 
-    fn join(&mut self, first: ParaId, second: ParaId, doc: &Document, idx: &DocIndex, ids: &mut IdCounter) -> Vec<Step> {
-        let (Some(a), Some(b)) = (idx.para(doc, first), idx.para(doc, second)) else { return vec![Step::Join { first, second }] };
+    fn join(
+        &mut self,
+        first: ParaId,
+        second: ParaId,
+        rejoined: Option<Box<Rejoined>>,
+        doc: &Document,
+        idx: &DocIndex,
+        ids: &mut IdCounter,
+    ) -> Vec<Step> {
+        let (Some(a), Some(b)) = (idx.para(doc, first), idx.para(doc, second)) else { return vec![Step::Join { first, second, rejoined }] };
         let adjacent =
             matches!((idx.para_slot(first), idx.para_slot(second)), (Some(x), Some(y)) if x.container == y.container && y.block == x.block + 1);
         if adjacent && self.own_insertion(&a.mark) {
-            return vec![
-                Step::Join { first, second },
-                Step::Para { para: first, style: a.style.clone(), mark: b.mark.clone(), list: a.list.clone() },
-            ];
+            let style = rejoined.as_ref().map_or_else(|| a.style.clone(), |r| r.style.clone());
+            return vec![Step::Join { first, second, rejoined }, Step::Para { para: first, style, mark: b.mark.clone(), list: a.list.clone() }];
         }
         let mut out = Vec::new();
         if let Some(mark) = self.deleted(&a.mark, ids) {

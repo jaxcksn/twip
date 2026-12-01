@@ -542,7 +542,7 @@ impl Editor {
             (_, Some(Block::Para(q))) => {
                 let (second, style, mark, list) = (ParaId(q.id), q.style.clone(), q.mark.clone(), q.list.clone());
                 self.step(tx, Step::Para { para, style, mark, list })?;
-                self.step(tx, Step::Join { first: para, second })?;
+                self.step(tx, Step::Join { first: para, second, rejoined: None })?;
             }
             (Some(Block::Para(p)), Some(Block::Table(_))) if p.inlines.iter().all(|i| matches!(i, Inline::Text(t, _) if t.is_empty())) => {
                 let range = slot.block..slot.block + 1;

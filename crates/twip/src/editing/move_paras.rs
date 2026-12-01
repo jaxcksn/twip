@@ -341,7 +341,7 @@ impl Editor {
         // The story's last mark
         let mut tx = self.begin("Move Paragraphs");
         let step = match (with_final, past_final, passed_para) {
-            (true, _, Some(x)) => Some(Step::Join { first: x, second: last }),
+            (true, _, Some(x)) => Some(Step::Join { first: x, second: last, rejoined: None }),
             (_, true, _) => {
                 Some(Step::Para { para: copy_last, style: src_last.style.clone(), mark: src_last.mark.clone(), list: src_last.list.clone() })
             }
@@ -381,7 +381,7 @@ impl Editor {
         let second = self.split_template(c)?;
         let tail = ParaId(second.id);
         let mut tx = self.begin("Move Paragraphs");
-        if self.step(&mut tx, Step::Split { para: c, at: len, second, kept: Vec::new() }).is_err() {
+        if self.step(&mut tx, Step::Split { para: c, at: len, second, kept: Vec::new(), rejoined: None }).is_err() {
             self.abort(tx);
             return None;
         }

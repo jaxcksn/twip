@@ -52,7 +52,7 @@ fn joins_and_block_edits_in_the_sub_template_flow_give_layout_their_block_delta(
         let p = idx.para(&doc, cur).expect("para").clone();
         let second = blank_para_like(&p);
         let sid = ParaId(second.id);
-        Step::Split { para: cur, at: Unit(0), second, kept: Vec::new() }.apply(&mut doc, &mut docx, &mut idx).expect("split");
+        Step::Split { para: cur, at: Unit(0), second, kept: Vec::new(), rejoined: None }.apply(&mut doc, &mut docx, &mut idx).expect("split");
         cur = sid;
     }
     assert!(idx.blocks(&doc, c).expect("blocks").len() >= 5);
@@ -63,7 +63,7 @@ fn joins_and_block_edits_in_the_sub_template_flow_give_layout_their_block_delta(
         let (Block::Para(a), Block::Para(b)) = (&bl[0], &bl[1]) else { panic!("paragraphs") };
         (ParaId(a.id), ParaId(b.id))
     };
-    let applied = Step::Join { first: a, second: b }.apply(&mut doc, &mut docx, &mut idx).expect("join");
+    let applied = Step::Join { first: a, second: b, rejoined: None }.apply(&mut doc, &mut docx, &mut idx).expect("join");
     assert_eq!(applied.hint, Some(Change { section: 0, first: 0, old_end: 2, new_end: 1, row: None }), "Join hint");
 }
 
@@ -147,7 +147,7 @@ fn undoing_a_join_into_an_empty_paragraph_restores_its_empty_run() {
     let mut idx = DocIndex::build(&doc);
     let (Block::Para(a), Block::Para(b)) = (&doc.sections[0].blocks[0], &doc.sections[0].blocks[1]) else { panic!("paras") };
     let (a, b) = (ParaId(a.id), ParaId(b.id));
-    let applied = Step::Join { first: a, second: b }.apply(&mut doc, &mut docx, &mut idx).expect("join");
+    let applied = Step::Join { first: a, second: b, rejoined: None }.apply(&mut doc, &mut docx, &mut idx).expect("join");
     applied.inverse.apply(&mut doc, &mut docx, &mut idx).expect("inverse");
     let (Block::Para(now), Block::Para(was)) = (&doc.sections[0].blocks[0], &doc0.sections[0].blocks[0]) else { panic!("para") };
     assert_eq!(now.inlines, was.inlines);

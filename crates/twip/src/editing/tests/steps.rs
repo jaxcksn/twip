@@ -54,12 +54,12 @@ fn steps(doc: &Document, idx: &DocIndex) -> Vec<Step> {
         let par = idx.para(doc, p).expect("paragraph");
         let mut second = crate::docx::Paragraph { inlines: Vec::new(), ..par.clone() };
         second.renew_identity();
-        out.push(Step::Split { para: p, at: mid, second, kept: Vec::new() });
+        out.push(Step::Split { para: p, at: mid, second, kept: Vec::new(), rejoined: None });
     }
     for w in ps.windows(2).step_by((ps.len() / 4).max(1)) {
         let (a, b) = (idx.para_slot(w[0].0).expect("slot"), idx.para_slot(w[1].0).expect("slot"));
         if a.container == b.container && b.block == a.block + 1 {
-            out.push(Step::Join { first: w[0].0, second: w[1].0 });
+            out.push(Step::Join { first: w[0].0, second: w[1].0, rejoined: None });
         }
     }
     out.push(Step::Blocks { container: Container::Section(0), range: 1..2, with: Vec::new() });

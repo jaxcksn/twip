@@ -1104,7 +1104,7 @@ impl Editor {
             slot.block + 1
         } else {
             let Some(second) = self.split_template(para) else { return Outcome::Unchanged("no paragraph") };
-            if self.step(&mut tx, Step::Split { para, at, second, kept: Vec::new() }).is_err() {
+            if self.step(&mut tx, Step::Split { para, at, second, kept: Vec::new(), rejoined: None }).is_err() {
                 self.abort(tx);
                 return Outcome::Unchanged("split failed");
             }

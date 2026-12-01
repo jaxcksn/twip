@@ -482,7 +482,7 @@ pub fn touched(inverses: &[super::step::Step]) -> Touched {
             | Step::Hyphenation(_)
             | Step::PageSettings(_)
             | Step::Separator { .. } => {}
-            Step::Join { first, second } => paras.extend([*first, *second]),
+            Step::Join { first, second, .. } => paras.extend([*first, *second]),
             Step::Split { para, second, .. } => {
                 paras.push(*para);
                 removed.extend(second.controls.iter().map(|c| ElementId::Control(*c)));

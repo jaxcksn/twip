@@ -534,18 +534,92 @@ impl Editor {
     pub(super) fn para_again(&self, para: ParaId, direct: Option<ParaDirect>, res: &Definitions, cx: &Cx) -> Option<Again> {
         let p = self.index.para(&self.doc, para)?;
         let region = self.region_of_para(para, res);
-        let last = para_xml::of(res, direct.as_ref().unwrap_or(&p.style.direct), region.as_ref(), cx);
-        let parts = p.joined_before();
-        if parts.is_empty() {
-            let style = crate::docx::para_xml::again(res, &p.style, last.style, region.as_ref(), cx);
-            return Some(Again { style, bases: vec![(0, last.base)] });
-        }
-        let len = super::step::para_len(p).0;
-        let compat = res.cascade().rules.compat;
-        let (style, bases) = para_xml::joined(parts, last, len, compat, |part| para_xml::of(res, &part.ppr, region.as_ref(), cx));
-        Some(Again { style: crate::docx::para_xml::again(res, &p.style, style, region.as_ref(), cx), bases })
+        let direct = direct.as_ref().unwrap_or(&p.style.direct);
+        Some(joined_again(res, region.as_ref(), cx, p.joined_before(), direct, super::step::para_len(p).0, &p.style))
     }
 
+    /// `s`, a split or a join of a paragraph vanished marks joined paragraphs onto (or the next one), with what each
+    /// paragraph becomes, as reading the paragraphs Word writes for them joins them: the paragraphs joined onto the
+    /// first one's start before the new mark stay in it, the rest go to the second, the first one's own properties
+    /// those of the part the mark splits; joined, the first one's own properties those of the part its mark ended.
+    /// Both paragraphs are resolved again at the end. Any other step as it is.
+    pub(super) fn rejoin(&self, tx: &mut Tx, s: Step) -> Step {
+        let Some(res) = self.doc.definitions.clone() else { return s };
+        match s {
+            Step::Split { para, at, mut second, kept, rejoined: None } if self.index.para(&self.doc, para).is_some_and(|p| !p.joined.is_empty()) => {
+                let Some(p) = self.index.para(&self.doc, para) else { return Step::Split { para, at, second, kept, rejoined: None } };
+                let (cx, region) = (self.cx(), self.region_of_para(para, &res));
+                let (k, rest) = super::step::joins_apart(&p.joined, at.0);
+                let joined: Rc<[crate::docx::JoinedPart]> = p.joined[..k].into();
+                // The part the new mark ends: the paragraph's own, or a part joined onto it without its tracked change
+                let style = match p.joined.get(k).filter(|j| !j.own) {
+                    None => joined_again(res.as_ref(), region.as_ref(), &cx, &joined, &p.style.direct, at.0, &p.style).style,
+                    Some(j) => {
+                        let was = ParaStyle { change: None, ..(*p.style).clone() };
+                        joined_again(res.as_ref(), region.as_ref(), &cx, &joined, &j.ppr, at.0, &was).style
+                    }
+                };
+                let len = super::step::para_len(p).0 - at.0;
+                second.style = Rc::new(
+                    joined_again(res.as_ref(), region.as_ref(), &cx, crate::docx::before_own(&rest), &second.style.direct, len, &second.style).style,
+                );
+                second.joined = rest;
+                tx.stale_paras.extend([para, ParaId(second.id)]);
+                let rejoined = Some(Box::new(super::step::Rejoined { style: Rc::new(style), joined }));
+                Step::Split { para, at, second, kept, rejoined }
+            }
+            Step::Join { first, second, rejoined: None } => Step::Join { first, second, rejoined: self.joined_onto(tx, first, second, false) },
+            s => s,
+        }
+    }
+
+    /// What `first` becomes joined with `second` after it when vanished marks joined paragraphs onto either (`None`
+    /// when they didn't), as [`Editor::rejoin`] gives it: the parts joined onto `second` ending at its start left out
+    /// when `deleted` (a range deleted across both took their marks).
+    pub(super) fn joined_onto(&self, tx: &mut Tx, first: ParaId, second: ParaId, deleted: bool) -> Option<Box<super::step::Rejoined>> {
+        let res = self.doc.definitions.clone()?;
+        let (a, b) = (self.index.para(&self.doc, first)?, self.index.para(&self.doc, second)?);
+        if a.joined.is_empty() && b.joined.is_empty() {
+            return None;
+        }
+        let (cx, region) = (self.cx(), self.region_of_para(first, &res));
+        let later = match deleted {
+            true => &b.joined[b.joined.iter().take_while(|j| !j.own && j.end == 0).count()..],
+            false => &b.joined[..],
+        };
+        let at = super::step::para_len(a).0;
+        let len = at + super::step::para_len(b).0;
+        let joined = super::step::joins_together(&a.joined, &a.style.direct, at, later, len);
+        // The last part's own properties: the second one's when parts were joined onto it, else the first one's
+        let last = if crate::docx::before_own(later).is_empty() { a } else { b };
+        let style = joined_again(res.as_ref(), region.as_ref(), &cx, crate::docx::before_own(&joined), &last.style.direct, len, &last.style).style;
+        tx.stale_paras.push(first);
+        Some(Box::new(super::step::Rejoined { style: Rc::new(style), joined }))
+    }
+}
+
+/// A paragraph `len` units long resolved again from its own authored properties `direct` and those of `parts`, the
+/// paragraphs vanished marks joined onto its start, joined as reading joins them; with what reading gave `was` beyond
+/// them (its tracked property change, its place in a frame).
+fn joined_again(
+    res: &Definitions,
+    region: Option<&TableRegion>,
+    cx: &Cx,
+    parts: &[crate::docx::JoinedPart],
+    direct: &ParaDirect,
+    len: u32,
+    was: &ParaStyle,
+) -> Again {
+    let last = para_xml::of(res, direct, region, cx);
+    if parts.is_empty() {
+        return Again { style: para_xml::again(res, was, last.style, region, cx), bases: vec![(0, last.base)] };
+    }
+    let compat = res.cascade().rules.compat;
+    let (style, bases) = para_xml::joined(parts, last, len, compat, |part| para_xml::of(res, &part.ppr, region, cx));
+    Again { style: para_xml::again(res, was, style, region, cx), bases }
+}
+
+impl Editor {
     pub(crate) fn selected_ranges(&mut self) -> Vec<(ParaId, Unit, Unit)> {
         use super::selection::{ObjectRef, Selection};
         if self.is_discontiguous() {

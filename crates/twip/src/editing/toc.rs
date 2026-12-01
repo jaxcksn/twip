@@ -1142,7 +1142,7 @@ impl Editor {
             let mut tx = self.begin("Insert Table of Contents");
             let second = self.split_template(para).and_then(|second| {
                 let id = ParaId(second.id);
-                self.step(&mut tx, Step::Split { para, at: offset, second, kept: Vec::new() }).ok().map(|_| id)
+                self.step(&mut tx, Step::Split { para, at: offset, second, kept: Vec::new(), rejoined: None }).ok().map(|_| id)
             });
             match second {
                 Some(p) => {

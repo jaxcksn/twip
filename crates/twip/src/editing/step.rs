@@ -5,7 +5,8 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
-use crate::docx::{Block, Document, HeaderFooterId, Inline, Paragraph, ResourceId, Row, Run, Session};
+use crate::docx::{Block, Document, HeaderFooterId, Inline, JoinedPart, Paragraph, ResourceId, Row, Run, Session};
+use crate::format::ParaDirect;
 use crate::layout::{Change, ParaId, TableId, Unit};
 
 use super::index::{Container, DocIndex};
@@ -35,10 +36,14 @@ pub enum Step {
         second: Paragraph,
         /// What `para` gets back once its tail is gone: the empty runs a join took from it.
         kept: Vec<Inline>,
+        /// What `para` becomes when vanished marks joined paragraphs onto it; `None` splits its joins at `at`.
+        rejoined: Option<Box<Rejoined>>,
     },
     Join {
         first: ParaId,
         second: ParaId,
+        /// What `first` becomes when vanished marks joined paragraphs onto either; `None` joins their joins.
+        rejoined: Option<Box<Rejoined>>,
     },
     Blocks {
         container: Container,
@@ -326,7 +331,7 @@ impl Targets {
                 self.paras.insert(*para);
                 self.para(second);
             }
-            Step::Join { first, second } => self.paras.extend([*first, *second]),
+            Step::Join { first, second, .. } => self.paras.extend([*first, *second]),
             Step::Blocks { container, with, .. } => {
                 if let Container::Cell { table, .. } = container {
                     self.tables.insert(*table);
@@ -622,6 +627,52 @@ fn cut(inlines: &mut Vec<Inline>, u: Unit, after_markers: bool) -> usize {
     inlines.len()
 }
 
+/// What a paragraph vanished marks joined paragraphs onto becomes in a split or a join: its style, and the paragraphs
+/// joined onto its start ([`crate::docx::Paragraph::joined`]).
+#[derive(Clone, Debug)]
+pub struct Rejoined {
+    /// Its style.
+    pub style: Rc<crate::docx::ParaStyle>,
+    /// The paragraphs joined onto its start.
+    pub joined: Rc<[JoinedPart]>,
+}
+
+impl Rejoined {
+    /// What `p` is now.
+    fn of(p: &Paragraph) -> Box<Rejoined> {
+        Box::new(Rejoined { style: p.style.clone(), joined: p.joined.clone() })
+    }
+
+    /// `p` made this.
+    fn put(self, p: &mut Paragraph) {
+        (p.style, p.joined) = (self.style, self.joined);
+        p.refresh_div();
+    }
+}
+
+/// `joined` (a paragraph's [`crate::docx::Paragraph::joined`]) apart at unit `at`, where the paragraph splits: how
+/// many stay in the first paragraph (those ending at or before it, never its own mark's), and the rest, the second's,
+/// their ends from `at`.
+pub(super) fn joins_apart(joined: &[JoinedPart], at: u32) -> (usize, Rc<[JoinedPart]>) {
+    let k = joined.iter().take_while(|j| !j.own && j.end <= at).count();
+    let rest = joined[k..].iter().map(|j| JoinedPart { end: j.end.saturating_sub(at), ..j.clone() }).collect();
+    (k, rest)
+}
+
+/// The joins of a paragraph `at` units long (`a`, its own authored properties `own`) and of the next (`b`) as one
+/// paragraph `len` units long once the first one's mark goes: the first one's (its own mark's aside), then the next
+/// one's from `at`, the first of them in `own`; the first one's own mark's at the end when the next has none.
+pub(super) fn joins_together(a: &[JoinedPart], own: &ParaDirect, at: u32, b: &[JoinedPart], len: u32) -> Rc<[JoinedPart]> {
+    let before = crate::docx::before_own(a).iter().cloned();
+    match b.split_first() {
+        Some((first, rest)) => before
+            .chain([JoinedPart { end: first.end + at, ppr: own.clone(), ..first.clone() }])
+            .chain(rest.iter().map(|j| JoinedPart { end: j.end + at, ..j.clone() }))
+            .collect(),
+        None => before.chain(a.last().filter(|j| j.own).map(|j| JoinedPart { end: len, ..j.clone() })).collect(),
+    }
+}
+
 /// Moves the ends of the paragraphs a vanished mark joined onto `p`'s start past a splice of `range` with `added`
 /// units, or to `exact`, and where each later one's own style starts with them (compat ≤ 14,
 /// [`crate::docx::ParaStyle::joined`]): their ends before, when that moved them.
@@ -808,12 +859,23 @@ impl Step {
                     hint: para_hint(idx, para, 0),
                 })
             }
-            Step::Split { para, at, mut second, kept } => {
+            Step::Split { para, at, mut second, kept, rejoined } => {
                 let slot = idx.para_slot(para).ok_or(StepError::Missing)?;
                 let p = idx.para_mut(doc, para).ok_or(StepError::Missing)?;
                 let len = para_len(p);
                 if at > len {
                     return Err(StepError::OutOfRange);
+                }
+                // The paragraphs joined onto it, apart at the new mark
+                let was = (rejoined.is_some() || !p.joined.is_empty()).then(|| Rejoined::of(p));
+                match rejoined {
+                    Some(r) => r.put(p),
+                    None if !p.joined.is_empty() => {
+                        let (k, rest) = joins_apart(&p.joined, at.0);
+                        second.joined = rest;
+                        p.joined = p.joined[..k].into();
+                    }
+                    None => {}
                 }
                 let tail: Vec<Inline> = if at < len {
                     let k = cut(&mut p.inlines, at, true);
@@ -842,12 +904,12 @@ impl Step {
                 blocks.insert(slot.block + 1, Block::Para(second));
                 idx.replaced_blocks(doc, slot.container, &[]);
                 Ok(Applied {
-                    inverse: Step::Join { first: para, second: second_id },
+                    inverse: Step::Join { first: para, second: second_id, rejoined: was },
                     map: Map::Split { para, at, len, second: second_id },
                     hint: hint_in(idx, slot.container, slot.block, 1),
                 })
             }
-            Step::Join { first, second } => {
+            Step::Join { first, second, rejoined } => {
                 let a = idx.para_slot(first).ok_or(StepError::Missing)?;
                 let b = idx.para_slot(second).ok_or(StepError::Missing)?;
                 if a.container != b.container || b.block != a.block + 1 {
@@ -862,12 +924,23 @@ impl Step {
                     _ => return Err(StepError::Missing),
                 };
                 let at = para_len(p);
+                let was = (rejoined.is_some() || !p.joined.is_empty() || !t.joined.is_empty()).then(|| Rejoined::of(p));
                 let (kept, _) = splice(p, at..at, &Edges::default(), inlines);
+                // The paragraphs joined onto either, joined
+                match rejoined {
+                    Some(r) => r.put(p),
+                    None if was.is_some() => p.joined = joins_together(&p.joined, &p.style.direct, at.0, &t.joined, para_len(p).0),
+                    None => {}
+                }
                 idx.replaced_blocks(doc, a.container, std::slice::from_ref(&tail));
                 idx.replaced_inlines(doc, first, &[], indexed);
                 let Block::Para(tail) = tail else { return Err(StepError::Missing) };
                 let hint = span_hint(idx, a.container, a.block, 2, 1);
-                Ok(Applied { inverse: Step::Split { para: first, at, second: tail, kept }, map: Map::Join { first, second, offset: at }, hint })
+                Ok(Applied {
+                    inverse: Step::Split { para: first, at, second: tail, kept, rejoined: was },
+                    map: Map::Join { first, second, offset: at },
+                    hint,
+                })
             }
             Step::Blocks { container, range, with } => {
                 let blocks = idx.blocks_mut(doc, container).ok_or(StepError::Missing)?;
