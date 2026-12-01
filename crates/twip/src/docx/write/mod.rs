@@ -47,6 +47,8 @@ use super::anchor;
 use super::props::{Border, Jc, ThemeColours, Width};
 use props::{Cx, Props};
 
+#[cfg(test)]
+pub(crate) use generate::canonical;
 pub use generate::{GenerateError, generate, generate_reporting};
 
 /// The edited document as package bytes: the original package when nothing changed; a document read from no package,
@@ -7479,6 +7481,9 @@ pub(crate) fn control_open(cx: &Cx, id: ControlId, c: &Control) -> String {
     }
     let p = &c.props;
     let esc = props::esc;
+    if let Some(x) = &p.custom_xml {
+        return custom_xml_open(w, x);
+    }
     let rest = |name: &str| p.rest.iter().filter(|(n, _)| n == name).map(|(_, x)| x.as_str()).collect::<String>();
     let first = |name: &str| p.rest.iter().find(|(n, _)| n == name).map(|(_, x)| x.as_str());
     // `w:rPr` as read while it is, else as set
@@ -7563,6 +7568,12 @@ pub(crate) fn control_open(cx: &Cx, id: ControlId, c: &Control) -> String {
     let kind = match (&p.kind_xml, &p.kind) {
         (_, ControlKind::DropDown) => list_xml(w, c),
         (Some(x), ControlKind::Other) if c.read().is_some_and(|r| r.kept == p.kept) => x.xml.clone(),
+        // A citation's, a bibliography's or an equation's element as read, else from its kind
+        (Some(x), ControlKind::Other)
+            if matches!(p.kept, Some(super::model::KeptKind::Citation | super::model::KeptKind::Bibliography | super::model::KeptKind::Equation)) =>
+        {
+            x.xml.clone()
+        }
         (x, ControlKind::Other) => {
             p.kept.as_ref().and_then(|k| kept_part_xml(k, w)).or_else(|| x.as_ref().map(|x| x.xml.clone())).unwrap_or_default()
         }
@@ -7615,14 +7626,16 @@ fn list_xml(w: &str, c: &Control) -> String {
     }
 }
 
-/// A building block gallery's (or building block's) kind element in the main namespace's prefix `w`: `None` for the
-/// other kept kinds.
+/// A kept kind's element in the main namespace's prefix `w`: a building block gallery's or a building block's with its
+/// settings, a citation's, a bibliography's or an equation's empty.
 fn kept_part_xml(k: &super::model::KeptKind, w: &str) -> Option<String> {
     let esc = props::esc;
     let (name, gallery, category, unique) = match k {
         super::model::KeptKind::Gallery { gallery, category } => ("docPartList", gallery, category, false),
         super::model::KeptKind::BuildingBlock { gallery, category, unique } => ("docPartObj", gallery, category, *unique),
-        _ => return None,
+        super::model::KeptKind::Citation => return Some(format!("<{w}citation/>")),
+        super::model::KeptKind::Bibliography => return Some(format!("<{w}bibliography/>")),
+        super::model::KeptKind::Equation => return Some(format!("<{w}equation/>")),
     };
     let mut x = format!("<{w}{name}>");
     if let Some(g) = gallery {
@@ -7638,10 +7651,27 @@ fn kept_part_xml(k: &super::model::KeptKind, w: &str) -> Option<String> {
     Some(x)
 }
 
+/// A custom XML element's start markup, from `x`, in the main namespace's prefix `w`: the element and its properties.
+fn custom_xml_open(w: &str, x: &super::model::CustomXml) -> String {
+    let esc = props::esc;
+    let uri = x.uri.as_ref().map_or(String::new(), |u| format!(" {w}uri=\"{}\"", esc(u)));
+    let mut pr = x.placeholder.as_ref().map_or(String::new(), |t| format!("<{w}placeholder {w}val=\"{}\"/>", esc(t)));
+    for a in &x.attrs {
+        let uri = a.uri.as_ref().map_or(String::new(), |u| format!(" {w}uri=\"{}\"", esc(u)));
+        pr.push_str(&format!("<{w}attr{uri} {w}name=\"{}\" {w}val=\"{}\"/>", esc(&a.name), esc(&a.val)));
+    }
+    let pr = if pr.is_empty() { pr } else { format!("<{w}customXmlPr>{pr}</{w}customXmlPr>") };
+    format!("<{w}customXml{uri} {w}element=\"{}\">{pr}", esc(&x.element))
+}
+
 /// The end markup matching [`control_open`].
 pub(crate) fn control_close(cx: &Cx, c: &Control) -> String {
     let w = cx.w.as_str();
-    if c.as_read() { c.close().to_string() } else { format!("</{w}sdtContent></{w}sdt>") }
+    match &c.props.custom_xml {
+        _ if c.as_read() => c.close().to_string(),
+        Some(_) => format!("</{w}customXml>"),
+        None => format!("</{w}sdtContent></{w}sdt>"),
+    }
 }
 
 #[cfg(test)]

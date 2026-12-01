@@ -16,8 +16,7 @@ use std::rc::Rc;
 use super::super::Session;
 use super::super::model::{
     Block, Cell, Columns, Control, ControlId, ControlKind, ControlProps, ControlRun, DataPart, Document, Float, Foreign, FormField, HeaderFooterId,
-    Inline, KeptKind, NoteKind, Origin, ParaStyle, Paragraph, Picture, Raw, ResourceId, Row, Ruby, Run, RunStyle, Section, SectionPage, Table,
-    VMerge,
+    Inline, NoteKind, Origin, ParaStyle, Paragraph, Picture, Raw, ResourceId, Row, Ruby, Run, RunStyle, Section, SectionPage, Table, VMerge,
 };
 use super::super::para_props::ParaDirect;
 use super::super::review::run_in;
@@ -1358,9 +1357,10 @@ fn bare_shape(s: &Shape) -> Shape {
 }
 
 /// `doc`'s content controls unanchored, each written from its typed properties: its kind and the kind's settings, tag,
-/// title, lock, placeholder, data binding, appearance, colour, contents' formatting and number. A picture control
-/// whose picture was filled since reading no longer shows its placeholder; a checkbox's states are in its face's font
-/// where it names none, and it is checked as its face shows, as it is written.
+/// title, lock, placeholder, data binding, appearance, colour, contents' formatting, number and custom XML element;
+/// the markup it keeps as read (its kind element, the settings the typed ones don't hold) declaring the namespaces it
+/// uses. A picture control whose picture was filled since reading no longer shows its placeholder; a checkbox's states
+/// are in its face's font where it names none, and it is checked as its face shows, as it is written.
 fn controls(doc: &Document, cx: &Cx) -> Result<HashMap<ControlId, Control>, GenerateError> {
     let fail = |what| Err(GenerateError::Unsupported(what));
     let filled: Vec<ControlId> = doc.picture_controls().into_iter().filter(|(k, _)| doc.filled.contains(k)).map(|(_, c)| c).collect();
@@ -1378,30 +1378,15 @@ fn controls(doc: &Document, cx: &Cx) -> Result<HashMap<ControlId, Control>, Gene
     let mut out = HashMap::with_capacity(doc.controls.len());
     for (&id, c) in &doc.controls {
         let mut p = c.props.clone();
-        match (&p.kind, &p.kept) {
-            (ControlKind::Other, None) => return fail("a custom XML element"),
-            (ControlKind::Other, Some(KeptKind::Citation | KeptKind::Bibliography | KeptKind::Equation)) => {
-                return fail("a content control kept as read");
-            }
-            _ => {}
+        if let (ControlKind::Other, None, None) = (&p.kind, &p.kept, &p.custom_xml) {
+            return fail("a content control of no kind");
         }
-        // The settings the writer keeps as read: those it writes from their typed value aside, none.
-        const TYPED: [&str; 7] = ["rPr", "id", "placeholder", "temporary", "dataBinding", "appearance", "color"];
-        if p.rest.iter().any(|(n, _)| !TYPED.contains(&n.as_str())) {
-            return fail("a content control property kept as read");
-        }
-        p.rest.clear();
-        // The kind's element as read, while it is the one its typed settings write.
-        if let Some(k) = p.kind_xml.take() {
-            let typed = super::control_open(cx, id, &Control::new(ControlProps { kind_xml: None, ..p.clone() }));
-            if k.kind != p.kind || !typed.contains(&k.xml) {
-                return fail("a content control's kind kept as read");
-            }
-        }
+        // The settings it keeps as read but those the writer writes from their typed value, and its kind's element,
+        // each declaring the bindings it uses
+        p.rest.retain(|(n, _)| !TYPED_SETTINGS.contains(&n.as_str()));
+        let bindings = p.kept_bindings.clone();
+        p.kept_xml_mut().for_each(|x| *x = declaring(x, &bindings));
         if let Some(r) = &p.run {
-            if r.props.foreign.is_some() {
-                return fail("a content control's formatting kept as read");
-            }
             let xml = crate::docx::char_props::serialize(&r.props, &Default::default(), &colours, cx);
             p.run = Some(ControlRun { props: r.props.clone(), xml: xml.into() });
         }
@@ -1417,6 +1402,47 @@ fn controls(doc: &Document, cx: &Cx) -> Result<HashMap<ControlId, Control>, Gene
         out.insert(id, Control::new(p));
     }
     Ok(out)
+}
+
+/// The content control settings the writer writes from their typed value (`w:rPr`, `w:id`, `w:placeholder`,
+/// `w:temporary`, `w:dataBinding`, `w15:appearance`, `w15:color`), by local name.
+const TYPED_SETTINGS: [&str; 7] = ["rPr", "id", "placeholder", "temporary", "dataBinding", "appearance", "color"];
+
+/// Element `x`, markup kept as read, declaring on its start tag each of `bindings` (prefix, empty for the default
+/// namespace, and URI) but the main namespace's in `w:`, which every part's root binds.
+fn declaring(x: &str, bindings: &[(Rc<str>, Rc<str>)]) -> String {
+    let main = |(p, u): &(Rc<str>, Rc<str>)| &**p == "w" && &**u == crate::docx::xml::W;
+    let decls: Vec<(String, String)> =
+        bindings.iter().filter(|b| !main(b) && !crate::docx::binding::declares(x, &b.0)).map(|(p, u)| (p.to_string(), u.to_string())).collect();
+    let f = Foreign { format: crate::docx::foreign::DOCX, payload: x.into(), bindings: bindings.into(), package_bound: false, equation: false };
+    crate::docx::foreign::declaring(&f, &decls).map_or_else(|| x.to_string(), |f| f.payload.to_string())
+}
+
+/// Markup kept as read in its canonical form, `bindings` binding what it uses undeclared: each element and attribute
+/// by its expanded name, attributes in name order, and text; `None` when it doesn't parse.
+pub(crate) fn canonical(x: &str, bindings: &[(Rc<str>, Rc<str>)]) -> Option<String> {
+    use std::fmt::Write;
+    let mut root = String::from("<r");
+    for (p, u) in bindings {
+        let decl = if p.is_empty() { "xmlns".to_string() } else { format!("xmlns:{p}") };
+        let _ = write!(root, " {decl}=\"{}\"", super::props::esc(u));
+    }
+    let wrapped = format!("{root}>{x}</r>");
+    let dom = roxmltree::Document::parse(&wrapped).ok()?;
+    let mut out = String::new();
+    // In document order, each node by its depth
+    for n in dom.root_element().descendants().skip(1) {
+        let depth = n.ancestors().count();
+        let name = |ns: Option<&str>, l: &str| format!("{{{}}}{l}", ns.unwrap_or(""));
+        if n.is_element() {
+            let mut attrs: Vec<String> = n.attributes().map(|a| format!("{}={:?}", name(a.namespace(), a.name()), a.value())).collect();
+            attrs.sort();
+            let _ = write!(out, "{depth}<{} {}>", name(n.tag_name().namespace(), n.tag_name().name()), attrs.join(" "));
+        } else if n.is_text() {
+            let _ = write!(out, "{depth}{:?}", n.text().unwrap_or(""));
+        }
+    }
+    Some(out)
 }
 
 /// The content controls of `blocks` in document order, at each place one starts, ends or holds: a table's, its rows'
@@ -1449,7 +1475,7 @@ fn control_places(blocks: &[Block], out: &mut Vec<ControlId>) {
 }
 
 /// The content controls in `back`, the package written, are `out`'s, at the same places in every story: one for one, with the same
-/// typed properties (the number one is given when it had none aside).
+/// typed properties (the number one is given when it had none aside) and the same markup kept as read.
 fn controls_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
     let (mut a, mut b) = (Vec::new(), Vec::new());
     every_story(out).into_iter().for_each(|s| control_places(s, &mut a));
@@ -1459,7 +1485,11 @@ fn controls_read_back(out: &Document, back: &Document) -> Result<(), GenerateErr
     let same = a.len() == b.len()
         && a.iter().zip(&b).all(|(x, y)| *to.entry(*x).or_insert(*y) == *y && *from.entry(*y).or_insert(*x) == *x)
         && to.iter().all(|(x, y)| match (out.controls.get(x), back.controls.get(y)) {
-            (Some(c), Some(d)) => bare_control(&c.props, c.props.id.is_none()) == bare_control(&d.props, c.props.id.is_none()),
+            (Some(c), Some(d)) => {
+                let kind = c.props.kind_xml.is_some();
+                bare_control(&c.props, c.props.id.is_none()) == bare_control(&d.props, c.props.id.is_none())
+                    && kept_xml(&c.props, kind) == kept_xml(&d.props, kind)
+            }
             _ => false,
         });
     if !same {
@@ -1468,11 +1498,22 @@ fn controls_read_back(out: &Document, back: &Document) -> Result<(), GenerateErr
     Ok(())
 }
 
+/// What a control keeps as read in canonical form: its kind element with the kind it was read as (when `kind`: one
+/// the writer writes from its typed settings aside), and its other settings but those the writer writes from their
+/// typed value, by name.
+fn kept_xml(p: &ControlProps, kind: bool) -> (Option<(ControlKind, Option<String>)>, Vec<(&str, Option<String>)>) {
+    let b = &p.kept_bindings;
+    let kind = p.kind_xml.as_ref().filter(|_| kind).map(|k| (k.kind.clone(), canonical(&k.xml, b)));
+    let rest = p.rest.iter().filter(|(n, _)| !TYPED_SETTINGS.contains(&n.as_str())).map(|(n, x)| (n.as_str(), canonical(x, b))).collect();
+    (kind, rest)
+}
+
 /// A control's typed properties: what it keeps as read, and its number when `numbered` (the writer gives one), aside.
 fn bare_control(p: &ControlProps, numbered: bool) -> ControlProps {
     ControlProps {
         kind_xml: None,
         rest: Vec::new(),
+        kept_bindings: Rc::default(),
         id: if numbered { None } else { p.id },
         run: p.run.as_ref().map(|r| ControlRun { props: r.props.clone(), xml: "".into() }),
         ..p.clone()

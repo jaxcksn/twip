@@ -2960,8 +2960,11 @@ impl Reader {
     /// the markup around its content.
     fn control(&mut self, n: Node) -> ControlId {
         let xml = n.document().input_text();
-        let (content, props) =
-            if is_w(n, "sdt") { (child(n, "sdtContent"), control_props(child(n, "sdtPr"), xml)) } else { (Some(n), ControlProps::default()) };
+        let (content, props) = if is_w(n, "sdt") {
+            (child(n, "sdtContent"), control_props(child(n, "sdtPr"), xml))
+        } else {
+            (Some(n), ControlProps { custom_xml: Some(Box::new(custom_xml(n))), ..ControlProps::default() })
+        };
         let r = n.range();
         // Everything before the content's children, and everything after them.
         let (open, close, end) = match content {
@@ -4205,8 +4208,15 @@ fn control_props(pr: Option<Node>, xml: &str) -> ControlProps {
         return p;
     };
     let mut kind = None;
+    // The bindings the children kept as read use undeclared, each once
+    let mut bindings: Vec<(Rc<str>, Rc<str>)> = Vec::new();
     for c in pr.children().filter(|c| c.is_element()) {
         let raw = || xml[c.range()].to_string();
+        for b in super::foreign::read(xml[c.range()].into(), c.descendants(), false).bindings.iter() {
+            if !bindings.iter().any(|(p, _)| *p == b.0) {
+                bindings.push(b.clone());
+            }
+        }
         let name = c.tag_name().name();
         // An extension's, kept by its expanded name
         if let Some(ns) = c.tag_name().namespace().filter(|ns| ![W, W14, W15].contains(ns)) {
@@ -4316,7 +4326,28 @@ fn control_props(pr: Option<Node>, xml: &str) -> ControlProps {
     }
     p.kind_xml = (!x.is_empty()).then(|| KindXml { xml: x, kind: k.clone() });
     p.kind = k;
+    p.kept_bindings = bindings.into();
     p
+}
+
+/// A `w:customXml`'s element: its namespace and name, and its properties' placeholder and attributes.
+fn custom_xml(n: Node) -> CustomXml {
+    let pr = child(n, "customXmlPr");
+    let attrs = pr
+        .into_iter()
+        .flat_map(|p| children(p, "attr"))
+        .map(|a| CustomXmlAttr {
+            uri: attr(a, "uri").map(str::to_string),
+            name: attr(a, "name").unwrap_or_default().to_string(),
+            val: attr(a, "val").unwrap_or_default().to_string(),
+        })
+        .collect();
+    CustomXml {
+        uri: attr(n, "uri").map(str::to_string),
+        element: attr(n, "element").unwrap_or_default().to_string(),
+        placeholder: pr.and_then(|p| child(p, "placeholder")).and_then(val).map(str::to_string),
+        attrs,
+    }
 }
 
 /// The custom XML parts the main part relates to, in relationship order. A part that isn't well-formed
