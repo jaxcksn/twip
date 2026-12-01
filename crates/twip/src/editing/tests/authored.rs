@@ -3873,6 +3873,20 @@ fn word_art_in_line_generates_from_its_markup() {
     assert_eq!(art(back.document()), held);
 }
 
+/// Generated, an inline shape holding text reads back as the same shape with the same story, laid out alike: the
+/// story's id is an identity reading gives afresh.
+#[test]
+fn an_inline_shape_with_text_generates_a_package_that_reads_back_the_same() {
+    let mut e = fixture("docx-feature-showcase.docx");
+    let inline_text = |d: &crate::docx::Document| {
+        all_paras(&d.sections[0].blocks).iter().flat_map(|p| &p.inlines).filter(|i| matches!(i, Inline::Picture(p, _) if p.text.is_some())).count()
+    };
+    assert!(inline_text(e.document()) > 0, "an inline shape with text");
+    let mut back = Editor::open(&crate::docx::write::generate(e.document()).expect("generates"), fonts()).expect("reads back");
+    assert_eq!(inline_text(back.document()), inline_text(e.document()), "the same shapes with text");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+}
+
 /// Generated, a document's font table reads back as it was: each family's class, pitch, PANOSE classification and
 /// character set, and so the generic families its runs fall back to.
 #[test]

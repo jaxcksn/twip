@@ -743,7 +743,8 @@ pub struct Picture {
     /// An inline shape's text (`wps:txbx`): its story, edited as a text box's (`StoryId::TextBox` of its id).
     pub text: Option<Box<InlineText>>,
     /// A picture read from VML: its markup, kept as the adapter that read it read it, for that adapter to write it as
-    /// VML again with what the model holds of it where its drawing says what DrawingML can't (a text path).
+    /// VML again with what the model holds of it where its drawing says what DrawingML can't (a text path) or it holds
+    /// a story (its box as VML says it).
     pub markup: Option<Rc<crate::foreign::Foreign>>,
     /// Where it was read from (its run child as read; editable reads only): a copy pasted into the part it came from is
     /// written from it.
