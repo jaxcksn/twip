@@ -6,13 +6,13 @@ use std::rc::Rc;
 use super::definitions::Definitions;
 use super::list_xml::{format_name, jc_name, legacy_of, suffix_name};
 use super::model::ListLabel;
-use super::model::{ListId, ListJc, ListRef, ParaStyle};
+use super::model::{Compat, JoinedPart, ListId, ListJc, ListRef, ParaStyle};
 use super::para_props::ParaDirect;
 use super::review::ParaChange;
 use super::write::props::Cx;
 use crate::docx::para_props::ParaXml;
 use crate::format::cascade::{Cascade, ParaCascade, TableRegion};
-use crate::format::resolve::para_style;
+use crate::format::resolve::{joined_style, para_style};
 use crate::format::{CharProps, ListChoice, ListLevel, ParaProps};
 
 /// The size (points) a `w:pPr`'s mark sets, from its `w:rPr`.
@@ -145,6 +145,43 @@ pub fn with(res: &Definitions, direct: ParaDirect, mark_size: Option<f64>, regio
     let mut r = resolve(res, direct.get(), mark_size, region);
     r.style.direct = direct;
     r
+}
+
+/// A paragraph vanished marks joined onto as reading joins them: `parts` (the paragraphs joined onto its start, each
+/// resolved by `resolve`) then its own (`last`), `len` units long, in a document of `compat`: the joined style
+/// ([`crate::format::resolve::joined_style`]), and each part's first unit with the base its runs resolve over.
+pub fn joined(
+    parts: &[JoinedPart],
+    last: Resolved,
+    len: u32,
+    compat: Compat,
+    mut resolve: impl FnMut(&JoinedPart) -> Resolved,
+) -> (ParaStyle, Vec<(u32, CharProps)>) {
+    let (legacy, generic) = (compat == Compat::Legacy, compat == Compat::Generic);
+    let mut bases = Vec::with_capacity(parts.len() + 1);
+    let (mut joined, mut spec): (Option<Rc<ParaStyle>>, Option<Rc<ParaStyle>>) = (None, None);
+    let mut start = 0;
+    for part in parts {
+        let r = resolve(part);
+        let taken = spec.take();
+        let style = match joined.take() {
+            None => Rc::new(r.style),
+            Some(first) => Rc::new(joined_style(&first, &Rc::new(r.style), start, taken.as_deref(), legacy)),
+        };
+        // A style separator on empty paragraphs: the first one's alignment and indents for the next.
+        if part.spec_vanish && part.end == 0 && generic {
+            spec = Some(taken.unwrap_or_else(|| style.clone()));
+        }
+        bases.push((start.min(len), r.base));
+        start = part.end;
+        joined = Some(style);
+    }
+    let style = match joined {
+        Some(first) => joined_style(&first, &Rc::new(last.style), start, spec.as_deref(), legacy),
+        None => last.style,
+    };
+    bases.push((start.min(len), last.base));
+    (style, bases)
 }
 
 /// Authored paragraph properties `d` as the `w:pPr` written in the part `cx` describes, a theme colour's value as

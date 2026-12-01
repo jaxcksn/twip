@@ -973,6 +973,7 @@ impl Editor {
                         id: crate::docx::next_para_id(),
                         div: None,
                         controls: Vec::new(),
+                        joined: Default::default(),
                     }));
                 }
                 HBlock::Table { cols, rows } => {

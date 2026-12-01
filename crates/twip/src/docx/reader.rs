@@ -1821,7 +1821,7 @@ impl Reader {
             Some(s) => self.read_sect(s),
             None => self.default_sect(),
         };
-        if let Some(p) = self.pending_hidden.take() {
+        if let Some(p) = self.take_hidden() {
             blocks.push(Block::Para(p));
         }
         let at = last.map_or_else(|| story_end(body), |s| s.range().start..s.range().start);
@@ -1836,6 +1836,15 @@ impl Reader {
         sections
     }
 
+    /// The paragraph whose vanished mark is pending with nothing after it to join: its own mark the last of its joins.
+    fn take_hidden(&mut self) -> Option<Paragraph> {
+        let mut p = self.pending_hidden.take()?;
+        if let Some((last, before)) = p.joined.split_last() {
+            p.joined = before.iter().cloned().chain([JoinedPart { own: true, ..last.clone() }]).collect();
+        }
+        Some(p)
+    }
+
     /// A story that doesn't end with a paragraph (empty, or ending with a table) ends with an empty one, its source
     /// `at` ([`ParaSrc::closing`]).
     fn close_story(&mut self, blocks: &mut Vec<Block>, at: std::ops::Range<usize>) {
@@ -1845,7 +1854,7 @@ impl Reader {
         let r = para_xml::resolve(&self.res, &Default::default(), None, None);
         let mark = self.typed_run(&Base::new(r.base), RunDirect::default(), false);
         let origin = if self.record {
-            Origin::new(ParaSrc { ranges: vec![at], segs: Vec::new(), simple: Vec::new(), lossy: false, closing: true, joined: Vec::new() })
+            Origin::new(ParaSrc { ranges: vec![at], segs: Vec::new(), simple: Vec::new(), lossy: false, closing: true })
         } else {
             Origin::NONE
         };
@@ -1858,6 +1867,7 @@ impl Reader {
             id: next_para_id(),
             div: None,
             controls: Vec::new(),
+            joined: Default::default(),
         }));
     }
 
@@ -1901,7 +1911,7 @@ impl Reader {
 
     fn read_blocks(&mut self, container: Node, pkg: &mut Package, table: Option<&TableCtx>) -> Vec<Block> {
         let mut out: Vec<Block> = self.walk_blocks(container, pkg, table).into_iter().filter_map(|(b, _)| b).collect();
-        if let Some(p) = self.pending_hidden.take() {
+        if let Some(p) = self.take_hidden() {
             out.push(Block::Para(p));
         }
         out
@@ -1926,7 +1936,7 @@ impl Reader {
                 self.uncounted = false;
                 out.push((para.map(Block::Para), sect));
             } else if is_w(n, "tbl") {
-                if let Some(p) = self.pending_hidden.take() {
+                if let Some(p) = self.take_hidden() {
                     out.push((Some(Block::Para(p)), None));
                 }
                 // Tables with nothing between them are one table.
@@ -1994,7 +2004,7 @@ impl Reader {
     #[inline(never)]
     fn alt_chunk<'a, 'i>(&mut self, n: Node<'a, 'i>, pkg: &mut Package, out: &mut Vec<(Option<Block>, Option<Node<'a, 'i>>)>) {
         if let Some(p) = self.alt_chunk_para(n, pkg) {
-            if let Some(h) = self.pending_hidden.take() {
+            if let Some(h) = self.take_hidden() {
                 out.push((Some(Block::Para(h)), None));
             }
             out.push((Some(Block::Para(p)), None));
@@ -2055,11 +2065,21 @@ impl Reader {
         let mark = self.typed_run(&Base::new(r.base), RunDirect::default(), false);
         // Written from the model in its place once it holds the content; kept as read while it doesn't.
         let origin = if self.record {
-            Origin::new(ParaSrc { ranges: vec![n.range()], segs: Vec::new(), simple: Vec::new(), lossy: true, closing: false, joined: Vec::new() })
+            Origin::new(ParaSrc { ranges: vec![n.range()], segs: Vec::new(), simple: Vec::new(), lossy: true, closing: false })
         } else {
             Origin::NONE
         };
-        Some(Paragraph { style: Rc::new(r.style), mark, list: None, inlines: Vec::new(), origin, id, div: None, controls: Vec::new() })
+        Some(Paragraph {
+            style: Rc::new(r.style),
+            mark,
+            list: None,
+            inlines: Vec::new(),
+            origin,
+            id,
+            div: None,
+            controls: Vec::new(),
+            joined: Default::default(),
+        })
     }
 
     /// The documents `w:altChunk`s import ([`Reader::alt_docs`]): each part read once, from this package's budget,
@@ -2444,12 +2464,18 @@ impl Reader {
         self.para_no = outer_para;
         let (segs, lossy, simple) =
             (std::mem::replace(&mut self.segs, outer.0), std::mem::replace(&mut self.lossy, outer.1), std::mem::replace(&mut self.simple, outer.2));
-        let origin = if self.record {
-            Origin::new(ParaSrc { ranges: vec![n.range()], segs, simple, lossy, closing: false, joined: Vec::new() })
-        } else {
-            Origin::NONE
+        let origin = if self.record { Origin::new(ParaSrc { ranges: vec![n.range()], segs, simple, lossy, closing: false }) } else { Origin::NONE };
+        let para = Paragraph {
+            style: para_style,
+            mark: mark.clone(),
+            list,
+            inlines,
+            origin,
+            id: next_para_id(),
+            div: None,
+            controls: Vec::new(),
+            joined: Default::default(),
         };
-        let para = Paragraph { style: para_style, mark: mark.clone(), list, inlines, origin, id: next_para_id(), div: None, controls: Vec::new() };
 
         let spec = self.pending_spec.take();
         let mut para = match self.pending_hidden.take() {
@@ -2474,7 +2500,6 @@ impl Reader {
                         simple: [a.simple.clone(), b.simple.clone()].concat(),
                         lossy: a.lossy || b.lossy,
                         closing: false,
-                        joined: [a.joined.clone(), b.joined.clone()].concat(),
                     }),
                     _ if prev.origin.is_some() => prev.origin,
                     _ => para.origin,
@@ -2489,6 +2514,7 @@ impl Reader {
                     id: prev.id,
                     div: None,
                     controls: para.controls,
+                    joined: prev.joined,
                 }
             }
             None => para,
@@ -2500,10 +2526,9 @@ impl Reader {
                 self.pending_spec = Some(spec.unwrap_or_else(|| para.style.clone()));
             }
             let end = para.inlines.iter().map(Inline::units).sum::<usize>() as u32;
-            if let Some(src) = para.src() {
-                let mut src = src.clone();
-                src.joined.push(JoinedPart { end, ppr: para.style.direct.clone(), spec_vanish });
-                para.origin = Origin::new(src);
+            if self.record {
+                let part = JoinedPart { end, ppr: para.style.direct.clone(), spec_vanish, own: false };
+                para.joined = para.joined.iter().cloned().chain([part]).collect();
             }
             para.mark = mark;
             self.pending_hidden = Some(para);

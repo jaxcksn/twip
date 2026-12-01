@@ -214,6 +214,7 @@ impl Editor {
             id: pid,
             div: None,
             controls: Vec::new(),
+            joined: Default::default(),
         };
         if self.step(&mut tx, Step::Note { kind, id, blocks: Some(vec![Block::Para(note)]) }).is_err() {
             self.abort(tx);

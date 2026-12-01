@@ -1,6 +1,5 @@
 //! Character and paragraph formatting
 
-use crate::docx::origin::ParagraphOrigin;
 use crate::docx::origin::RubyOrigin;
 use crate::docx::style_xml::StylesPart;
 use std::collections::HashMap;
@@ -16,7 +15,6 @@ use crate::docx::write::props::Cx;
 use crate::docx::{Inline, ParaStyle, Row, Ruby, Run, RunStyle, Table};
 use crate::font::Fonts;
 use crate::format::cascade::TableRegion;
-use crate::format::resolve::joined_style;
 use crate::layout::{ParaId, Unit};
 
 use super::commands::Outcome;
@@ -542,29 +540,9 @@ impl Editor {
             let style = crate::docx::para_xml::again(res, &p.style, last.style, region.as_ref(), cx);
             return Some(Again { style, bases: vec![(0, last.base)] });
         }
-        let compat = res.cascade().rules.compat;
-        let (legacy, generic) = (compat == Compat::Legacy, compat == Compat::Generic);
         let len = super::step::para_len(p).0;
-        let mut bases = Vec::with_capacity(parts.len() + 1);
-        let (mut joined, mut spec): (Option<Rc<ParaStyle>>, Option<Rc<ParaStyle>>) = (None, None);
-        let mut start = 0;
-        for part in parts {
-            let r = crate::docx::para_xml::of(res, &part.ppr, region.as_ref(), cx);
-            let taken = spec.take();
-            let style = match joined.take() {
-                None => Rc::new(r.style),
-                Some(first) => Rc::new(joined_style(&first, &Rc::new(r.style), start, taken.as_deref(), legacy)),
-            };
-            // A style separator on empty paragraphs: the first one's alignment and indents for the next.
-            if part.spec_vanish && part.end == 0 && generic {
-                spec = Some(taken.unwrap_or_else(|| style.clone()));
-            }
-            bases.push((start.min(len), r.base));
-            start = part.end;
-            joined = Some(style);
-        }
-        let style = joined_style(joined.as_ref()?, &Rc::new(last.style), start, spec.as_deref(), legacy);
-        bases.push((start.min(len), last.base));
+        let compat = res.cascade().rules.compat;
+        let (style, bases) = para_xml::joined(parts, last, len, compat, |part| para_xml::of(res, &part.ppr, region.as_ref(), cx));
         Some(Again { style: crate::docx::para_xml::again(res, &p.style, style, region.as_ref(), cx), bases })
     }
 

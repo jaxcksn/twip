@@ -229,6 +229,7 @@ impl Editor {
             id: crate::docx::next_para_id(),
             div: None,
             controls: Vec::new(),
+            joined: Default::default(),
         };
         Some(crate::docx::frames::float(vec![para], self.doc.settings.compat() == crate::docx::Compat::Legacy))
     }

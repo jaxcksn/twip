@@ -190,6 +190,7 @@ impl Joined {
             id: last.id,
             div: last.div.clone(),
             controls: last.controls.clone(),
+            joined: Default::default(),
         };
         Some(Joined { para, map: Rc::new(JoinMap { first: ParaId(first.id), rest: rest.into() }) })
     }
