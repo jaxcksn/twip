@@ -1,20 +1,5 @@
 //! File > New: an empty document package.
 
-thread_local! {
-    static FROM_PACKAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Whether a session's blank document on this thread is [`blank_docx`] read instead of
-/// [`crate::docx::Document::new`]: the earlier route, kept while both are checked against the contract scripts.
-pub fn read_blank_package(on: bool) {
-    FROM_PACKAGE.set(on);
-}
-
-/// Whether [`read_blank_package`] is on for this thread.
-pub fn reads_blank_package() -> bool {
-    FROM_PACKAGE.get()
-}
-
 /// An empty US Letter document (File > New): a complete package, so it saves as a file Word opens, with Word's
 /// default Normal style (Calibri 11 pt, 8 pt after, 1.08 lines).
 pub fn blank_docx() -> Vec<u8> {
