@@ -912,18 +912,6 @@ fn run(script: &Value) -> Step {
 
 #[test]
 fn contract_scripts() {
-    scripts();
-}
-
-/// The scripts with a blank start on the earlier route: the blank package read.
-#[test]
-fn contract_scripts_starting_from_the_blank_package() {
-    twip::internal::docx::blank::read_blank_package(true);
-    scripts();
-}
-
-/// Runs every script; fails naming each that fails, and each `pending.txt` lists that passes.
-fn scripts() {
     let dir = root().join("tests/contract");
     let pending: Vec<String> = std::fs::read_to_string(dir.join("pending.txt"))
         .unwrap_or_default()

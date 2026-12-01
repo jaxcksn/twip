@@ -111,14 +111,9 @@ pub struct OpenToken {
     warnings: Vec<Warning>,
 }
 
-/// A blank document's editor: a new document, or the blank package read where
-/// [`crate::docx::blank::read_blank_package`] asks for it.
+/// A blank document's editor: a new document.
 pub(super) fn blank(fonts: &FontLibrary) -> Editor {
-    if !crate::docx::blank::reads_blank_package() {
-        return Editor::with_document(crate::docx::Document::new(), &fonts.fonts());
-    }
-    let (document, docx) = crate::docx::read_editable(&crate::docx::blank::blank_docx()).expect("the blank document always reads");
-    Editor::with_session(document, docx, &fonts.fonts())
+    Editor::with_document(crate::docx::Document::new(), &fonts.fonts())
 }
 
 impl Session {
