@@ -602,7 +602,7 @@ mod tests {
         f.wrap = FloatWrap::Tight;
         f.poly = Some([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].into_iter().collect());
         let xfrm = crate::drawing::Xfrm { rot: crate::drawing::units::Angle(90 * 60000), ..Default::default() };
-        let kind = crate::drawing::ShapeKind::Raw(crate::drawing::RawGraphic { uri: String::new() });
+        let kind = crate::drawing::ShapeKind::Raw(crate::drawing::RawGraphic { uri: String::new(), data: None });
         f.shape = Some(Box::new(crate::drawing::Shape { nv: Default::default(), xfrm, kind, spans: Default::default() }));
         let p = Placed::new((0, 0, 0), ParaId(1), &Rc::new(f), 72.0, 72.0, 100.0);
         let c = p.contour.expect("a contour");
@@ -615,7 +615,7 @@ mod tests {
     fn a_vertical_flip_mirrors_the_polygon_top_to_bottom() {
         let mut f = (*polygon(FloatWrap::Tight, &[(0.0, 0.0), (0.0, 21600.0), (21600.0, 21600.0)], [0.0; 4]).float).clone();
         let xfrm = crate::drawing::Xfrm { flip_v: true, ..Default::default() };
-        let kind = crate::drawing::ShapeKind::Raw(crate::drawing::RawGraphic { uri: String::new() });
+        let kind = crate::drawing::ShapeKind::Raw(crate::drawing::RawGraphic { uri: String::new(), data: None });
         f.shape = Some(Box::new(crate::drawing::Shape { nv: Default::default(), xfrm, kind, spans: Default::default() }));
         let p = Placed::new((0, 0, 0), ParaId(1), &Rc::new(f), 72.0, 72.0, 100.0);
         // Mirrored, the triangle is widest along its top.

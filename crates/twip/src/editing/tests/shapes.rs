@@ -1172,3 +1172,39 @@ fn a_shapes_warp_and_effects_not_drawn_stay_as_its_text_and_effects_change() {
     let sp = shape_by_id(&again, floats(&again)[0]).shape.and_then(|s| s.sp().cloned()).expect("a shape");
     assert_eq!((sp.body.anchor, sp.effects.and_then(|x| x.blur)), (crate::drawing::text::VAnchor::Bottom, Some(crate::drawing::units::Emu(25400))));
 }
+
+#[test]
+fn a_chart_grouped_with_a_shape_saves_in_the_group() {
+    const C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+    let star = sp(0, 0, 100, 100, "star5", "", "FF0000");
+    let chart = anchor(260, 340, 100, 60, 2, false, 6, &format!(r#"<c:chart xmlns:c="{C}" r:id="rId9"/>"#))
+        .replace("http://schemas.microsoft.com/office/word/2010/wordprocessingShape", C);
+    let body = format!("<w:p><w:r><w:t>Text</w:t></w:r>{}{chart}</w:p>", anchor(100, 300, 100, 100, 1, false, 5, &star));
+    let mut e = editor(&body);
+    let [a, b] = floats(&e)[..] else { panic!("two floats") };
+    for (f, extend) in [(a, false), (b, true)] {
+        let select = serde_json::json!({ "type": "selectObject", "object": { "float": f.to_string() }, "extend": extend });
+        e.execute(serde_json::from_value(select).expect("a command"), fonts());
+    }
+    assert!(matches!(e.group_objects(fonts()), super::super::Outcome::Changed(_)));
+    let data = |e: &Editor| {
+        let s = shape_of(e);
+        let g = s.group().expect("a group");
+        g.children
+            .iter()
+            .filter_map(|c| match &c.kind {
+                crate::drawing::ShapeKind::Raw(r) => {
+                    r.data.as_ref().map(|d| (d.uri.to_string(), d.content.iter().map(|k| k.payload.to_string()).collect::<Vec<_>>()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let held = data(&e);
+    assert_eq!(
+        held,
+        [(C.to_string(), vec![r#"<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId9"/>"#.to_string()])]
+    );
+    let again = Editor::open(&crate::docx::write::save(e.document(), e.docx()).expect("saves"), fonts()).expect("reopens");
+    assert_eq!(data(&again), held, "the chart in the group");
+}

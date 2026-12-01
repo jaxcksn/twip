@@ -210,7 +210,7 @@ fn group(n: Node, canvas: bool, ctx: &mut Ctx) -> Shape {
     let spans = Spans { shape: Some(n.range()), sp_pr: gp.map(|p| p.range()), xfrm: x.map(|e| e.range()), ..Spans::default() };
     let nv = nv_of(named(n, "cNvPr"));
     if children.is_empty() {
-        return Shape { nv, xfrm, kind: ShapeKind::Raw(RawGraphic { uri: "group".into() }), spans: Origin::new(spans) };
+        return Shape { nv, xfrm, kind: ShapeKind::Raw(RawGraphic { uri: "group".into(), data: None }), spans: Origin::new(spans) };
     }
     Shape { nv, xfrm, kind: ShapeKind::Group(GroupShape { child_off, child_ext, fill, children, canvas }), spans: Origin::new(spans) }
 }
@@ -226,7 +226,7 @@ fn child(c: Node, ctx: &mut Ctx) -> Option<Shape> {
             Shape {
                 nv: nv_of(named(c, "cNvPr")),
                 xfrm,
-                kind: ShapeKind::Raw(RawGraphic { uri: "graphicFrame".into() }),
+                kind: ShapeKind::Raw(RawGraphic { uri: "graphicFrame".into(), data: graphic_data(c) }),
                 spans: Origin::new(Spans { shape: Some(c.range()), ..Spans::default() }),
             }
         }
@@ -250,11 +250,11 @@ pub fn read(item: Node, ctx: &mut Ctx) -> Shape {
             "wpc" => group(b, true, ctx),
             "relIds" => {
                 let dm = b.attribute((R, "dm")).unwrap_or("");
-                ctx.source.diagram(dm).unwrap_or_else(|| raw(&uri, b))
+                ctx.source.diagram(dm).unwrap_or_else(|| raw(&uri, b, item))
             }
-            _ => raw(&uri, b),
+            _ => raw(&uri, b, item),
         },
-        None => raw(&uri, item),
+        None => raw(&uri, item, item),
     };
     s.xfrm.ext = ext;
     s.xfrm.off = [Emu(0); 2];
@@ -264,13 +264,25 @@ pub fn read(item: Node, ctx: &mut Ctx) -> Shape {
     s
 }
 
-fn raw(uri: &str, n: Node) -> Shape {
+/// A graphic the model doesn't hold, read at `n` in the drawing `item`: kept with its graphic data.
+fn raw(uri: &str, n: Node, item: Node) -> Shape {
     Shape {
         nv: NonVisual::default(),
         xfrm: Xfrm::default(),
-        kind: ShapeKind::Raw(RawGraphic { uri: uri.to_string() }),
+        kind: ShapeKind::Raw(RawGraphic { uri: uri.to_string(), data: graphic_data(item) }),
         spans: Origin::new(Spans { shape: Some(n.range()), ..Spans::default() }),
     }
+}
+
+/// The first `a:graphicData` in `n` (a drawing or a graphic frame): its URI and its content, each element as read.
+fn graphic_data(n: Node) -> Option<crate::drawing::GraphicData> {
+    let d = n.descendants().find(|d| d.is_element() && d.tag_name().name() == "graphicData" && d.tag_name().namespace() == Some(A))?;
+    let content = d
+        .children()
+        .filter(Node::is_element)
+        .map(|c| crate::docx::foreign::read(c.document().input_text()[c.range()].into(), c.descendants(), false))
+        .collect();
+    Some(crate::drawing::GraphicData { uri: d.attribute("uri").unwrap_or("").into(), content })
 }
 
 pub fn diagram_drawing(xml: &str, ctx: &mut Ctx) -> Option<Shape> {

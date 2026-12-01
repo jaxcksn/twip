@@ -155,6 +155,18 @@ pub struct GroupShape<S = ()> {
 pub struct RawGraphic {
     /// What it is: its graphic data's URI, or the element it is.
     pub uri: String,
+    /// Its graphic data, for the adapter that read it to write again; `None` for a group without shapes or a graphic
+    /// without data.
+    pub data: Option<GraphicData>,
+}
+
+/// A graphic's data the model doesn't hold, kept as the adapter that read it read it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GraphicData {
+    /// What kind of graphic it holds (`a:graphicData`'s URI).
+    pub uri: Rc<str>,
+    /// What it holds, as read.
+    pub content: Rc<[crate::foreign::Foreign]>,
 }
 
 /// What a shape is.

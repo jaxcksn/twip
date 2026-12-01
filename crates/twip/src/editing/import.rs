@@ -107,7 +107,8 @@ fn each_block(blocks: &mut [Block], f: &mut dyn FnMut(&mut Block)) {
 }
 
 /// Foreign content in `blocks` and the bodies `refs` holds that refers to the package it was read from (a
-/// relationship, a package-scoped id) taken out: it names nothing in another document. How many went.
+/// relationship, a package-scoped id) taken out, and what their drawings keep as read that does: it names nothing in
+/// another document. How many went.
 pub(super) fn drop_package_bound(blocks: &mut [Block], refs: &mut Refs) -> usize {
     let mut gone = 0;
     each_block_of(blocks, refs, &mut |b| {
@@ -115,6 +116,14 @@ pub(super) fn drop_package_bound(blocks: &mut [Block], refs: &mut Refs) -> usize
             let before = p.inlines.len();
             p.inlines.retain(|i| !matches!(i, Inline::Foreign(f) if f.package_bound));
             gone += before - p.inlines.len();
+            for i in &mut p.inlines {
+                let shape = match i {
+                    Inline::Picture(pic, _) => pic.shape.as_deref_mut(),
+                    Inline::Float(f, _) => f.shape.as_deref_mut(),
+                    _ => None,
+                };
+                gone += shape.map_or(0, |s| crate::docx::drawing::unbound(s).len());
+            }
         }
     });
     gone
