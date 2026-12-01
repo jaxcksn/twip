@@ -2409,3 +2409,30 @@ fn unlinking_at_the_caret_takes_its_table_unless_locked() {
     e.execute(Command::Undo(Default::default()), fonts());
     assert_eq!(e.tables_of_contents().len(), 1);
 }
+
+/// A hyperlink in a table of contents' result reads as its HYPERLINK field, whose markers and code are formatted as
+/// the result's runs are, without the Hyperlink character style; so the document generated from it reads back alike.
+#[test]
+fn a_table_of_contents_hyperlink_s_field_runs_are_formatted_as_its_result() {
+    let style = r#"<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>"#;
+    let body = concat!(
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \h </w:instrText></w:r>"#,
+        r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:hyperlink w:anchor="_Toc1"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr>"#,
+        r#"<w:t>Entry</w:t></w:r></w:hyperlink><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
+    );
+    let e = Editor::open(&doc_from(body, style, None), fonts()).expect("opens");
+    let Some(Block::Para(p)) = e.document().sections[0].blocks.first() else { panic!("a paragraph") };
+    let look = |r: &crate::docx::Run| (r.style_id.clone(), r.underline, r.color);
+    let entry =
+        p.inlines.iter().find_map(|i| matches!(i, Inline::Text(t, _) if t == "Entry").then(|| i.run().map(look)).flatten()).expect("the entry");
+    let link =
+        p.inlines.iter().filter(|i| matches!(i, Inline::FieldBegin { .. })).nth(1).and_then(Inline::run).map(look).expect("the hyperlink's begin");
+    let code = p
+        .inlines
+        .iter()
+        .find_map(|i| matches!(i, Inline::Text(t, _) if t.starts_with("HYPERLINK")).then(|| i.run().map(look)).flatten())
+        .expect("its code");
+    assert_eq!((link, code), (entry.clone(), entry.clone()), "formatted as the result");
+    assert_eq!(entry.0, None, "without the Hyperlink style");
+    crate::docx::write::generate(e.document()).expect("generates, reading back alike");
+}
