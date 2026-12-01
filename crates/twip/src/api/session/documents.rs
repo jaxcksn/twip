@@ -179,13 +179,17 @@ impl Session {
         let revision = self.editor.revision();
         match options {
             ExportOptions::Docx => {
-                let bytes =
-                    crate::docx::write::save(self.editor.document(), self.editor.docx()).map_err(|e| Error::new(ErrorCode::ExportFailed, e))?;
+                let (bytes, left_out) = crate::docx::write::save_reporting(self.editor.document(), self.editor.docx())
+                    .map_err(|e| Error::new(ErrorCode::ExportFailed, e))?;
                 self.editor.mark_saved();
                 if self.state.modified {
                     self.changed(Vec::new());
                 }
-                Ok(Export { bytes: Bytes(bytes), revision, warnings: Vec::new() })
+                let mut diagnostics = crate::docx::diagnostics::Diagnostics::default();
+                for (code, message) in left_out {
+                    diagnostics.warn(code, None, || message);
+                }
+                Ok(Export { bytes: Bytes(bytes), revision, warnings: diagnostics.warnings })
             }
             ExportOptions::Pdf(pdf) => {
                 pdf.validate()?;

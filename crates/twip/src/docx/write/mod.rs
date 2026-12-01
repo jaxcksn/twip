@@ -60,6 +60,15 @@ pub fn save(doc: &Document, session: &Session) -> Result<Vec<u8>, String> {
     repackage_without(&src.package, &parts, &removed_data_files(session), zip::CompressionMethod::Deflated)
 }
 
+/// [`save`], with what writing leaves out: for a document read from no package, what [`generate_reporting`] reports;
+/// nothing for one read from a package, whose parts it keeps.
+pub fn save_reporting(doc: &Document, session: &Session) -> Result<(Vec<u8>, Vec<(super::diagnostics::WarningCode, String)>), String> {
+    match session.source {
+        Some(_) => save(doc, session).map(|b| (b, Vec::new())),
+        None => generate_reporting(doc).map_err(|e| e.to_string()),
+    }
+}
+
 /// The parts the edits changed, with their new XML: the main part, headers and footers, and the notes parts.
 pub fn edited_parts(doc: &Document, session: &Session) -> Result<Vec<(String, Vec<u8>)>, String> {
     let src = session.source.as_ref().ok_or("the document was not read for editing")?;
