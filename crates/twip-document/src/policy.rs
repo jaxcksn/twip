@@ -94,8 +94,9 @@ pub struct LayoutPolicy {
     pub wp_justification: bool,
     /// `useWord2013TrackBottomHyphenation` set off.
     pub word2013_track_bottom_hyphenation_off: bool,
-    /// An option is on that no field above names.
-    pub other: bool,
+    /// The options no field above names (a `w:compat` child or a `w:compatSetting` of another name, or an
+    /// extension's), kept as the adapter that read them read them, for that adapter to write.
+    pub other: std::rc::Rc<[crate::foreign::Foreign]>,
 }
 
 impl LayoutPolicy {

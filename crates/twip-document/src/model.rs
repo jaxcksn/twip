@@ -2410,10 +2410,12 @@ pub struct Settings {
     pub listed_notes: Vec<String>,
     /// Document protection.
     pub protection: Option<Protection>,
-    /// `w:revisionView` as written, kept for saving.
-    pub revision_view_raw: Raw,
     /// `w:revisionView`: the markup the document shows when it opens.
     pub revision_view: crate::review::ShowMarkup,
+    /// `w:revisionView` `w:markup` off: the document opens with its markup area's indicators hidden.
+    pub hides_markup_area: bool,
+    /// `w:revisionView` `w:inkAnnotations` off: the document opens with its ink annotations hidden.
+    pub hides_ink: bool,
     /// `w:doNotDisplayPageBoundaries`: the white space between pages is hidden when the document opens.
     pub hides_page_boundaries: bool,
     /// `w:displayBackgroundShape`: the page background shows (Word shows none without it).

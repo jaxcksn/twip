@@ -17,9 +17,8 @@ pub(super) fn document_settings(doc: &Document, xml: &str, read: &Settings, w: &
         let root = dom.root_element();
         (crate::docx::reader::opening_view(root), crate::docx::drawing::theme::colour_map(Some(root)))
     };
-    let known = |p: &LayoutPolicy| LayoutPolicy { other: false, ..p.clone() };
-    if known(&read.policy) != known(&now.policy) {
-        let el = compat_xml(out, w, &now.policy)?;
+    if read.policy != now.policy {
+        let el = compat_xml(out, w, &now.policy, read.policy.other == now.policy.other)?;
         set_setting(out, "compat", el)?;
     }
     if read.compress_punctuation != now.compress_punctuation {
@@ -39,8 +38,9 @@ pub(super) fn document_settings(doc: &Document, xml: &str, read: &Settings, w: &
         }
     }
     let show = |s: &crate::document::review::ShowMarkup| (s.insertions_deletions, s.formatting, s.comments);
-    if show(&view.0) != show(&now.revision_view) {
-        let el = revision_view_xml(out, w, show(&now.revision_view))?;
+    let hidden = |s: &Settings| (s.hides_markup_area, s.hides_ink);
+    if show(&view.0) != show(&now.revision_view) || hidden(read) != hidden(now) {
+        let el = revision_view_xml(out, w, show(&now.revision_view), hidden(now))?;
         set_setting(out, "revisionView", el)?;
     }
     if map != doc.colour_map {
@@ -171,39 +171,60 @@ const COMPAT_ORDER: &[&str] = &[
 /// The `w:compatSetting`s' namespace for Word's own settings.
 const WORD_SETTINGS: &str = "http://schemas.microsoft.com/office/word";
 
+/// Whether the reader reads `w:compat` child `name` as a policy field.
+pub(crate) fn held_option(name: &str) -> bool {
+    options(&LayoutPolicy::default()).iter().any(|(n, _)| *n == name)
+}
+
+/// Whether the reader reads a `w:compatSetting` of `name` as a policy field (the mode among them).
+pub(crate) fn held_setting(name: &str) -> bool {
+    name == "compatibilityMode"
+        || name == "useWord2013TrackBottomHyphenation"
+        || setting_options(&LayoutPolicy::default()).iter().any(|(n, _)| *n == name)
+}
+
 /// `w:compat` for policy `p` over the one `xml` holds: the options it holds written as the reader reads them (the
 /// mode as `compatibilityMode`, while it isn't the mode a part without one reads as or the part names one), the
-/// children it doesn't hold kept, in schema order. `None` when nothing is left.
-fn compat_xml(xml: &str, w: &str, p: &LayoutPolicy) -> Result<Option<String>, String> {
+/// children it doesn't hold kept (`kept`: those `xml` holds, else those `p` keeps), in schema order. `None` when
+/// nothing is left.
+fn compat_xml(xml: &str, w: &str, p: &LayoutPolicy, kept: bool) -> Result<Option<String>, String> {
     let dom = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
     let old = dom.root_element().children().find(|c| is_w(*c, "compat"));
-    let held = |name: &str| options(p).iter().any(|(n, _)| *n == name);
-    let held_setting =
-        |name: &str| name == "compatibilityMode" || name == "useWord2013TrackBottomHyphenation" || setting_options(p).iter().any(|(n, _)| *n == name);
     let mut ordered: Vec<(usize, String)> = Vec::new();
     let mut rest: Vec<String> = Vec::new();
     let mut settings: Vec<String> = Vec::new();
     let mut named_mode = false;
-    for c in old.into_iter().flat_map(|o| o.children()).filter(|c| c.is_element()) {
-        let raw = xml[c.range()].to_string();
-        if is_w(c, "compatSetting") {
-            let name = attr(c, "name").unwrap_or("");
-            named_mode |= name == "compatibilityMode";
-            if !held_setting(name) {
-                settings.push(raw);
-            }
-            continue;
-        }
+    // Each child kept where its kind goes
+    let mut keep = |c: roxmltree::Node, raw: String| {
         let name = c.tag_name().name();
-        if c.tag_name().namespace() == Some(W) && held(name) {
-            continue;
+        if is_w(c, "compatSetting") {
+            settings.push(raw);
+            return;
         }
         match COMPAT_ORDER.iter().position(|n| *n == name).filter(|_| c.tag_name().namespace() == Some(W)) {
             Some(k) => ordered.push((k, raw)),
             None => rest.push(raw),
         }
+    };
+    for c in old.into_iter().flat_map(|o| o.children()).filter(|c| c.is_element()) {
+        if is_w(c, "compatSetting") {
+            let name = attr(c, "name").unwrap_or("");
+            named_mode |= name == "compatibilityMode";
+            if !held_setting(name) && kept {
+                keep(c, xml[c.range()].to_string());
+            }
+            continue;
+        }
+        if !(c.tag_name().namespace() == Some(W) && held_option(c.tag_name().name())) && kept {
+            keep(c, xml[c.range()].to_string());
+        }
     }
     drop(dom);
+    if !kept {
+        for f in p.other.iter() {
+            crate::docx::foreign::reread(f, |c| keep(c, f.payload.to_string()));
+        }
+    }
     for (name, on) in options(p) {
         if on {
             ordered.push((COMPAT_ORDER.iter().position(|n| *n == name).unwrap_or(COMPAT_ORDER.len()), format!("<{w}{name}/>")));
@@ -223,17 +244,32 @@ fn compat_xml(xml: &str, w: &str, p: &LayoutPolicy) -> Result<Option<String>, St
     Ok((!children.is_empty()).then(|| format!("<{w}compat>{children}</{w}compat>")))
 }
 
-/// `w:revisionView` showing insertions and deletions, formatting and comments as `show` says, over the one `xml` holds:
-/// its other attributes kept. `None` when it shows them all and has nothing else.
-fn revision_view_xml(xml: &str, w: &str, (ins_del, formatting, comments): (bool, bool, bool)) -> Result<Option<String>, String> {
+/// `w:revisionView` showing insertions and deletions, formatting and comments as `show` says, and hiding the markup
+/// area's indicators and the ink annotations as `hidden` says, over the one `xml` holds: its other attributes kept,
+/// and those two as written while they say so. `None` when it shows them all and has nothing else.
+fn revision_view_xml(
+    xml: &str,
+    w: &str,
+    (ins_del, formatting, comments): (bool, bool, bool),
+    hidden: (bool, bool),
+) -> Result<Option<String>, String> {
     let dom = roxmltree::Document::parse(xml).map_err(|e| e.to_string())?;
     let typed = ["insDel", "formatting", "comments"];
-    let mut attrs: String = child(dom.root_element(), "revisionView")
+    let views = [("markup", hidden.0), ("inkAnnotations", hidden.1)];
+    let el = child(dom.root_element(), "revisionView");
+    let mut attrs: String = el
         .into_iter()
         .flat_map(|v| v.attributes())
         .filter(|a| matches!(a.namespace(), Some(W) | None) && !typed.contains(&a.name()))
+        .filter(|a| views.iter().all(|(n, hide)| a.name() != *n || crate::docx::xml::on_off_str(Some(a.value())) != *hide))
         .map(|a| format!(" {w}{}=\"{}\"", a.name(), props::esc(a.value())))
         .collect();
+    for (name, hide) in views {
+        let as_read = el.and_then(|v| v.attributes().find(|a| a.name() == name)).is_some_and(|a| !crate::docx::xml::on_off_str(Some(a.value())));
+        if hide && !as_read {
+            attrs.push_str(&format!(" {w}{name}=\"0\""));
+        }
+    }
     for (name, on) in typed.into_iter().zip([ins_del, formatting, comments]) {
         if !on {
             attrs.push_str(&format!(" {w}{name}=\"0\""));
