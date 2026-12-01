@@ -553,11 +553,9 @@ pub(super) fn custom_xml(g: &crate::drawing::geom::CustomGeom) -> Option<String>
     let taken = |p: &str| g.av_names.iter().any(|n| n.strip_prefix(p).is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())));
     let prefix = (1..=g.av_names.len() + 1).map(|k| "_".repeat(k)).find(|p| !taken(p))?;
     let guide = |i: usize| format!("{prefix}{i}");
-    // An adjust value by its name, when its name reads back as it: no earlier one's, one word
-    let adj = |i: u8| {
-        let n = g.av_names.get(usize::from(i))?;
-        (g.av_names.iter().position(|m| m == n) == Some(usize::from(i)) && !n.is_empty() && !n.contains(char::is_whitespace)).then(|| n.clone())
-    };
+    // An adjust value by its name, when its name reads back as it: no earlier one's, and in a formula one word
+    let named = |i: u8| g.av_names.get(usize::from(i)).filter(|n| g.av_names.iter().position(|m| m == *n) == Some(usize::from(i)));
+    let adj = |i: u8| named(i).filter(|n| !n.is_empty() && !n.contains(char::is_whitespace)).cloned();
     // A built-in value or a number, when no adjust value is named it
     let own = |t: String| (!g.av_names.contains(&t)).then_some(t);
     let arg = |a: &Arg| -> Option<String> {
@@ -615,7 +613,7 @@ pub(super) fn custom_xml(g: &crate::drawing::geom::CustomGeom) -> Option<String>
     type Limit = Option<(u8, Option<Arg>, Option<Arg>)>;
     let lim = |out: &mut String, names: [&str; 3], v: &Limit| -> Option<()> {
         if let Some((i, min, max)) = v {
-            let _ = write!(out, r#" {}="{}""#, names[0], esc(&adj(*i)?));
+            let _ = write!(out, r#" {}="{}""#, names[0], esc(named(*i)?));
             for (k, a) in [(names[1], min), (names[2], max)] {
                 if let Some(a) = a {
                     let _ = write!(out, r#" {k}="{}""#, esc(&arg(a)?));
@@ -1852,11 +1850,12 @@ mod round_trip {
     #[test]
     fn a_custom_geometry_writes_whatever_names_its_values_have() {
         let read = |x: &str| crate::docx::drawing::geom::custom_geom(roxmltree::Document::parse(x).expect("xml").root_element());
-        // A repeated name, one a guide's would have, one a built-in value's, and a guide holding more than its arity
+        // A repeated name, one a guide's would have, one a built-in value's, one of two words a handle names, and a guide
+        // holding more than its arity
         let xml = concat!(
             r#"<a:custGeom xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:avLst><a:gd name="adj" fmla="val 5000"/>"#,
-            r#"<a:gd name="adj" fmla="val 7000"/><a:gd name="_0" fmla="val 100"/><a:gd name="w" fmla="val 3"/></a:avLst>"#,
-            r#"<a:gdLst><a:gd name="g" fmla="*/ h adj 100000"/><a:gd name="k" fmla="val _0 w"/></a:gdLst><a:ahLst><a:ahXY gdRefX="adj" minX="0" maxX="w"><a:pos x="g" y="0"/></a:ahXY></a:ahLst>"#,
+            r#"<a:gd name="adj" fmla="val 7000"/><a:gd name="_0" fmla="val 100"/><a:gd name="w" fmla="val 3"/><a:gd name="two words" fmla="val 9"/></a:avLst>"#,
+            r#"<a:gdLst><a:gd name="g" fmla="*/ h adj 100000"/><a:gd name="k" fmla="val _0 w"/></a:gdLst><a:ahLst><a:ahXY gdRefX="adj" minX="0" maxX="w"><a:pos x="g" y="0"/></a:ahXY><a:ahXY gdRefY="two words"><a:pos x="0" y="g"/></a:ahXY></a:ahLst>"#,
             r#"<a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="0" y="k"/></a:moveTo><a:lnTo><a:pt x="100" y="g"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#
         );
         let g = read(xml);
