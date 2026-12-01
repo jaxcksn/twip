@@ -73,3 +73,48 @@ fn same_child_spans(a: &ShapeKind, b: &ShapeKind) -> bool {
         _ => true,
     }
 }
+
+/// What `s`'s tree keeps as read (its shapes' and pictures' properties, text bodies and effects not drawn, a graphic's
+/// data) that names something in its package (a relationship, a package-scoped id) taken out, as it means nothing in
+/// another: each element's name.
+pub(crate) fn unbound(s: &mut Shape) -> Vec<String> {
+    use std::rc::Rc;
+    fn take(kept: &mut Rc<[crate::document::foreign::Foreign]>, out: &mut Vec<String>) {
+        if kept.iter().any(|k| k.package_bound) {
+            out.extend(kept.iter().filter(|k| k.package_bound).map(|k| element_name(&k.payload).to_string()));
+            *kept = kept.iter().filter(|k| !k.package_bound).cloned().collect();
+        }
+    }
+    let mut out = Vec::new();
+    // A group's children in turn: no recursion over a tree an edit may have nested deep
+    let mut stack = vec![s];
+    while let Some(s) = stack.pop() {
+        match &mut s.kind {
+            ShapeKind::Sp(sp) => {
+                take(&mut sp.kept, &mut out);
+                take(&mut sp.body.kept, &mut out);
+                if let Some(e) = &mut sp.effects {
+                    take(&mut e.kept, &mut out);
+                }
+            }
+            ShapeKind::Pic(p) => {
+                take(&mut p.kept, &mut out);
+                if let Some(e) = &mut p.effects {
+                    take(&mut e.kept, &mut out);
+                }
+            }
+            ShapeKind::Group(g) => stack.extend(g.children.iter_mut().rev()),
+            ShapeKind::Raw(r) => {
+                if let Some(d) = &mut r.data {
+                    take(&mut d.content, &mut out);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The qualified name of the element `xml` starts with.
+pub(crate) fn element_name(xml: &str) -> &str {
+    xml.get(1..).unwrap_or("").split(|c: char| c.is_whitespace() || c == '/' || c == '>').next().unwrap_or("")
+}

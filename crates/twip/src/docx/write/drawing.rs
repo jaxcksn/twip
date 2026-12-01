@@ -1124,6 +1124,8 @@ pub(super) type Stories<'a> = &'a dyn Fn(&[u16]) -> Option<String>;
 
 pub(super) fn graphic_data(s: &Shape, txbx: Stories, w: &str) -> String {
     let (uri, ns) = match &s.kind {
+        ShapeKind::Raw(r) if r.uri != "group" => return raw_data(r),
+        ShapeKind::Raw(_) => (WPG, format!(r#" xmlns:wpg="{WPG}""#)),
         ShapeKind::Group(g) if g.canvas => {
             (WPC, format!(r#" xmlns:wpc="{WPC}" xmlns:wpg="{WPG}" xmlns:wps="{WPS}" xmlns:pic="{PIC}" xmlns:r="{R}""#))
         }
@@ -1202,8 +1204,32 @@ fn shape_xml(s: &Shape, path: &mut Vec<u16>, txbx: Stories, w: &str, ns: Option<
             }
             format!("<{tag}{ns}>{nv}<wpg:cNvGrpSpPr/><wpg:grpSpPr>{}{fill}</wpg:grpSpPr>{kids}</{tag}>", xfrm(Some(g)))
         }
-        ShapeKind::Raw(_) => String::new(),
+        // A group without shapes, or a graphic frame with its data as read
+        ShapeKind::Raw(r) if r.uri == "group" => {
+            let (tag, nv) = if top {
+                ("wpg:wgp", String::new())
+            } else {
+                ("wpg:grpSp", format!(r#"<wpg:cNvPr id="{}" name="{name}"{descr}{hidden}/>"#, s.nv.id))
+            };
+            format!("<{tag}{ns}>{nv}<wpg:cNvGrpSpPr/><wpg:grpSpPr>{}</wpg:grpSpPr></{tag}>", xfrm(None))
+        }
+        ShapeKind::Raw(r) => {
+            let frame = xfrm(None).replacen("<a:xfrm", "<wpg:xfrm", 1).replace("</a:xfrm>", "</wpg:xfrm>");
+            format!(
+                r#"<wpg:graphicFrame><wpg:cNvPr id="{}" name="{name}"{descr}{hidden}/><wpg:cNvFrPr/>{frame}<a:graphic>{}</a:graphic></wpg:graphicFrame>"#,
+                s.nv.id,
+                raw_data(r)
+            )
+        }
     }
+}
+
+/// A graphic the model doesn't hold: its `a:graphicData` as read, the bindings its content uses declared on it;
+/// nothing for one read without.
+fn raw_data(r: &crate::drawing::RawGraphic) -> String {
+    let Some(d) = &r.data else { return String::new() };
+    let (content, decls) = kept_xml(&d.content);
+    format!(r#"<a:graphicData uri="{}"{decls}>{content}</a:graphicData>"#, esc(&d.uri))
 }
 
 /// What a shape's properties keep as read (an effect graph, 3-D), as written, and the declarations of the bindings
