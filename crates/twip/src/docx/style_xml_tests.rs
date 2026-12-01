@@ -1,5 +1,4 @@
-//! Typed style definitions: the adapter's parse, serializer and holders, and what the typed definitions convert to
-//! against the XML path's reading of the same part
+//! Typed style definitions: the adapter's parse, serializer and holders
 
 use std::rc::Rc;
 
@@ -12,7 +11,7 @@ use super::write::props::Cx;
 use super::xml::W;
 use crate::docx::style_xml::StyleXml;
 use crate::format::cascade::{Cascade, Rules, TableRegion};
-use crate::format::{Color, ParaProp, ParaSet, RegionKind, StyleKind, StyleProp, StyleSet};
+use crate::format::{Color, Defaults, ParaProp, ParaSet, RegionKind, StyleKind, StyleProp, StyleSet};
 
 const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:x="urn:x""#;
 
@@ -28,12 +27,15 @@ fn style(x: &str) -> crate::format::Style {
     cx().parse(x, |_, el| sx::parse(el)).flatten().expect("a style")
 }
 
-/// The XML path's and the typed reader's readings of `xml`, every style converted and compared.
-fn both(xml: &str, colours: &ThemeColours) -> (Styles, StyleHolders) {
-    let frozen = Styles::parse(Some(xml), *colours);
-    let typed = StyleHolders::parse(Some(xml));
-    sheet_matches(&frozen, &typed, colours, "inline");
-    (frozen, typed)
+/// The typed reading of the styles part `xml`.
+fn holders(xml: &str) -> StyleHolders {
+    StyleHolders::parse(Some(xml))
+}
+
+/// The cascade of the styles part `xml`, with the cell size rules on.
+fn cascade(xml: &str) -> Cascade {
+    let rules = Rules { cell_size_rules: true, ..Rules::default() };
+    Cascade::new(Rc::new(holders(xml).sheet), Rc::default(), Default::default(), ThemeColours::default(), rules, sx::other_regions)
 }
 
 // Checks
@@ -247,7 +249,6 @@ fn a_name_splits_into_the_name_and_its_aliases() {
     renamed.name = Some("Memo".into());
     let xml = sx::serialize(&renamed, &ThemeColours::default(), &cx());
     assert!(xml.contains(r#"<w:name w:val="Memo,MB,X"/>"#), "{xml}");
-    both(&part(x), &ThemeColours::default());
 }
 
 #[test]
@@ -261,8 +262,7 @@ fn an_unknown_type_is_a_paragraph_style_written_as_read() {
     changed.kind = StyleKind::Character;
     let xml = sx::serialize(&changed, &ThemeColours::default(), &cx());
     assert!(xml.starts_with(r#"<w:style w:type="character""#), "{xml}");
-    let (frozen, _) = both(&part(x), &ThemeColours::default());
-    assert_eq!(frozen.default_paragraph.as_deref(), Some("L"));
+    assert_eq!(holders(&part(x)).sheet.default_paragraph.as_deref(), Some("L"));
 }
 
 #[test]
@@ -280,8 +280,7 @@ fn the_first_child_of_each_name_counts_and_the_last_region_of_each_kind() {
     assert_eq!(s.regions[0].format.char.toggles.get(crate::format::Toggle::ITALIC), Some(true));
     let again = cx().parse(&sx::serialize(&s, &ThemeColours::default(), &cx()), |_, e| sx::parse(e)).flatten();
     assert_eq!(again.as_ref(), Some(&s));
-    let (frozen, _) = both(&part(x), &ThemeColours::default());
-    assert!(frozen.by_id["T"].regions.contains_key("diagonal"), "a region of another type the XML path keeps");
+    assert!(sx::other_regions(&s), "a region of another type it keeps");
 }
 
 #[test]
@@ -291,7 +290,7 @@ fn a_repeated_id_is_the_last_style_at_its_place() {
         r#"<w:style w:type="paragraph" w:styleId="B"><w:name w:val="B"/></w:style>"#,
         r#"<w:style w:type="paragraph" w:styleId="A"><w:name w:val="second"/></w:style>"#
     ));
-    let (_, typed) = both(&x, &ThemeColours::default());
+    let typed = holders(&x);
     let a = &typed.sheet.styles["A"];
     assert_eq!((a.style.name.as_deref(), a.order), (Some("second"), Some(2)));
     assert_eq!(typed.sheet.paragraph_order.iter().map(|s| &**s).collect::<Vec<_>>(), ["B", "A"]);
@@ -307,11 +306,11 @@ fn a_table_style_read_before_its_base_is_frozen_and_one_with_run_properties_take
         r#"<w:rPr><w:sz w:val="40"/></w:rPr></w:style>"#,
         r#"<w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#
     ));
-    let (frozen, typed) = both(&x, &ThemeColours::default());
+    let typed = holders(&x);
     let child = &typed.sheet.styles["Child"];
     assert!(child.frozen && child.word_run_defaults);
     assert_eq!(child.style.format.char.size, None, "the typed style holds what it sets");
-    assert_eq!(frozen.by_id["Child"].base.rpr.size, Some(10.0));
+    assert_eq!(cascade(&x).chain_char(Some("Child")).size, Some(10.0), "it cascades with Word's table defaults");
     let normal = &typed.sheet.styles["TableNormal"];
     assert!(!normal.frozen && normal.style.word_default_table());
     assert_eq!(normal.style.based_on.as_deref(), Some("Base"), "as written");
@@ -330,9 +329,6 @@ fn property_elements_keep_what_their_adapters_leave_to_other_nodes() {
     for kept in ["<w:pPrChange", "<w:rPrChange", r#"<w:sz w:val="30"/>"#] {
         assert!(xml.contains(kept), "{kept} in {xml}");
     }
-    let (frozen, _) = both(&part(x), &ThemeColours::default());
-    assert_eq!(frozen.by_id["P"].base.ppr.mark_size, Some(15.0));
-    assert!(frozen.by_id["P"].base.sets_text);
 }
 
 #[test]
@@ -343,7 +339,6 @@ fn an_empty_property_element_is_written_as_read() {
     );
     let s = style(x);
     assert_eq!(sx::serialize(&s, &ThemeColours::default(), &cx()), x);
-    both(&part(x), &ThemeColours::default());
 }
 
 #[test]
@@ -352,7 +347,6 @@ fn theme_colours_stay_references() {
         r#"<w:style w:type="character" w:styleId="C"><w:name w:val="C"/><w:rPr><w:color w:val="FF0000" w:themeColor="accent1"/></w:rPr></w:style>"#;
     let s = style(x);
     assert!(matches!(s.format.char.color, Some(Color::Theme(_))));
-    both(&part(x), &ThemeColours::default());
 }
 
 #[test]
@@ -362,8 +356,9 @@ fn defaults_and_latent_styles_read_as_the_reader_reads_them() {
         r#"<w:latentStyles w:defLockedState="false" w:defUIPriority="x" w:count="3"><w:lsdException w:name="Normal" w:uiPriority="0" w:qFormat="1"/>"#,
         r#"<w:lsdException w:uiPriority="9"/><w:lsdException w:name="heading 1" w:semiHidden="true"/></w:latentStyles>"#
     ));
-    let (frozen, typed) = both(&x, &ThemeColours::default());
-    assert_eq!(frozen.doc_rpr, Default::default(), "a run default without properties sets none");
+    let typed = holders(&x);
+    let defaults = typed.sheet.defaults.as_deref().expect("defaults");
+    assert_eq!(defaults.char, Some(crate::format::CharProps::default()), "a run default without properties sets none");
     let l = typed.sheet.latent.as_deref().expect("latent styles");
     assert_eq!((l.locked, l.priority, l.count, l.exceptions.len()), (Some(false), None, Some(3), 2));
     let doc = roxmltree::Document::parse(&x).expect("parses");
@@ -376,10 +371,15 @@ fn defaults_and_latent_styles_read_as_the_reader_reads_them() {
 
 #[test]
 fn no_part_reads_as_words_defaults() {
-    let colours = ThemeColours::default();
-    sheet_matches(&Styles::parse(None, colours), &StyleHolders::parse(None), &colours, "none");
-    let broken = "<w:styles";
-    sheet_matches(&Styles::parse(Some(broken), colours), &StyleHolders::parse(Some(broken)), &colours, "broken");
+    for (what, xml) in [("none", None), ("broken", Some("<w:styles"))] {
+        let typed = StyleHolders::parse(xml);
+        let sheet = &typed.sheet;
+        assert!(sheet.styles.is_empty() && sheet.defaults.is_none() && sheet.latent.is_none(), "{what}: nothing read");
+        assert!(sheet.default_paragraph.is_none() && sheet.default_table.is_none() && typed.root().is_empty(), "{what}: no defaults");
+        let c = Cascade::new(Rc::new(sheet.clone()), Rc::default(), Default::default(), ThemeColours::default(), Rules::default(), sx::other_regions);
+        assert_eq!(c.doc_char(), &Defaults::word_char(), "{what}: Word's run defaults");
+        assert_eq!(c.doc_para(), &Defaults::word_para(), "{what}: Word's paragraph defaults");
+    }
 }
 
 // Holders
@@ -407,13 +407,11 @@ fn an_edit_writes_over_the_style_as_read() {
 
 #[test]
 fn only_word_regions_work_out_a_table_style_read_before_its_base() {
-    let colours = ThemeColours::default();
     for (region, frozen) in [("w:tblStylePr", true), ("x:tblStylePr", false)] {
         let xml = part(&format!(
             r#"<w:style w:type="table" w:styleId="T"><w:name w:val="T"/><w:basedOn w:val="B"/><{region} w:type="firstRow"><w:rPr><w:b/></w:rPr></{region}></w:style><w:style w:type="table" w:styleId="B"><w:name w:val="B"/></w:style>"#
         ));
-        let (path, _) = both(&xml, &colours);
-        assert_eq!(path.by_id["T"].frozen, frozen, "{region}");
+        assert_eq!(holders(&xml).sheet.styles["T"].frozen, frozen, "{region}");
     }
 }
 
@@ -483,82 +481,6 @@ fn a_style_moved_to_a_part_that_reads_it_otherwise_is_written_from_its_value() {
     assert!(held.moved_to(&other).is_some());
 }
 
-#[test]
-fn table_styles_read_in_any_order_work_out_alike_after_edits() {
-    let colours = ThemeColours::default();
-    let bodies = [
-        r#"<w:rPr><w:b/></w:rPr><w:tblStylePr w:type="firstRow"><w:rPr><w:i/></w:rPr></w:tblStylePr>"#,
-        r#"<w:tblPr><w:tblInd w:w="10" w:type="dxa"/></w:tblPr><w:tblStylePr w:type="band1Horz"><w:tcPr><w:noWrap/></w:tcPr></w:tblStylePr>"#,
-        r#"<w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:sz w:val="30"/></w:rPr>"#,
-    ];
-    let (mut n, mut refused) = (0, 0);
-    let normal = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:sz w:val="24"/></w:rPr></w:style>"#;
-    for code in 0..4 * 27 * 27 {
-        let (named, bases, kinds) = (code % 4, code / 4 % 27, code / 108);
-        let style = |k: usize| {
-            let base = (bases / 3usize.pow(k as u32)) % 3;
-            let name = if named == k + 1 { "Normal Table".to_string() } else { format!("T{k}") };
-            let based = if base == k { String::new() } else { format!(r#"<w:basedOn w:val="T{base}"/>"#) };
-            let body = bodies[(kinds / 3usize.pow(k as u32)) % 3];
-            format!(r#"<w:style w:type="table" w:styleId="T{k}"><w:name w:val="{name}"/>{based}{body}</w:style>"#)
-        };
-        let xml = part(&(normal.to_string() + &(0..3).map(style).collect::<String>()));
-        let (mut frozen, typed) = both(&xml, &colours);
-        frozen.cell_size_rules = true;
-        cascades_alike(&frozen, &typed, &colours, &xml);
-        for k in 0..3 {
-            let id = format!("T{k}");
-            let (mut f, mut t) = (frozen.clone(), typed.clone());
-            let raw = t.styles[id.as_str()].xml(&colours, &t.cx()).into_owned();
-            let frozen_set = f.set_xml(raw.clone());
-            let typed_set = t.set(StyleDef::from_xml(&raw, &t.cx()), &colours);
-            assert_eq!(
-                typed_set.err(),
-                frozen_set.err().filter(|e| *e == super::styles::StyleEditError::Loop).map(Into::into),
-                "{xml}: {id} set: refused alike"
-            );
-            if typed_set.is_ok() {
-                sheet_matches(&f, &t, &colours, &format!("{xml}: {id} set"));
-                cascades_alike(&f, &t, &colours, &format!("{xml}: {id} set"));
-                n += 1;
-            } else {
-                assert_eq!(written(&t, &colours), written(&typed, &colours), "{xml}: {id}: a refused set changes nothing");
-                refused += 1;
-            }
-            let (mut f, mut t) = (frozen.clone(), typed.clone());
-            if f.delete(&id).is_ok() {
-                assert!(t.delete(&id, &colours));
-                sheet_matches(&f, &t, &colours, &format!("{xml}: {id} deleted"));
-                cascades_alike(&f, &t, &colours, &format!("{xml}: {id} deleted"));
-                n += 1;
-            }
-        }
-    }
-    assert!(n > 4000, "only {n} edits");
-    assert!(refused > 0, "no loop refused");
-}
-
-/// The typed cascade of `typed` gives what the XML path's styles `frozen` give for every style's chain and folds, and
-/// every table style's base and single regions, with the cell size rules on.
-fn cascades_alike(frozen: &Styles, typed: &StyleHolders, colours: &ThemeColours, what: &str) {
-    let rules = Rules { cell_size_rules: frozen.cell_size_rules, ..Rules::default() };
-    let c = Cascade::new(Rc::new(typed.sheet.clone()), Rc::default(), Default::default(), *colours, rules, super::style_xml::other_regions);
-    for id in frozen.by_id.keys() {
-        let id = Some(id.as_str());
-        let chain: Vec<String> = c.chain(id).iter().map(|e| e.style.id.to_string()).collect();
-        assert_eq!(chain, frozen.chain(id).iter().map(|s| s.id.clone()).collect::<Vec<_>>(), "{what}: {id:?}: chain");
-        assert_eq!(super::para_props::to_para_props(&c.chain_para(id), colours), frozen.chain_ppr(id), "{what}: {id:?}: paragraph chain");
-        assert_eq!(super::char_props::to_run_props(&c.chain_char(id), colours), frozen.chain_rpr(id), "{what}: {id:?}: run chain");
-        regions_match(&frozen.table_region(id, &[]), &c.table_region(id, &[]), colours, &format!("{what}: {id:?}: base"));
-        for kind in RegionKind::ALL {
-            let name = sx::region_literal(kind);
-            regions_match(&frozen.table_region(id, &[name]), &c.table_region(id, &[kind]), colours, &format!("{what}: {id:?}: {name}"));
-            assert_eq!(c.table_defines(id, kind), frozen.table_defines(id, name), "{what}: {id:?}: defines {name}");
-        }
-    }
-    regions_match(&frozen.table_region(None, &[]), &c.table_region(None, &[]), colours, &format!("{what}: no style"));
-}
-
 /// What `p` writes and holds: each style's element as it writes it and its place in the sheet, in order, the paragraph
 /// styles' order, the default styles, the defaults and latent styles as written.
 pub(crate) fn written(p: &StyleHolders, colours: &ThemeColours) -> String {
@@ -583,23 +505,16 @@ pub(crate) fn written(p: &StyleHolders, colours: &ThemeColours) -> String {
     out
 }
 
-/// `styles` (a part's `w:style` elements) with style `id` set from `xml`: the typed set and the XML path's agree on
-/// refusing it, and a refused one leaves the part as it was.
-fn set_alike(styles: &str, xml: &str) -> Result<(), crate::docx::style_xml::StyleEditError> {
+/// `styles` (a part's `w:style` elements) with style `id` set from `xml`: a refused set leaves the part as it was.
+fn set_style(styles: &str, xml: &str) -> Result<(), crate::docx::style_xml::StyleEditError> {
     let colours = ThemeColours::default();
-    let (mut frozen, mut typed) = both(&part(styles), &colours);
+    let mut typed = holders(&part(styles));
     let before = written(&typed, &colours);
-    let frozen_set = frozen.set_xml(xml.to_string());
-    let typed_set = typed.set(StyleDef::from_xml(xml, &typed.cx()), &colours);
-    assert_eq!(typed_set, frozen_set.map(|_| ()).map_err(Into::into), "{xml}: refused alike");
-    match typed_set {
-        Ok(()) => sheet_matches(&frozen, &typed, &colours, xml),
-        Err(_) => {
-            assert_eq!(written(&typed, &colours), before, "{xml}: a refused set changes nothing");
-            SheetCounts::default()
-        }
-    };
-    typed_set
+    let set = typed.set(StyleDef::from_xml(xml, &typed.cx()), &colours);
+    if set.is_err() {
+        assert_eq!(written(&typed, &colours), before, "{xml}: a refused set changes nothing");
+    }
+    set
 }
 
 fn para(id: &str, base: Option<&str>) -> String {
@@ -610,13 +525,13 @@ fn para(id: &str, base: Option<&str>) -> String {
 #[test]
 fn a_style_based_on_itself_is_refused() {
     use crate::docx::style_xml::StyleEditError::Loop;
-    assert_eq!(set_alike(&para("A", None), &para("A", Some("A"))), Err(Loop));
-    assert_eq!(set_alike(&(para("A", None) + &para("B", Some("A"))), &para("A", Some("B"))), Err(Loop), "two styles");
+    assert_eq!(set_style(&para("A", None), &para("A", Some("A"))), Err(Loop));
+    assert_eq!(set_style(&(para("A", None) + &para("B", Some("A"))), &para("A", Some("B"))), Err(Loop), "two styles");
     let three = para("A", None) + &para("B", Some("A")) + &para("C", Some("B"));
-    assert_eq!(set_alike(&three, &para("A", Some("C"))), Err(Loop), "three styles");
-    assert_eq!(set_alike(&three, &para("C", Some("A"))), Ok(()), "a legal base");
-    assert_eq!(set_alike(&three, &para("A", Some("Missing"))), Ok(()), "a base not defined");
-    assert_eq!(set_alike(&three, &para("D", Some("C"))), Ok(()), "a new style");
+    assert_eq!(set_style(&three, &para("A", Some("C"))), Err(Loop), "three styles");
+    assert_eq!(set_style(&three, &para("C", Some("A"))), Ok(()), "a legal base");
+    assert_eq!(set_style(&three, &para("A", Some("Missing"))), Ok(()), "a base not defined");
+    assert_eq!(set_style(&three, &para("D", Some("C"))), Ok(()), "a new style");
 }
 
 #[test]
@@ -624,8 +539,8 @@ fn a_chain_past_32_bases_is_refused() {
     use crate::docx::style_xml::StyleEditError::Loop;
     let chain = |n: usize| (0..n).map(|k| para(&format!("S{k}"), (k > 0).then(|| format!("S{}", k - 1)).as_deref())).collect::<String>();
     // The new style's base, then 32 more
-    assert_eq!(set_alike(&chain(33), &para("New", Some("S32"))), Ok(()));
-    assert_eq!(set_alike(&chain(34), &para("New", Some("S33"))), Err(Loop));
+    assert_eq!(set_style(&chain(33), &para("New", Some("S32"))), Ok(()));
+    assert_eq!(set_style(&chain(34), &para("New", Some("S33"))), Err(Loop));
 }
 
 #[test]

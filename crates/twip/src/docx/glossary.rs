@@ -440,7 +440,6 @@ mod tests {
         use crate::docx::definitions::{ListHolders, StyleHolders};
         use crate::docx::list_xml::NumberingXml;
         use crate::docx::style_xml::StylesPart;
-        use crate::docx::styles::Styles;
         use crate::format::ListDefId;
         let w = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
         let max = i64::MAX;
@@ -458,10 +457,5 @@ mod tests {
         assert_eq!(lists.defs.len(), 4);
         assert_eq!(lists.lists.get(&ListId(max)).and_then(|l| l.def), Some(ListDefId(max)), "the document's own list stays");
         assert_eq!(lists.lists.get(&ListId(3)).and_then(|l| l.def), Some(ListDefId(2)));
-
-        let colours = crate::docx::props::ThemeColours::default();
-        let mut numbering = super::Numbering::parse(Some(&doc), &colours);
-        let map = super::merge_tables(&mut Styles::default(), &mut numbering, Styles::default(), super::Numbering::parse(Some(&glossary), &colours));
-        assert_eq!(([0, 1].map(|g| map.abstracts.view(&g)), [1, 2].map(|g| map.nums.view(&g))), ([1, 2], [2, 3]), "the XML path's alike");
     }
 }

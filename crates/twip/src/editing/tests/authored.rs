@@ -5,7 +5,6 @@
 use crate::docx::definitions::DefinitionsXml;
 use crate::docx::definitions::TypedDefsXml;
 use crate::docx::list_xml::NumberingXml;
-use crate::docx::style_xml::StylesPart;
 use std::io::{Read, Write};
 use std::rc::Rc;
 
@@ -17,12 +16,8 @@ use crate::docx::char_props::RunDirect;
 use crate::docx::char_props::RunXml;
 use crate::docx::drawing::theme::theme_fonts;
 use crate::docx::model::ThemeColourRef;
-use crate::docx::numbering::Numbering;
 use crate::docx::para_props::ParaXml;
-use crate::docx::props::{Jc, ParaProps, RunProps, toggle};
-use crate::docx::resolve::Resolver;
-use crate::docx::style_xml::StyleXml;
-use crate::docx::styles::Styles;
+use crate::docx::props::Jc;
 use crate::docx::write::GenerateError;
 use crate::docx::{Block, BreakKind, Columns, Document, Inline, Paragraph, Run, Section, SectionBreak, next_para_id};
 use crate::drawing::colour::SchemeSlot;
@@ -68,28 +63,23 @@ fn section(blocks: Vec<Block>) -> Section {
     }
 }
 
-/// A resolver with no styles, numbering or theme part: the application defaults.
-fn bare_resolver() -> crate::docx::definitions::Definitions {
+/// Definitions with no styles, numbering or theme part: the application defaults.
+fn bare_definitions() -> crate::docx::definitions::Definitions {
     let env = crate::docx::definitions::Surroundings { theme: theme_fonts(None), ..Default::default() };
     crate::docx::definitions::Definitions::new(crate::docx::definitions::TypedDefs::read(None, None, None, env).0)
 }
 
-/// A paragraph from authored properties alone; the XML path's resolver of the styles `defs` writes gives the
-/// effective formatting.
-fn paragraph(defs: &crate::docx::definitions::Definitions, ppr: &ParaProps, runs: &[(&str, RunProps)], id: u64) -> Paragraph {
-    let t = defs.typed();
-    let (cx, colours) = (t.styles.cx(), defs.colours());
-    let root =
-        if t.styles.root().is_empty() { format!("<w:styles xmlns:w=\"{}\">", crate::docx::write::props::W_NS) } else { t.styles.root().to_string() };
-    let mut xml = root;
-    xml.extend(t.styles.defaults.iter().map(|d| d.xml(&colours, &cx).into_owned()));
-    xml.extend(t.styles.styles.values().map(|d| d.xml(&colours, &cx).into_owned()));
-    xml.push_str(&format!("</{}styles>", cx.w));
-    let res = Resolver::new(Styles::parse(Some(&xml), colours), Numbering::default(), t.cascade.theme.clone());
-    let p = res.paragraph(ppr, None);
-    let inlines = runs.iter().map(|(t, rpr)| Inline::Text((*t).into(), res.run_style(&res.run_props(&p.base, rpr)))).collect();
+/// A paragraph with nothing authored behind its formatting: the typed properties `props` and each run's, resolved
+/// by `defs`' cascade, held as effective formatting alone.
+fn paragraph(defs: &crate::docx::definitions::Definitions, props: &crate::format::ParaProps, runs: &[(&str, CharProps)], id: u64) -> Paragraph {
+    let p = crate::docx::para_xml::resolve(defs, props, None, None);
+    let run = |own: &CharProps| {
+        let r = crate::docx::run_xml::run_of(defs, &p.base, RunDirect::typed(Some(Rc::new(own.clone()))));
+        Rc::new(crate::docx::RunStyle { direct: Default::default(), ..(*r).clone() })
+    };
+    let inlines = runs.iter().map(|(t, own)| Inline::Text((*t).into(), run(own))).collect();
     Paragraph {
-        mark: res.run_style(&p.base),
+        mark: crate::docx::run_xml::plain(defs, &p.base),
         style: Rc::new(p.style),
         list: None,
         inlines,
@@ -99,6 +89,19 @@ fn paragraph(defs: &crate::docx::definitions::Definitions, ppr: &ParaProps, runs
         div: None,
         joined: Default::default(),
     }
+}
+
+/// Typed character properties setting toggles `on` and clearing `off`, at `size`.
+fn chars(on: &[Toggle], off: &[Toggle], size: Option<f64>) -> CharProps {
+    let mut p = CharProps { size, ..Default::default() };
+    on.iter().for_each(|t| p.toggles.put(*t, true));
+    off.iter().for_each(|t| p.toggles.put(*t, false));
+    p
+}
+
+/// Typed paragraph properties centring the paragraph.
+fn centred() -> crate::format::ParaProps {
+    crate::format::ParaProps { align: Some(Jc::Center), ..Default::default() }
 }
 
 fn sourceless(paras: Vec<Paragraph>, res: &crate::docx::definitions::Definitions) -> Document {
@@ -129,11 +132,10 @@ fn since(e: &Editor, before: (u64, u64)) -> (u64, u64) {
 #[test]
 fn a_document_built_from_typed_properties_lays_out_and_edits_without_xml() {
     let fonts = fonts();
-    let res = bare_resolver();
-    let centred = ParaProps { jc: Some(Jc::Center), ..Default::default() };
-    let bold = RunProps { toggles_set: toggle::B, toggles: toggle::B, size: Some(14.0), ..Default::default() };
+    let res = bare_definitions();
+    let bold = chars(&[Toggle::BOLD], &[], Some(14.0));
     let id = next_para_id();
-    let doc = sourceless(vec![paragraph(&res, &centred, &[("Built without ", RunProps::default()), ("XML", bold)], id)], &res);
+    let doc = sourceless(vec![paragraph(&res, &centred(), &[("Built without ", CharProps::default()), ("XML", bold)], id)], &res);
     let (_, run) = &runs(&doc, 0)[1];
     assert!(run.bold && run.size == 14.0 && run.direct.props().is_none(), "typed props resolve with no XML: {run:?}");
 
@@ -141,9 +143,9 @@ fn a_document_built_from_typed_properties_lays_out_and_edits_without_xml() {
     assert_eq!(glyph_lines(&first).iter().filter(|l| l.starts_with("page ")).count(), 1, "one page:\n{first}");
 
     // A typed edit: the second run italic at 20pt, explicitly not bold.
-    let italic = RunProps { toggles_set: toggle::B | toggle::I, toggles: toggle::I, size: Some(20.0), ..Default::default() };
+    let italic = chars(&[Toggle::ITALIC], &[Toggle::BOLD], Some(20.0));
     let mut edited = doc.clone();
-    edited.sections[0].blocks[0] = Block::Para(paragraph(&res, &centred, &[("Built without ", RunProps::default()), ("XML", italic)], id));
+    edited.sections[0].blocks[0] = Block::Para(paragraph(&res, &centred(), &[("Built without ", CharProps::default()), ("XML", italic)], id));
     let (_, run) = &runs(&edited, 0)[1];
     assert!(!run.bold && run.italic && run.size == 20.0, "{run:?}");
     let second = crate::layout::dump::page_text(&crate::layout::tests::layout(&edited, fonts), &edited);
@@ -167,15 +169,14 @@ fn a_document_built_from_typed_properties_lays_out_and_edits_without_xml() {
 #[test]
 fn an_edit_that_changes_no_effective_value_reuses_shaping_and_lines() {
     let fonts = fonts();
-    let res = bare_resolver();
+    let res = bare_definitions();
     // Bold sets the complex-script twin too, so the text has both already.
-    let both = toggle::B | toggle::B_CS;
-    let bold = RunProps { toggles_set: both, toggles: both, ..Default::default() };
+    let bold = chars(&[Toggle::BOLD, Toggle::BOLD_COMPLEX], &[], None);
     let words = "The quick brown fox jumps over the lazy dog. ".repeat(40);
     // The marks are bold too, so Bold over everything changes no effective value.
     let paras = (0..6)
         .map(|_| {
-            let mut p = paragraph(&res, &ParaProps::default(), &[(words.as_str(), bold.clone())], next_para_id());
+            let mut p = paragraph(&res, &Default::default(), &[(words.as_str(), bold.clone())], next_para_id());
             let Inline::Text(_, r) = &p.inlines[0] else { unreachable!() };
             p.mark = r.clone();
             p
@@ -924,11 +925,10 @@ fn generating_names_what_it_cannot_write() {
 
     // Formatting with nothing authored behind it: a centred paragraph, a bold run.
     let res = doc.definitions.clone().expect("styles");
-    let centred = paragraph(&res, &ParaProps { jc: Some(Jc::Center), ..Default::default() }, &[("centred", RunProps::default())], next_para_id());
+    let centred = paragraph(&res, &centred(), &[("centred", CharProps::default())], next_para_id());
     let doc = Document { sections: vec![section(vec![Block::Para(centred)])], ..built() };
     assert_eq!(unsupported(&doc), GenerateError::Unsupported("paragraph formatting that is not its own"));
-    let bold = RunProps { toggles_set: toggle::B, toggles: toggle::B, ..Default::default() };
-    let bold = paragraph(&res, &ParaProps::default(), &[("bold", bold)], next_para_id());
+    let bold = paragraph(&res, &Default::default(), &[("bold", chars(&[Toggle::BOLD], &[], None))], next_para_id());
     let doc = Document { sections: vec![section(vec![Block::Para(bold)])], ..built() };
     assert_eq!(unsupported(&doc), GenerateError::Unsupported("character formatting that is not its own"));
 }
@@ -947,7 +947,7 @@ fn an_object_replacement_character_in_text_is_generated() {
 fn a_document_with_no_styles_generates_the_application_defaults() {
     let fonts = fonts();
     let new = built();
-    let mut res = bare_resolver();
+    let mut res = bare_definitions();
     res.set_rules(new.definitions.as_ref().expect("styles").cascade().rules);
     let mut doc = sourceless(vec![typed(&res, None, vec![(Piece::Text("Bold at the defaults"), on(Toggle::BOLD))])], &res);
     doc.settings = new.settings;

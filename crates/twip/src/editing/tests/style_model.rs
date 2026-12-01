@@ -1,10 +1,13 @@
 //! The styles table edited in place against the same styles read again
 
+use std::rc::Rc;
+
 use super::super::Editor;
 use super::super::commands::Command;
 use super::fonts;
+use crate::docx::definitions::{Definitions, DefinitionsXml};
 use crate::docx::origin::ParagraphOrigin;
-use crate::docx::styles::Styles;
+use crate::docx::style_xml::{StyleXml, StylesPart};
 use crate::docx::{Block, Inline};
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -33,25 +36,50 @@ fn first_para(e: &Editor) -> &crate::docx::Paragraph {
     e.document().sections[0].blocks.iter().find_map(|b| if let Block::Para(p) = b { Some(p) } else { None }).expect("a paragraph")
 }
 
-fn styles(e: &Editor) -> Styles {
-    crate::docx::baseline::Baseline::of(e.document(), e.docx()).frozen.styles
+/// `e`'s definitions.
+fn defs(e: &Editor) -> Rc<Definitions> {
+    e.document().definitions.clone().expect("styles")
 }
 
-fn colours() -> crate::docx::props::ThemeColours {
-    Default::default()
+/// Style `id` of `e`, as its definitions hold it.
+fn style(e: &Editor, id: &str) -> Option<Rc<crate::format::Style>> {
+    defs(e).cascade().styles.get(id).cloned()
+}
+
+/// Style `id` of `e`, as its definitions write it.
+fn xml_of(e: &Editor, id: &str) -> String {
+    defs(e).style_xml(id).unwrap_or_else(|| panic!("no style {id}"))
+}
+
+/// The name of style `id` of `e`.
+fn name(e: &Editor, id: &str) -> Option<String> {
+    style(e, id).and_then(|s| s.name.as_deref().map(str::to_string))
+}
+
+/// The definitions of a document whose styles part holds `inner`.
+fn definitions(inner: &str) -> Definitions {
+    (*defs(&open_pkg(&pkg(inner, "<w:p/>")))).clone()
+}
+
+/// What style `id` of `d` holds and cascades to.
+fn held(d: &Definitions, id: &str) -> String {
+    let c = d.cascade();
+    let e = &c.styles.styles[id];
+    let chain: Vec<&str> = c.chain(Some(id)).iter().map(|s| &*s.style.id).collect();
+    format!("{:?} {} {} {chain:?} {:?}", e.style, e.frozen, e.word_run_defaults, c.table_region(Some(id), &[]))
 }
 
 #[test]
 fn an_empty_paragraph_default_survives_setting_the_character_defaults() {
     let st = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults>"#;
     let mut e = open_pkg(&pkg(st, "<w:p><w:r><w:t>x</w:t></w:r></w:p>"));
-    let ppr = format!("{:?}", styles(&e).doc_ppr);
+    let ppr = format!("{:?}", defs(&e).cascade().doc_para());
     let d = crate::api::command::DocumentDefaults { size: Some(crate::api::value::Points(14.0)), ..Default::default() };
     e.execute(Command::SetDocumentDefaults(d), fonts());
     let again = reopened(&e);
     for (e, when) in [(&e, "live"), (&again, "after reopen")] {
-        assert_eq!(styles(e).doc_rpr.size, Some(14.0), "the size, {when}");
-        assert_eq!(format!("{:?}", styles(e).doc_ppr), ppr, "pPr defaults, {when}");
+        assert_eq!(defs(e).cascade().doc_char().size, Some(14.0), "the size, {when}");
+        assert_eq!(format!("{:?}", defs(e).cascade().doc_para()), ppr, "pPr defaults, {when}");
     }
 }
 
@@ -64,12 +92,12 @@ fn an_empty_character_default_survives_setting_the_paragraph_defaults() {
         spacing: Some(crate::api::command::ParagraphSpacing { after: Some(AutoOr::Value(Points(6.0))), ..Default::default() }),
         ..Default::default()
     };
-    let rpr = format!("{:?}", styles(&e).doc_rpr);
+    let rpr = format!("{:?}", defs(&e).cascade().doc_char());
     e.execute(Command::SetDocumentDefaults(d), fonts());
     let again = reopened(&e);
     for (e, when) in [(&e, "live"), (&again, "after reopen")] {
-        assert_eq!(styles(e).doc_ppr.space_after, Some(6.0), "the spacing, {when}");
-        assert_eq!(format!("{:?}", styles(e).doc_rpr), rpr, "rPr defaults, {when}");
+        assert_eq!(defs(e).cascade().doc_para().space_after, Some(6.0), "the spacing, {when}");
+        assert_eq!(format!("{:?}", defs(e).cascade().doc_char()), rpr, "rPr defaults, {when}");
     }
 }
 
@@ -95,7 +123,7 @@ fn joined() -> Editor {
 fn a_paragraph_joined_by_a_hidden_mark_keeps_its_first_part_through_a_style_edit() {
     let mut e = joined();
     let before = joined_runs(&e);
-    let raw = styles(&e).get("Normal").expect("Normal").raw.clone();
+    let raw = xml_of(&e, "Normal");
     let xml = raw.replace("</w:style>", "<w:rPr><w:sz w:val=\"40\"/></w:rPr></w:style>");
     e.edit_styles("Modify Style", |s| s.set_xml(xml), fonts());
     let live = joined_runs(&e);
@@ -127,7 +155,7 @@ fn editing_a_character_style_only_a_mark_uses_resolves_the_mark_again() {
 <w:style w:type="character" w:styleId="Big"><w:name w:val="Big"/><w:rPr><w:sz w:val="48"/></w:rPr></w:style>"#;
     let body = r#"<w:p><w:pPr><w:rPr><w:rStyle w:val="Big"/></w:rPr></w:pPr></w:p>"#;
     let mut e = open_pkg(&pkg(st, body));
-    let raw = styles(&e).get("Big").expect("Big").raw.replace("w:val=\"48\"", "w:val=\"96\"");
+    let raw = xml_of(&e, "Big").replace("w:val=\"48\"", "w:val=\"96\"");
     e.edit_styles("Modify Style", |s| s.set_xml(raw), fonts());
     assert_eq!(first_para(&e).mark.size, 48.0);
     assert_eq!(first_para(&e).mark.size, first_para(&reopened(&e)).mark.size);
@@ -152,7 +180,7 @@ fn ruby_text_follows_a_paragraph_style_edit() {
             })
             .expect("a ruby")
     };
-    let raw = styles(&e).get("Normal").expect("Normal").raw.replace("</w:style>", "<w:rPr><w:sz w:val=\"60\"/></w:rPr></w:style>");
+    let raw = xml_of(&e, "Normal").replace("</w:style>", "<w:rPr><w:sz w:val=\"60\"/></w:rPr></w:style>");
     e.edit_styles("Modify Style", |s| s.set_xml(raw), fonts());
     assert_eq!(sizes(&e), (vec![30.0], vec![30.0]));
     assert_eq!(sizes(&e), sizes(&reopened(&e)));
@@ -161,60 +189,56 @@ fn ruby_text_follows_a_paragraph_style_edit() {
 const TN: &str = r#"<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/></w:tblPr></w:style>"#;
 const TG: &str = r#"<w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/></w:style>"#;
 
-fn wrap(inner: &str) -> String {
-    format!(r#"<w:styles xmlns:w="{W}">{inner}</w:styles>"#)
-}
-
 #[test]
 fn editing_normal_table_keeps_words_fixed_definition() {
-    let mut live = Styles::parse(Some(&wrap(&format!("{TN}{TG}"))), colours());
+    let mut live = definitions(&format!("{TN}{TG}"));
     let edited = TN.replace("</w:style>", "<w:tcPr><w:vAlign w:val=\"center\"/></w:tcPr><w:rPr><w:b/></w:rPr></w:style>");
-    live.set_xml(edited.clone()).expect("sets");
-    let fresh = Styles::parse(Some(&wrap(&format!("{edited}{TG}"))), colours());
-    assert_eq!(format!("{:?}", live.get("TableNormal").unwrap().base), format!("{:?}", fresh.get("TableNormal").unwrap().base));
+    live.style_edits().set_xml(edited.clone()).expect("sets");
+    let fresh = definitions(&format!("{edited}{TG}"));
+    assert_eq!(held(&live, "TableNormal"), held(&fresh, "TableNormal"));
 }
 
 #[test]
 fn editing_a_table_style_read_before_its_base_keeps_it_frozen() {
     let t = r#"<w:style w:type="table" w:styleId="T"><w:name w:val="T"/><w:basedOn w:val="TN"/><w:rPr><w:b/></w:rPr><w:tblStylePr w:type="firstRow"><w:tcPr><w:vAlign w:val="center"/></w:tcPr></w:tblStylePr></w:style>"#;
     let tn = r#"<w:style w:type="table" w:default="1" w:styleId="TN"><w:name w:val="TN"/><w:rPr><w:i/></w:rPr></w:style>"#;
-    let xml = wrap(&format!("{t}{tn}"));
-    let mut live = Styles::parse(Some(&xml), colours());
-    live.set_xml(t.to_string()).expect("sets");
-    let fresh = Styles::parse(Some(&xml), colours());
-    assert!(fresh.get("T").unwrap().frozen, "fixture is frozen on read");
-    assert_eq!(live.chain(Some("T")).len(), fresh.chain(Some("T")).len());
-    assert_eq!(format!("{:?}", live.get("T").unwrap().base), format!("{:?}", fresh.get("T").unwrap().base));
+    let inner = format!("{t}{tn}");
+    let mut live = definitions(&inner);
+    live.style_edits().set_xml(t.to_string()).expect("sets");
+    let fresh = definitions(&inner);
+    assert!(fresh.cascade().styles.styles["T"].frozen, "fixture is frozen on read");
+    assert_eq!(held(&live, "T"), held(&fresh, "T"));
 }
 
 #[test]
 fn the_default_styles_follow_a_style_edit() {
     let normal = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#;
-    let mut live = Styles::parse(Some(&wrap(normal)), colours());
+    let mut live = definitions(normal);
     let as_char = normal.replace("w:type=\"paragraph\"", "w:type=\"character\"");
-    live.set_xml(as_char.clone()).expect("sets");
-    let fresh = Styles::parse(Some(&wrap(&as_char)), colours());
-    assert_eq!(live.default_paragraph, fresh.default_paragraph, "default paragraph");
-    assert_eq!(live.paragraph_order, fresh.paragraph_order);
+    live.style_edits().set_xml(as_char.clone()).expect("sets");
+    let fresh = definitions(&as_char);
+    let (live, fresh) = (live.cascade(), fresh.cascade());
+    assert_eq!(live.styles.default_paragraph, fresh.styles.default_paragraph, "default paragraph");
+    assert_eq!(live.styles.paragraph_order, fresh.styles.paragraph_order);
 }
 
 #[test]
 fn deleting_the_default_table_style_clears_it() {
     let t = r#"<w:style w:type="table" w:default="1" w:customStyle="1" w:styleId="Cust"><w:name w:val="Cust"/></w:style>"#;
-    let mut live = Styles::parse(Some(&wrap(t)), colours());
-    assert_eq!(live.default_table.as_deref(), Some("Cust"));
-    live.delete("Cust").expect("deletes");
-    assert_eq!(live.default_table, None);
+    let mut live = definitions(t);
+    assert_eq!(live.cascade().styles.default_table.as_deref(), Some("Cust"));
+    live.style_edits().delete("Cust").expect("deletes");
+    assert_eq!(live.cascade().styles.default_table, None);
 }
 
 #[test]
 fn a_style_edit_takes_one_style_element_alone() {
     let a = r#"<w:style w:type="paragraph" w:styleId="A"><w:name w:val="A"/></w:style>"#;
     let b = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#;
-    let mut live = Styles::parse(Some(&wrap(b)), colours());
-    assert!(live.set_xml(format!("{a}{b}")).is_err(), "two w:style elements");
-    assert!(live.set_xml(format!("{a}text")).is_err(), "text beside it");
-    assert!(live.set_xml(a.to_string()).is_ok());
+    let mut live = definitions(b);
+    assert!(live.style_edits().set_xml(format!("{a}{b}")).is_err(), "two w:style elements");
+    assert!(live.style_edits().set_xml(format!("{a}text")).is_err(), "text beside it");
+    assert!(live.style_edits().set_xml(a.to_string()).is_ok());
 }
 
 #[test]
@@ -228,10 +252,10 @@ fn deleting_a_custom_table_style_falls_back_to_the_default_one() {
     assert_eq!(style_id(&e).as_deref(), Some("Cust"));
     let out = e.edit_styles("Delete Style", |s| s.delete("Cust"), fonts());
     assert!(matches!(out, super::super::commands::Outcome::Changed(_)), "{out:?}");
-    assert!(styles(&e).get("Cust").is_none(), "deleted");
+    assert!(style(&e, "Cust").is_none(), "deleted");
     let again = reopened(&e);
     for (e, when) in [(&e, "live"), (&again, "after reopen")] {
-        assert_eq!(styles(e).default_table.as_deref(), Some("TableNormal"), "{when}");
+        assert_eq!(defs(e).cascade().styles.default_table.as_deref(), Some("TableNormal"), "{when}");
         assert_eq!(style_id(e).as_deref(), Some("TableNormal"), "the default table style, {when}");
     }
 }
@@ -317,9 +341,8 @@ fn a_new_style_made_a_character_style_takes_a_character_base() {
     let v = e.style_dialog_update(&was, now, fonts()).expect("updates");
     assert_eq!(v.based_on.as_ref().map(|b| b.0.as_str()), Some("DefaultParagraphFont"));
     e.style_dialog_apply(v, fonts());
-    let sheet = styles(&e);
-    let accent = sheet.get("Accent").expect("made");
-    assert_eq!((accent.kind, accent.based_on.as_deref()), (crate::docx::styles::StyleKind::Character, Some("DefaultParagraphFont")));
+    let accent = style(&e, "Accent").expect("made");
+    assert_eq!((accent.kind, accent.based_on.as_deref()), (crate::format::StyleKind::Character, Some("DefaultParagraphFont")));
 }
 
 #[test]
@@ -334,7 +357,7 @@ fn a_style_dialog_refuses_a_base_of_another_type_or_another_style_to_edit() {
     let mut v = dialog(&e, StyleOpen::Modify(StyleId("Heading1".into())));
     v.pending = v.pending.replace("w:styleId=\"Heading1\"", "w:styleId=\"Normal\"");
     assert!(matches!(e.style_dialog_apply(v, fonts()), super::super::commands::Outcome::Refused(_)), "another style's id");
-    assert!(styles(&e).get("Normal").is_some_and(|s| s.name == "Normal"));
+    assert_eq!(name(&e, "Normal").as_deref(), Some("Normal"));
 }
 
 #[test]
@@ -344,9 +367,9 @@ fn a_new_linked_style_takes_a_character_id_no_style_has() {
     let mut v = dialog(&e, StyleOpen::Create);
     (v.name, v.kind) = ("Foo".into(), StyleDialogType::Linked);
     e.style_dialog_apply(v, fonts());
-    assert_eq!(styles(&e).get("Foo").and_then(|s| s.link.as_deref()), Some("FooChar1"));
-    assert_eq!(styles(&e).get("FooChar").map(|s| s.name.as_str()), Some("Foo Char"), "the other style stays");
-    assert!(styles(&e).get("FooChar").is_some_and(|s| s.raw.contains("<w:i/>")));
+    assert_eq!(style(&e, "Foo").and_then(|s| s.link.clone()).as_deref(), Some("FooChar1"));
+    assert_eq!(name(&e, "FooChar").as_deref(), Some("Foo Char"), "the other style stays");
+    assert!(xml_of(&e, "FooChar").contains("<w:i/>"));
 }
 
 #[test]
@@ -359,7 +382,7 @@ fn modifying_a_linked_style_formats_its_character_half() {
     now.size = Points(20.0);
     let v = e.style_dialog_update(&was, now, fonts()).expect("updates");
     e.style_dialog_apply(v, fonts());
-    let size = |id: &str| styles(&e).get(id).and_then(|s| s.base.rpr.size);
+    let size = |id: &str| style(&e, id).and_then(|s| s.format.char.size);
     assert_eq!((size("Heading1"), size("Heading1Char")), (Some(20.0), Some(20.0)));
 }
 
@@ -387,7 +410,7 @@ fn table_look(e: &Editor) -> String {
 fn a_table_style_edit_formats_its_tables_as_a_fresh_read_does() {
     let body = r#"<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>"#;
     let mut e = open_pkg(&pkg(GRID, body));
-    let raw = styles(&e).get("TableGrid").expect("TableGrid").raw.replace("w:sz=\"4\"", "w:sz=\"18\"").replace(
+    let raw = xml_of(&e, "TableGrid").replace("w:sz=\"4\"", "w:sz=\"18\"").replace(
         "</w:tblBorders></w:tblPr>",
         r#"</w:tblBorders><w:tblStyleRowBandSize w:val="2"/><w:tblCellMar><w:left w:w="216" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/></w:tcPr>"#,
     );
@@ -419,11 +442,7 @@ fn a_style_edit_with_track_changes_on_records_no_revisions() {
     let mut e = open_pkg(&pkg(st, "<w:p><w:r><w:t>x</w:t></w:r></w:p>"));
     e.execute(Command::SetTrackChanges(true), fonts());
     assert!(e.tracking(), "setup: tracking");
-    let raw = styles(&e)
-        .get("Normal")
-        .expect("Normal")
-        .raw
-        .replace("</w:style>", "<w:pPr><w:jc w:val=\"center\"/></w:pPr><w:rPr><w:sz w:val=\"40\"/></w:rPr></w:style>");
+    let raw = xml_of(&e, "Normal").replace("</w:style>", "<w:pPr><w:jc w:val=\"center\"/></w:pPr><w:rPr><w:sz w:val=\"40\"/></w:rPr></w:style>");
     e.edit_styles("Modify Style", |s| s.set_xml(raw), fonts());
     let p = first_para(&e);
     assert_eq!((p.style.jc, p.mark.size), (crate::docx::props::Jc::Center, 20.0), "the style applies");
@@ -437,7 +456,7 @@ fn a_built_in_style_the_document_lacks_is_listed_applied_and_added_in_one_step()
     let mut e =
         Editor::open(&super::blank_body("<w:p><w:r><w:t>Head</w:t></w:r></w:p><w:p><w:r><w:t>body</w:t></w:r></w:p>"), fonts()).expect("opens");
     e.complete(fonts());
-    assert!(styles(&e).get("Heading1").is_none(), "a blank document defines no headings");
+    assert!(style(&e, "Heading1").is_none(), "a blank document defines no headings");
     let listed = crate::services::styles::list(e.document(), None, false);
     assert!(listed.iter().any(|s| s.id.0 == "Heading1" && s.name == "Heading 1" && s.preview.size.0 == 20.0), "the gallery offers it");
     let undo = e.history().undo_depth();
@@ -451,7 +470,7 @@ fn a_built_in_style_the_document_lacks_is_listed_applied_and_added_in_one_step()
     let again = reopened(&e);
     assert_eq!(first_para(&again).style.style_id.as_deref(), Some("Heading1"));
     e.execute(Command::Undo(Default::default()), fonts());
-    assert!(styles(&e).get("Heading1").is_none(), "undone with it");
+    assert!(style(&e, "Heading1").is_none(), "undone with it");
     e.execute(Command::Select(crate::api::command::SelectUnit::Paragraph), fonts());
     e.execute(Command::ApplyCharacterStyle(Some(StyleId("Strong".into()))), fonts());
     assert!(first_para(&e).inlines.iter().filter_map(|i| i.run()).any(|r| r.bold && r.style_id.as_deref() == Some("Strong")));
@@ -469,9 +488,8 @@ fn a_built_in_style_the_document_lacks_opens_in_the_style_dialog_and_saves_with_
     now.size = Points(30.0);
     let v = e.style_dialog_update(&was, now, fonts()).expect("updates");
     e.style_dialog_apply(v, fonts());
-    let sheet = styles(&e);
-    let h4 = sheet.get("Heading4").expect("added");
-    assert_eq!((h4.name.as_str(), h4.base.rpr.size, h4.based_on.as_deref()), ("heading 4", Some(30.0), Some("Normal")));
+    let h4 = style(&e, "Heading4").expect("added");
+    assert_eq!((h4.name.as_deref(), h4.format.char.size, h4.based_on.as_deref()), (Some("heading 4"), Some(30.0), Some("Normal")));
 }
 
 #[test]
@@ -504,7 +522,7 @@ fn a_table_style_edit_keeps_the_tables_own_alignment_and_row_heights() {
     e.execute(Command::SetRowCanBreak(true), fonts());
     let own = look(&e);
     assert_eq!(own, (crate::docx::props::Jc::Center, Some((30.0, crate::docx::HeightRule::Exact)), false));
-    let raw = styles(&e).get("TableGrid").expect("TableGrid").raw.replace("w:sz=\"4\"", "w:sz=\"12\"");
+    let raw = xml_of(&e, "TableGrid").replace("w:sz=\"4\"", "w:sz=\"12\"");
     e.edit_styles("Modify Style", |s| s.set_xml(raw), fonts());
     assert_eq!(look(&e), own, "the table's own stay");
     assert_eq!(look(&reopened(&e)), own);
@@ -524,14 +542,14 @@ fn a_table_style_edit_keeps_the_tables_own_alignment_and_row_heights() {
     assert_eq!(table_look(&e), table_look(&reopened(&e)));
     // Taken out of the style, the style's alignment goes from the tables that took it.
     let mut e = open_pkg(&pkg(&style, body));
-    let raw = styles(&e).get("TableGrid").expect("TableGrid").raw.replace(r#"<w:jc w:val="right"/>"#, "").replace("<w:cantSplit/>", "");
+    let raw = xml_of(&e, "TableGrid").replace(r#"<w:jc w:val="right"/>"#, "").replace("<w:cantSplit/>", "");
     e.edit_styles("Modify Style", |s| s.set_xml(raw), fonts());
     assert_eq!(look(&e), (crate::docx::props::Jc::Left, None, false));
     assert_eq!(look(&e), look(&reopened(&e)));
 }
 
 fn bigger_normal(e: &mut Editor) {
-    let raw = styles(e).get("Normal").expect("Normal").raw.clone();
+    let raw = xml_of(e, "Normal");
     let xml = raw.replace("</w:style>", "<w:rPr><w:sz w:val=\"40\"/></w:rPr></w:style>");
     e.edit_styles("Modify Style", |s| s.set_xml(xml), fonts());
 }
@@ -665,8 +683,8 @@ fn renaming_a_linked_style_keeps_its_character_halfs_formatting() {
     now.name = "Quotation".into();
     let v = e.style_dialog_update(&was, now, fonts()).expect("updates");
     e.style_dialog_apply(v, fonts());
-    assert_eq!(styles(&e).get("Quote").map(|s| s.name.as_str()), Some("Quotation"), "renamed");
-    assert!(styles(&e).get("QuoteChar").is_some_and(|s| s.raw.contains("<w:i/>")), "the character half keeps its formatting");
+    assert_eq!(name(&e, "Quote").as_deref(), Some("Quotation"), "renamed");
+    assert!(xml_of(&e, "QuoteChar").contains("<w:i/>"), "the character half keeps its formatting");
     assert_eq!((italic(&e), italic(&reopened(&e))), (Some(true), Some(true)));
 }
 
@@ -676,13 +694,13 @@ fn a_style_dialog_refuses_another_type_than_the_style_it_opened_on() {
     use crate::api::services::{StyleDialogType, StyleOpen};
     use crate::api::value::StyleId;
     let mut e = linked();
-    let raw = styles(&e).get("Heading1").expect("Heading1").raw.clone();
+    let was = xml_of(&e, "Heading1");
     let rev = e.revision();
     let mut v = dialog(&e, StyleOpen::Modify(StyleId("Heading1".into())));
     v.kind = StyleDialogType::List;
     v.list_levels = vec![ListLevel { text: "%1.".into(), start: 1, ..Default::default() }];
     assert!(matches!(e.style_dialog_apply(v, fonts()), super::super::commands::Outcome::Refused(_)));
-    assert_eq!((styles(&e).get("Heading1").map(|s| s.raw.clone()), e.revision()), (Some(raw), rev), "nothing changed");
+    assert_eq!((defs(&e).style_xml("Heading1"), e.revision()), (Some(was), rev), "nothing changed");
 }
 
 #[test]
@@ -715,11 +733,11 @@ fn a_built_in_table_style_outside_a_table_adds_nothing() {
     use crate::api::value::StyleId;
     let mut e = Editor::open(&super::blank_body("<w:p><w:r><w:t>text</w:t></w:r></w:p>"), fonts()).expect("opens");
     e.complete(fonts());
-    assert!(styles(&e).get("TableSimple1").is_none(), "setup: a style the document lacks");
+    assert!(style(&e, "TableSimple1").is_none(), "setup: a style the document lacks");
     let (rev, undo) = (e.revision(), e.history().undo_depth());
     let out = e.execute(Command::SetTableStyle(StyleId("TableSimple1".into())), fonts());
     assert!(matches!(out, super::super::commands::Outcome::Unchanged(_)), "{out:?}");
-    assert!(styles(&e).get("TableSimple1").is_none(), "no definition added");
+    assert!(style(&e, "TableSimple1").is_none(), "no definition added");
     assert_eq!((e.revision(), e.history().undo_depth()), (rev, undo), "no undo step");
 }
 
@@ -740,17 +758,18 @@ fn defaults_set_in_a_self_closing_styles_part_save_well_formed() {
         .unwrap();
     let dom = roxmltree::Document::parse(&xml).unwrap_or_else(|err| panic!("{err}: {xml}"));
     assert!(dom.root_element().children().any(|n| n.has_tag_name("docDefaults")), "{xml}");
-    assert_eq!(styles(&reopened(&e)).doc_rpr.size, Some(14.0));
+    assert_eq!(defs(&reopened(&e)).cascade().doc_char().size, Some(14.0));
 }
 
 #[test]
 fn latent_styles_are_set_from_one_element_alone() {
-    let mut live = Styles::parse(Some(&wrap(TN)), colours());
+    let mut live = definitions(TN);
     let one = r#"<w:latentStyles w:defUIPriority="99"/>"#;
-    assert!(live.set_latent_xml(format!("{one}{TG}")).is_err(), "a fragment with another element");
-    assert!(live.latent.raw.is_none());
-    live.set_latent_xml(one.to_string()).expect("one element");
-    assert_eq!(live.latent.raw.as_deref(), Some(one));
+    assert!(live.style_edits().set_latent_xml(format!("{one}{TG}")).is_err(), "a fragment with another element");
+    let latent = |d: &Definitions| d.typed().styles.latent.as_ref().map(|l| l.xml(&d.colours(), &d.cx()).into_owned());
+    assert_eq!(latent(&live), None);
+    live.style_edits().set_latent_xml(one.to_string()).expect("one element");
+    assert_eq!(latent(&live).as_deref(), Some(one));
 }
 
 /// The styles part `e` saves.
@@ -786,4 +805,52 @@ fn a_style_updated_to_the_selection_takes_no_tracked_change() {
     let body = format!(r#"<w:p><w:r><w:rPr><w:b/>{}{}</w:rPr><w:t>text</w:t></w:r></w:p>"#, change(1), change(2));
     let x = update_normal(normal, &body);
     assert!(x.contains("<w:b/>") && !x.contains("rPrChange"), "{x}");
+}
+
+// What a style made or edited writes
+
+fn fixture(dir: &str, name: &str) -> Editor {
+    let path = crate::layout::tests::output::root().join("fixtures").join(dir).join(name);
+    Editor::open(&std::fs::read(&path).expect("reads"), fonts()).expect("opens")
+}
+
+/// A new style from a paragraph whose formatting is written under the main part's own prefix (or a default
+/// namespace) keeps its formatting in the styles part.
+#[test]
+fn a_style_from_formatting_under_another_prefix_keeps_it() {
+    use super::super::position::{Position, StoryId};
+    use super::super::selection::{Granularity, Selection};
+    use crate::api::styles::{NewStyle, StyleCategory};
+    for (k, jc, run) in [(1, "center", "<w:b/>"), (2, "right", "<w:i/>")] {
+        let mut e = fixture("model", "namespace-dependencies.docx");
+        let at = Position::text(StoryId::Body, super::para_id(&e, k), crate::layout::Unit(2));
+        e.selection = Selection::range(at, at, Granularity::Char);
+        let new = NewStyle { category: StyleCategory::Paragraph, from_selection: true, ..Default::default() };
+        let (out, id) = e.create_style(new, fonts());
+        assert!(matches!(out, super::super::commands::Outcome::Changed(_)), "{out:?}");
+        let id = id.expect("its id").0;
+        let typed = defs(&e).typed();
+        let (cx, colours) = (typed.styles.cx(), typed.cascade.colours);
+        let xml = typed.styles.styles[id.as_str()].xml(&colours, &cx).into_owned();
+        assert!(xml.contains(&format!("<w:pPr><w:jc w:val=\"{jc}\"/></w:pPr><w:rPr>{run}</w:rPr>")), "paragraph {k}: {xml}");
+    }
+}
+
+/// A table style's part emptied and then edited again in one change keeps its type.
+#[test]
+fn a_table_part_emptied_and_edited_again_keeps_its_type() {
+    use crate::api::services::TableStylePart;
+    use crate::api::styles::{StyleChange, TablePartFormatting};
+    use crate::api::value::{CellAlignment, StyleId};
+    let mut e = fixture("render", "table-shading.docx");
+    let formatting = vec![Command::SetCellShading(None), Command::SetCellAlignment(CellAlignment::Center)];
+    let change =
+        StyleChange { parts: vec![TablePartFormatting { part: TableStylePart::OddBandedRows, clear: false, formatting }], ..Default::default() };
+    let out = e.modify_style(&StyleId("BandedGrid".into()), change, fonts());
+    assert!(matches!(out, super::super::commands::Outcome::Changed(_)), "{out:?}");
+    let typed = defs(&e).typed();
+    let (cx, colours) = (typed.styles.cx(), typed.cascade.colours);
+    let xml = typed.styles.styles["BandedGrid"].xml(&colours, &cx).into_owned();
+    assert_eq!(xml.matches("<w:tblStylePr").count(), xml.matches("<w:tblStylePr w:type=").count(), "{xml}");
+    assert!(xml.contains("<w:tblStylePr w:type=\"band1Horz\"><w:tcPr><w:vAlign w:val=\"center\"/></w:tcPr></w:tblStylePr>"), "{xml}");
 }

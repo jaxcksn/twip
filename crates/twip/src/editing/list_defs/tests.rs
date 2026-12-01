@@ -565,13 +565,7 @@ fn overrides(t: &TypedDefs, num: ListId) -> Vec<super::Override> {
     (0..9).map(|k| list.override_of(k)?.def.clone().map(|l| (l.clone(), level_definition(&l, &t.cascade.colours)))).collect()
 }
 
-/// The levels `over` names as the XML patches took them: each with the `w:lvl` of `raw` (a `w:num`) for it.
-fn patch_overrides(raw: &str, over: &[super::Override], cx: &Cx) -> Vec<xml::Override> {
-    xml::override_levels(raw, cx).into_iter().zip(over).map(|(x, o)| Some((x?, o.as_ref()?.1.clone()))).collect()
-}
-
-/// A list written with single-quoted attributes: a whole-list edit of a level it overrides reaches the override, which
-/// the XML patches missed (they read only double-quoted level indexes).
+/// A list written with single-quoted attributes: a whole-list edit of a level it overrides reaches the override.
 #[test]
 fn a_whole_list_edit_reaches_a_single_quoted_override() {
     let t = numbering(&part(concat!(
@@ -589,14 +583,11 @@ fn a_whole_list_edit_reaches_a_single_quoted_override() {
     let level = edited.get().override_of(1).and_then(|o| o.def.clone()).expect("its level");
     assert_eq!(level.text.as_deref(), Some("(%2)"));
     assert_eq!(texts(&edited.xml(&colours, &cx), &cx), ["(%2)"]);
-    let raw = held.xml(&colours, &cx).into_owned();
-    let patched = xml::num_xml(&raw, Levels::Full(&levels[..2]), &[], &patch_overrides(&raw, &over, &cx), &cx);
-    assert_eq!(patched, None, "the patches left the override as it was");
 }
 
 /// A single-quoted definition copied for a list's later paragraphs: the copy, under the new id, keeps what the
 /// definition holds beyond the levels the dialogs show (how its levels relate, a level's template code, its levels past
-/// the ones edited), where the XML patches (reading no id) wrote a new definition in its place.
+/// the ones edited).
 #[test]
 fn a_copied_single_quoted_definition_keeps_what_it_holds() {
     let t = numbering(&part(concat!(
@@ -616,15 +607,10 @@ fn a_copied_single_quoted_definition_keeps_what_it_holds() {
     assert_eq!(now.multi_level_type, single);
     assert_eq!(now.levels[0].as_ref().and_then(|l| l.template), Some(0x0409_000F));
     assert_eq!(texts(&written, &cx), ["%1.", "%2)"]);
-    let raw = held.xml(&colours, &cx).into_owned();
-    let patched = read(&xml::abstract_xml(5, Some(&raw), Levels::Full(&levels[..1]), None, &[], &[], &cx, &colours));
-    assert_eq!(patched.multi_level_type, Some(crate::format::Literal::Known(MultiLevelType::HybridMultilevel)), "the patches wrote a new one");
-    assert_eq!(patched.levels[0].as_ref().and_then(|l| l.template), None);
-    assert!(patched.levels[1].is_none());
 }
 
 /// A definition and a list with two elements for one level: an edit of the level changes only the one that counts (the
-/// last), where the XML patches changed the first of the definition's and every override of the level.
+/// last).
 #[test]
 fn an_edit_of_a_duplicated_level_changes_only_the_one_that_counts() {
     let t = numbering(&part(concat!(
@@ -642,9 +628,6 @@ fn an_edit_of_a_duplicated_level_changes_only_the_one_that_counts() {
     levels[0].level.text = "%1:".into();
     let typed = definition(0, Some(held), Levels::Full(&levels[..1]), None, &[], &[], &colours);
     assert_eq!(texts(&typed.xml(&colours, &cx), &cx), ["first", "%1:"]);
-    let raw = held.xml(&colours, &cx).into_owned();
-    let patched = xml::abstract_xml(0, Some(&raw), Levels::Full(&levels[..1]), None, &[], &[], &cx, &colours);
-    assert_eq!(texts(&patched, &cx), ["%1:", "%1."], "the patches changed the first");
     // The list's override
     let list = &t.numbering.lists[&ListId(2)];
     let over = overrides(&t, ListId(2));
@@ -653,7 +636,4 @@ fn an_edit_of_a_duplicated_level_changes_only_the_one_that_counts() {
     levels[0].level.text = "(%1)".into();
     let typed = overridden(list, Levels::Full(&levels[..1]), &[], &over).expect("the override edited");
     assert_eq!(texts(&typed.xml(&colours, &cx), &cx), ["early", "(%1)"]);
-    let raw = list.xml(&colours, &cx).into_owned();
-    let patched = xml::num_xml(&raw, Levels::Full(&levels[..1]), &[], &patch_overrides(&raw, &over, &cx), &cx).expect("edited");
-    assert_eq!(texts(&patched, &cx), ["(%1)", "(%1)"], "the patches changed every override of the level");
 }

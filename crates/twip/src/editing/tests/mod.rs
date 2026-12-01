@@ -76,6 +76,7 @@ mod toc;
 mod tracked_structure;
 mod transactions;
 pub(crate) mod vertical;
+mod xml_round_trip;
 
 use std::path::Path;
 
