@@ -1184,7 +1184,10 @@ fn paragraph(p: &Paragraph, res: &Definitions, cx: &Cx, region: Option<&TableReg
                 label: label.clone(),
                 value: value.clone(),
                 form: form.as_ref().map(|f| Rc::new(FormField { data: f.data.clone(), origin: Origin::NONE })),
-                run: run(r, res, base, cx)?,
+                // A field of a kind reads its start's run from its code's first run (else its end's), which evaluating
+                // it replaces with the run its value shows in (an error's bold toggled): its own isn't read, and what
+                // reading gives is compared ([`fields_read_back`])
+                run: if kind.is_some() { written(r, cx) } else { run(r, res, base, cx)? },
             }),
             Inline::FieldSep { id, run: r } => Ok(Inline::FieldSep { id: *id, run: run(r, res, base, cx)? }),
             Inline::FieldEnd { id, run: r } => Ok(Inline::FieldEnd { id: *id, run: run(r, res, base, cx)? }),
@@ -1390,16 +1393,22 @@ fn run(r: &Run, res: &Definitions, base: &crate::format::CharProps, cx: &Cx) -> 
     if !own(r) || r.rev.fmt.as_ref().is_some_and(|f| !own(&f.previous)) {
         return Err(GenerateError::Unsupported("character formatting that is not its own"));
     }
+    Ok(written(r, cx))
+}
+
+/// `r` with its authored properties written where `cx` describes; its tracked changes kept, a formatting change's
+/// earlier formatting written from its typed properties.
+fn written(r: &Run, cx: &Cx) -> Run {
     let fmt = r.rev.fmt.as_ref().map(|f| {
         let previous = RunStyle { direct: crate::format::RunDirect::typed(f.previous.direct.get().clone()), ..(*f.previous).clone() };
         Rc::new(FormatChange { previous: Rc::new(previous), ..(**f).clone() })
     });
     let rev = RunRevisions { fmt, ..r.rev.clone() };
-    Ok(match r.direct.moved_to(cx) {
+    match r.direct.moved_to(cx) {
         Some(direct) => Rc::new(RunStyle { direct, rev, ..(**r).clone() }),
         None if r.rev.fmt.is_none() => r.clone(),
         None => Rc::new(RunStyle { rev, ..(**r).clone() }),
-    })
+    }
 }
 
 /// Whether a range marker is a move's.

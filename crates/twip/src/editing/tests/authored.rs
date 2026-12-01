@@ -4000,3 +4000,25 @@ fn a_style_separator_generates_as_the_paragraphs_it_joins() {
 pub(crate) fn generated_joined_package() -> Vec<u8> {
     crate::docx::write::generate(Editor::open(&with_joins(), fonts()).expect("opens").document()).expect("generates")
 }
+
+// Field result formatting
+
+/// A field whose value is an error shows it in its result's run with bold toggled, which reading gives its start
+/// again from what it is written with; generated, it reads back so, laid out alike: a code Word takes for a bookmark
+/// that isn't there (as the sub-template fixture's), in a bold paragraph and a plain one.
+#[test]
+fn a_field_s_error_generates_in_the_run_its_value_shows_in() {
+    let field = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> SUBTEMPLATE Violation </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let body = format!(r#"<w:p><w:pPr><w:pStyle w:val="Strong"/></w:pPr>{field}</w:p><w:p>{field}</w:p>"#);
+    let mut e = Editor::open(&with_strong_style(&body), fonts()).expect("opens");
+    let starts = |d: &Document| -> Vec<(bool, Option<String>)> {
+        let begins = all_paras(&d.sections[0].blocks).into_iter().flat_map(|p| p.inlines.iter());
+        begins.filter_map(|i| if let Inline::FieldBegin { run, value, .. } = i { Some((run.bold, value.clone())) } else { None }).collect()
+    };
+    let error = Some("Error! Bookmark not defined.".to_string());
+    assert_eq!(starts(e.document()), [(false, error.clone()), (true, error)], "bold toggled over each result's run");
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let mut back = Editor::open(&bytes, fonts()).expect("reads back");
+    assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
+    assert_eq!(starts(back.document()), starts(e.document()));
+}
