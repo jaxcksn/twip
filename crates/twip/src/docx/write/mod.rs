@@ -7155,8 +7155,19 @@ fn width(w: &str, name: &str, v: &Width) -> String {
 fn border(w: &str, name: &str, b: &Option<Border>) -> String {
     let Some(b) = b else { return String::new() };
     let color = b.color.map_or("auto".to_string(), |c| format!("{c:06X}"));
+    let mut theme = String::new();
+    if let Some(t) = b.color_theme
+        && let Some(slot) = crate::docx::props::theme_name(t.slot)
+    {
+        theme.push_str(&format!(" {w}themeColor=\"{slot}\""));
+        for (attr, v) in [("themeTint", t.tint), ("themeShade", t.shade)] {
+            if let Some(v) = v {
+                theme.push_str(&format!(" {w}{attr}=\"{v:02X}\""));
+            }
+        }
+    }
     format!(
-        "<{w}{name} {w}val=\"{}\" {w}sz=\"{}\" {w}space=\"{}\" {w}color=\"{color}\"{}/>",
+        "<{w}{name} {w}val=\"{}\" {w}sz=\"{}\" {w}space=\"{}\" {w}color=\"{color}\"{theme}{}/>",
         crate::docx::line_style::border_val(b.style),
         (b.width * 8.0).round() as i64,
         b.space.round() as i64,
@@ -7994,6 +8005,27 @@ mod tests {
             let at = |name: &str| ex.find(&format!("<w:{name}")).unwrap_or_else(|| panic!("{name} in {ex}"));
             assert!(at("jc") < at("shd") && at("shd") < at("tblCellMar"), "{ex}");
         }
+    }
+
+    #[test]
+    fn a_new_table_s_borders_keep_their_theme_colours() {
+        let line =
+            |name: &str| format!(r#"<w:{name} w:val="single" w:sz="4" w:space="0" w:color="45B0E1" w:themeColor="accent1" w:themeTint="99"/>"#);
+        let borders = format!("<w:tblBorders>{}{}</w:tblBorders>", line("top"), line("insideH"));
+        let tc = format!("<w:tc><w:tcPr><w:tcBorders>{}</w:tcBorders></w:tcPr>", line("bottom"));
+        let body = format!("{}<w:p/>", one_cell(&borders, "<w:tc>", "a")).replacen("<w:tc>", &tc, 1);
+        let (mut doc, docx) = body_doc(&body);
+        // A copy made since reading, written from the model
+        let t = Table { origin: crate::docx::Origin::NONE, ..first_table(&mut doc).clone() };
+        let t = Table { rows: t.rows.iter().map(|r| Row { origin: crate::docx::Origin::NONE, ..r.clone() }).collect(), ..t };
+        let want = (t.borders[0].clone(), t.borders[4].clone(), t.rows[0].cells[0].bottom.clone());
+        assert!(want.0.as_ref().and_then(|b| b.color_theme).is_some(), "read with its theme colour");
+        doc.sections[0].blocks.push(Block::Table(t));
+        let saved = save(&doc, &docx).expect("saves");
+        let (again, _) = crate::docx::read_editable(&saved).expect("reads again");
+        let Some(Block::Table(t)) = again.sections[0].blocks.iter().rfind(|b| matches!(b, Block::Table(_))) else { panic!("the copy") };
+        let got = (t.borders[0].clone(), t.borders[4].clone(), t.rows[0].cells[0].bottom.clone());
+        assert_eq!(got, want, "{}", part_text(&saved, "word/document.xml"));
     }
 
     #[test]
