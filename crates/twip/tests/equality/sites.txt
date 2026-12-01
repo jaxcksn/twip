@@ -14,11 +14,14 @@ A	crates/twip-document/src/model.rs	authored_eq	Option<Rc<Foreign>>	&& x.numberi
 A	crates/twip-document/src/model.rs	authored_eq	RowRevisions	&& self.rev == o.rev
 L	crates/twip-document/src/model.rs	layout_eq	Option<Rc<ParaChange>>	&& *change == o.change
 L	crates/twip-document/src/model.rs	layout_eq	RunRevisions	&& *rev == o.rev
+derive	crates/twip-document/src/policy.rs	-	LayoutPolicy	#[derive(PartialEq)]
+none	crates/twip-document/src/policy.rs	any_option	LayoutPolicy	*self != LayoutPolicy { mode: self.mode, ..LayoutPolicy::default() }
 A	crates/twip-document/src/review.rs	authored_eq	Rc<[Foreign]>	&& self.previous_kept == o.previous_kept
 L	crates/twip/src/docx/drawing/mod.rs	same_kind	&ShapeKind<Origin>	a == b && same_child_spans(a, b)
 L	crates/twip/src/docx/drawing/mod.rs	same_shape	&Shape<Origin>	(Some(a), Some(b)) => a == b && same_spans(a, b),
 none	crates/twip/src/docx/merge_tests.rs	controls_read_with_their_properties	Inline	assert!(p.iter().any(|p| p.inlines.contains(&Inline::ControlStart(name)) && p.inlines.contains(&Inline::ControlEnd(name))));
 none	crates/twip/src/docx/merge_tests.rs	controls_read_with_their_properties	Inline	assert!(p.iter().any(|p| p.inlines.contains(&Inline::ControlStart(name)) && p.inlines.contains(&Inline::ControlEnd(name)))); (2)
+A	crates/twip/src/docx/origin.rs	earlier_as_read	Rc<[Foreign]>	let same = r.previous.authored_eq(&c.previous) && r.previous_grid == c.previous_grid && r.previous_kept == c.previous_kept;
 L	crates/twip/src/docx/origin.rs	same_but_story	Option<Rc<Foreign>>	&& *markup == o.markup
 L	crates/twip/src/docx/origin.rs	same_but_story	Vec<GroupPart>	&& *parts == o.parts
 L	crates/twip/src/docx/resolve.rs	check	ParaStyle	assert_eq!(*p.style, r.style, "{what}: paragraph {:?}", p.id);
@@ -32,6 +35,7 @@ L	crates/twip/src/docx/write/generate.rs	fields_read_back	Vec<Vec<Held>>	if list
 L	crates/twip/src/docx/write/generate.rs	objects_read_back	Float	&& bare_float(s) == bare_float(t)
 L	crates/twip/src/docx/write/generate.rs	objects_read_back	Picture	&& bare_picture(s) == bare_picture(t)
 L	crates/twip/src/docx/write/generate.rs	same_tables	Table	bare(x) == bare(y)
+L	crates/twip/src/docx/write/generate.rs	settings_read_back	LayoutPolicy	if known(policy) != known(&b.policy) || options(policy) != options(&b.policy) {
 derive	crates/twip/src/docx/write/mod.rs	-	Marker	#[derive(PartialEq)]
 A	crates/twip/src/docx/write/mod.rs	group_as	Marker	a.eq(b) && now_ids.iter().all(|id| s.controls.get(id).is_some_and(|k| k.as_read() || sdt_of(id).is_some()))
 A	crates/twip/src/docx/write/mod.rs	headers	CellRevisions	if a.rev != b.rev {
@@ -40,6 +44,8 @@ A	crates/twip/src/docx/write/mod.rs	row_fixes	RowRevisions	if was.rev != now.rev
 A	crates/twip/src/docx/write/mod.rs	row_props	RowRevisions	let same = was.is_some_and(|k| k.rev == row.rev);
 A	crates/twip/src/docx/write/mod.rs	separator_edits	Option<&Vec<Block>>	(now != src.separators.get(&key)).then(|| (t, now.map(Vec::as_slice)))
 A	crates/twip/src/docx/write/mod.rs	table_xml	Option<Rc<TableChange>>	if a.change != t.change {
+A	crates/twip/src/docx/write/settings.rs	document_settings	LayoutPolicy	if read.policy != now.policy {
+A	crates/twip/src/docx/write/settings.rs	document_settings	Rc<[Foreign]>	let el = compat_xml(out, w, &now.policy, read.policy.other == now.policy.other)?;
 none	crates/twip/src/editing/elements.rs	para	Inline	let end = p.inlines[k..].iter().position(|x| *x == Inline::ControlEnd(*c)).map_or(p.inlines.len(), |e| k + e);
 L	crates/twip/src/editing/format.rs	reresolve_stale	TableProps	if props != TableProps::of(t) {
 L	crates/twip/src/editing/format.rs	table_again	Vec<Row>	let rows = (rows != t.rows).then_some(rows);

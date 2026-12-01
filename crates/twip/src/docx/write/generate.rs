@@ -1462,16 +1462,20 @@ fn dropped(d: &Document) -> Result<Vec<(WarningCode, String)>, GenerateError> {
     Ok(out)
 }
 
+/// Document protection's element as read, while it holds the protection's settings.
+fn protection_held(p: &super::super::review::Protection) -> Option<&Foreign> {
+    p.kept.as_ref().filter(|k| crate::docx::foreign::reread(k, crate::docx::reader::protection).is_some_and(|q| q.same(p)))
+}
+
 /// The objects in `back`, the package written, are `out`'s, paragraph by paragraph in every story: its pictures (their
 /// images too), bookmarks and editing permissions; and its document protection (its element as read too, while that
 /// holds its settings).
 fn objects_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
     let (x, y) = (&out.settings.protection, &back.settings.protection);
     // Its element as read, while it holds its settings, as it is written
-    fn held(p: &super::super::review::Protection) -> Option<&Foreign> {
-        p.kept.as_ref().filter(|k| crate::docx::foreign::reread(k, crate::docx::reader::protection).is_some_and(|q| q.same(p)))
-    }
-    let kept = |x, y: &super::super::review::Protection| held(x).is_none_or(|k| kept_canonical(Some(k), &[]) == kept_canonical(y.kept.as_ref(), &[]));
+    let kept = |x, y: &super::super::review::Protection| {
+        protection_held(x).is_none_or(|k| kept_canonical(Some(k), &[]) == kept_canonical(y.kept.as_ref(), &[]))
+    };
     if !(x.is_none() && y.is_none() || x.as_ref().zip(y.as_ref()).is_some_and(|(x, y)| x.same(y) && kept(x, y))) {
         return Err(GenerateError::Unsupported("document protection that reads back otherwise"));
     }
