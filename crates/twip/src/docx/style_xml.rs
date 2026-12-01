@@ -32,10 +32,6 @@ use super::definitions::StyleHolders;
 use super::para_props::{self, Owned};
 use super::prop_xml::{Compare, Out, Sink, foreign_child, props_key, reread, strip, with_attr};
 use super::props::ThemeColours;
-#[cfg(test)]
-use super::props::{self as xml_props};
-#[cfg(test)]
-use super::styles;
 use super::table_props::{self as tp, CellDirect, RowDirect, TableDirect};
 use super::write::props::{Cx, STYLE};
 use super::xml::{W, attr, child, children, is_w, on_off, on_off_str, val};
@@ -1471,17 +1467,6 @@ impl Expansions {
 
 pub use super::definitions::StyleEditError;
 
-#[cfg(test)]
-impl From<styles::StyleEditError> for StyleEditError {
-    fn from(e: styles::StyleEditError) -> StyleEditError {
-        match e {
-            styles::StyleEditError::Malformed => StyleEditError::Malformed,
-            styles::StyleEditError::Loop => StyleEditError::Loop,
-            styles::StyleEditError::Missing => StyleEditError::Missing,
-        }
-    }
-}
-
 /// What the WordprocessingML adapter adds to a document's styles: reading them from a styles part, and working out
 /// again what depends on them together over the elements they are written as.
 pub trait StylesPart: Sized {
@@ -1720,7 +1705,7 @@ fn finish(sheet: &mut StyleSheet, fresh: Option<&[&str]>, xml_of: &mut dyn FnMut
         (order, paragraph, table, character, numbering);
 }
 
-// Conversion to the XML path's structures
+// Regions of other types
 
 /// Whether `s` writes conditional regions of a type none of [`RegionKind`]'s names: they format nothing, but count as
 /// regions it has.
@@ -1750,149 +1735,4 @@ pub fn other_region_chars(s: &Style) -> Vec<CharProps> {
         }
     }
     by_type.into_values().collect()
-}
-
-#[cfg(test)]
-/// A level as the XML path holds it, a theme colour's value as `colours` resolve it.
-fn frozen_region(f: &StyleFormat, colours: &ThemeColours) -> styles::Region {
-    let mut tc = tp::tc_props(&f.cell, colours);
-    // Text flow as written
-    let flow = f.cell.foreign.as_deref().and_then(|x| {
-        x.attributes.iter().find(|a| {
-            a.on.as_ref().is_some_and(|q| &*q.ns == W && &*q.local == "textDirection")
-                && &*a.name.local == "val"
-                && a.stands_for.as_deref() == tc.text_direction.as_deref()
-        })
-    });
-    if let Some(a) = flow {
-        tc.text_direction = Some(a.value.to_string());
-    }
-    styles::Region {
-        ppr: para_props::to_para_props(&f.para, colours),
-        rpr: char_props::to_run_props(&f.char, colours),
-        tbl: tp::tbl_props(&f.table, colours),
-        tc,
-        tr: tp::tr_props(&f.row),
-        size_over_normal: None,
-        sets_text: crate::format::sets_text(f),
-        mark_at_style: false,
-    }
-}
-
-#[cfg(test)]
-/// Style entry `e` of a sheet read from a styles part, written `raw`, as the XML path's reader holds it after reading
-/// the part: theme colours resolved by `colours`, a table style's run properties from Word's built-in table defaults
-/// where it takes them, and Word's built-in default table style's fixed properties in place of its own.
-pub fn frozen_style(e: &StyleEntry, raw: &str, colours: &ThemeColours) -> styles::Style {
-    let s = &*e.style;
-    let mut base = frozen_region(&s.format, colours);
-    let mut regions: HashMap<String, styles::Region> = HashMap::new();
-    for c in s.foreign.as_deref().map_or(&[][..], |f| &f.children) {
-        if &*c.name.ns != W || &*c.name.local != "tblStylePr" {
-            continue;
-        }
-        // Regions of other types
-        let other = reread(c, |x| {
-            let r = x.first_element_child()?;
-            let t = attr(r, "type").filter(|t| region_kind(Some(t)).is_none())?;
-            let mut f = StyleFormat::default();
-            region_children(&mut f, r, &mut ForeignProps::default());
-            Some((t.to_string(), f))
-        });
-        if let Some((t, f)) = other.flatten() {
-            regions.insert(t, frozen_region(&f, colours));
-        }
-    }
-    for r in &s.regions {
-        regions.insert(region_literal(r.kind).to_string(), frozen_region(&r.format, colours));
-    }
-    if e.word_run_defaults {
-        let r = &mut base.rpr;
-        r.size = r.size.or(Some(10.0));
-        r.color = r.color.or(Some(None));
-        r.spacing = r.spacing.or(Some(0.0));
-        r.scale = r.scale.or(Some(100.0));
-    }
-    let mut based_on = s.based_on.as_deref().map(str::to_string);
-    if s.word_default_table() {
-        let margins = xml_props::Margins { top: Some(0.0), left: Some(5.4), bottom: Some(0.0), right: Some(5.4) };
-        let tbl = xml_props::TblProps { ind: Some(crate::document::format::Width::Dxa(0.0)), margins, ..xml_props::TblProps::default() };
-        base = styles::Region { tbl, ..styles::Region::default() };
-        regions.clear();
-        based_on = None;
-    }
-    let kind = match s.kind {
-        StyleKind::Paragraph => styles::StyleKind::Paragraph,
-        StyleKind::Character => styles::StyleKind::Character,
-        StyleKind::Table => styles::StyleKind::Table,
-        StyleKind::Numbering => styles::StyleKind::Numbering,
-    };
-    let text = |v: &Option<Rc<str>>| v.as_deref().map(str::to_string);
-    styles::Style {
-        id: s.id.to_string(),
-        name: s.name.as_deref().unwrap_or_default().to_string(),
-        aliases: s.aliases.iter().map(|a| a.to_string()).collect(),
-        quick: s.quick.unwrap_or(false),
-        kind,
-        based_on,
-        next: text(&s.next),
-        default: s.default.unwrap_or(false),
-        link: text(&s.link),
-        priority: s.priority,
-        meta: styles::StyleMeta {
-            semi_hidden: s.meta.semi_hidden.unwrap_or(false),
-            hidden: s.meta.hidden.unwrap_or(false),
-            unhide_when_used: s.meta.unhide_when_used.unwrap_or(false),
-            locked: s.meta.locked.unwrap_or(false),
-            auto_redefine: s.meta.auto_redefine.unwrap_or(false),
-        },
-        custom: s.custom.unwrap_or(false),
-        base,
-        regions,
-        origin: match e.origin {
-            DefinedIn::Document => styles::StyleOrigin::Document,
-            DefinedIn::Glossary => styles::StyleOrigin::Glossary,
-        },
-        raw: raw.to_string(),
-        frozen: e.frozen,
-        order: e.order,
-    }
-}
-
-#[cfg(test)]
-/// The document's run and paragraph defaults as the XML path holds them: the defaults' own, else Word's.
-pub fn frozen_defaults(d: Option<&Defaults>, colours: &ThemeColours) -> (xml_props::RunProps, xml_props::ParaProps) {
-    let run = d
-        .and_then(|d| d.char.as_ref())
-        .map_or_else(|| char_props::to_run_props(&Defaults::word_char(), colours), |c| char_props::to_run_props(c, colours));
-    let para = d
-        .and_then(|d| d.para.as_ref())
-        .map_or_else(|| para_props::to_para_props(&Defaults::word_para(), colours), |p| para_props::to_para_props(p, colours));
-    (run, para)
-}
-
-#[cfg(test)]
-/// Latent styles as the XML path holds them, written `raw`.
-pub fn frozen_latent(l: Option<&LatentStyles>, raw: Option<&str>) -> styles::LatentStyles {
-    let Some(l) = l else { return styles::LatentStyles::default() };
-    styles::LatentStyles {
-        priority: l.priority,
-        semi_hidden: l.semi_hidden.unwrap_or(false),
-        unhide_when_used: l.unhide_when_used.unwrap_or(false),
-        quick: l.quick.unwrap_or(false),
-        locked: l.locked.unwrap_or(false),
-        exceptions: l
-            .exceptions
-            .iter()
-            .map(|x| styles::LatentStyle {
-                name: x.name.to_string(),
-                priority: x.priority,
-                semi_hidden: x.semi_hidden,
-                unhide_when_used: x.unhide_when_used,
-                quick: x.quick,
-                locked: x.locked,
-            })
-            .collect(),
-        raw: raw.map(str::to_string),
-    }
 }

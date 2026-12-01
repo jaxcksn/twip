@@ -11,12 +11,6 @@ use std::ops::Range;
 use roxmltree::Node;
 
 use super::model::Gallery;
-#[cfg(test)]
-use super::numbering::Numbering;
-#[cfg(test)]
-use super::props::{ParaProps, RunProps};
-#[cfg(test)]
-use super::styles::{StyleKind, StyleOrigin, Styles};
 use super::xml::*;
 use crate::document::paragraph::ListId;
 use crate::format::{DefinedIn, ListChoice, ListDefId, Lists, StyleSheet};
@@ -32,24 +26,6 @@ pub fn to_view_xml<'a>(map: &GlossaryMap, xml: &'a str) -> Cow<'a, str> {
 /// Part XML written from the model, with its ids back as `map`'s glossary parts name them.
 pub fn to_glossary_xml<'a>(map: &GlossaryMap, xml: &'a str) -> Cow<'a, str> {
     remap_xml(xml, |s| map.styles.glossary(&s.to_string()), |n| map.nums.glossary(&n))
-}
-
-#[cfg(test)]
-fn map_ppr(map: &GlossaryMap, p: &mut ParaProps) {
-    if let Some(s) = &mut p.style {
-        *s = map.styles.view(s);
-    }
-    // numId 0 removes numbering; it names no list.
-    if let Some(n) = p.num_id.as_mut().filter(|n| **n != 0) {
-        *n = map.nums.view(n);
-    }
-}
-
-#[cfg(test)]
-fn map_rpr(map: &GlossaryMap, p: &mut RunProps) {
-    if let Some(s) = &mut p.style {
-        *s = map.styles.view(s);
-    }
 }
 
 /// `xml` with every `w:pStyle`, `w:rStyle` and `w:tblStyle` value through `style` and every `w:numId` (but 0) through
@@ -84,70 +60,6 @@ fn remap_xml<'a>(xml: &'a str, style: impl Fn(&str) -> String, num: impl Fn(i64)
     }
     out.push_str(&xml[at..]);
     Cow::Owned(out)
-}
-
-#[cfg(test)]
-/// Adds the glossary's styles and lists to the document's tables and returns how their ids map.
-pub fn merge_tables(styles: &mut Styles, numbering: &mut Numbering, glossary_styles: Styles, glossary_numbering: Numbering) -> GlossaryMap {
-    let mut map = GlossaryMap::default();
-    let fresh = |ids: Vec<i64>, free: &mut dyn Iterator<Item = i64>, m: &mut IdMap<i64>| {
-        for (g, id) in ids.into_iter().zip(free) {
-            m.insert(g, id);
-        }
-    };
-    let sorted = |mut v: Vec<i64>| {
-        v.sort_unstable();
-        v
-    };
-    let mut free = crate::format::FreeIds::new(numbering.abstracts.keys().max().copied(), 0, |id| numbering.abstracts.contains_key(&id));
-    fresh(sorted(glossary_numbering.abstracts.keys().copied().collect()), &mut free, &mut map.abstracts);
-    let mut free = crate::format::FreeIds::new(numbering.nums.keys().max().copied(), 1, |id| numbering.nums.contains_key(&id));
-    fresh(sorted(glossary_numbering.nums.keys().copied().collect()), &mut free, &mut map.nums);
-
-    // Style names compare as names do in the styles part: without case.
-    let name = |id: &str, n: &str| if n.is_empty() { id.to_lowercase() } else { n.to_lowercase() };
-    let by_name: HashMap<String, String> = styles.by_id.values().map(|s| (name(&s.id, &s.name), s.id.clone())).collect();
-    let mut ids: Vec<&String> = glossary_styles.by_id.keys().collect();
-    ids.sort();
-    let mut own = Vec::new();
-    for id in ids {
-        let g = &glossary_styles.by_id[id];
-        match by_name.get(&name(&g.id, &g.name)) {
-            Some(doc_id) => map.styles.insert(g.id.clone(), doc_id.clone()),
-            None => {
-                let view = if styles.by_id.contains_key(&g.id) { format!("~g~{}", g.id) } else { g.id.clone() };
-                map.styles.insert(g.id.clone(), view);
-                own.push(g.id.clone());
-            }
-        }
-    }
-    for id in &own {
-        let mut s = glossary_styles.by_id[id].clone();
-        s.id = map.styles.view(&s.id);
-        s.based_on = s.based_on.map(|b| map.styles.view(&b));
-        s.next = s.next.map(|n| map.styles.view(&n));
-        map_ppr(&map, &mut s.base.ppr);
-        map_rpr(&map, &mut s.base.rpr);
-        s.origin = StyleOrigin::Glossary;
-        if s.kind == StyleKind::Paragraph {
-            styles.paragraph_order.push(s.id.clone());
-        }
-        styles.by_id.insert(s.id.clone(), s);
-    }
-    for (g, mut a) in glossary_numbering.abstracts {
-        for l in a.levels.iter_mut().flatten() {
-            l.pstyle = l.pstyle.take().map(|s| map.styles.view(&s));
-        }
-        a.num_style_link = a.num_style_link.map(|s| map.styles.view(&s));
-        a.origin = StyleOrigin::Glossary;
-        numbering.abstracts.insert(map.abstracts.view(&g), a);
-    }
-    for (g, mut n) in glossary_numbering.nums {
-        n.abstract_id = map.abstracts.view(&n.abstract_id);
-        n.origin = StyleOrigin::Glossary;
-        numbering.nums.insert(map.nums.view(&g), n);
-    }
-    map
 }
 
 /// Adds the glossary's typed styles and list definitions to the document's, and returns how their ids map: a style

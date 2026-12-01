@@ -37,9 +37,8 @@ WORK = REPO / "target" / "equality-audit"
 COPY = WORK / "workspace"
 RELATIONS = {"L", "A", "AL", "none", "derive", "?"}
 # Formats and authored properties no site may compare with `==`: each has named equality operations (`layout_eq`,
-# `authored_eq`, `same_run`). The frozen XML resolution baseline keeps its comparisons as they were.
+# `authored_eq`, `same_run`).
 FORBIDDEN = {"RunStyle", "ParaStyle", "Authored", "PreviousDirect"}
-BASELINE = {"crates/twip/src/docx/resolve.rs", "crates/twip/src/docx/props.rs", "crates/twip/src/docx/styles.rs", "crates/twip/src/docx/numbering.rs"}
 COMPARISON = re.compile(r"^binary operation `[!=]=` cannot be applied|^can't compare|`(?:Partial)?Eq`|trait bounds were not satisfied")
 ITEM = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum)\s+(\w+)")
 FN = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+(\w+)")
@@ -310,7 +309,7 @@ def main():
         elif rel == "?":
             problems.append(f"unclassified: {chr(9).join(key)}")
         compared = re.findall(r"\w+", key[2])
-        if any(t in FORBIDDEN for t in compared) and rel != "derive" and key[0] not in BASELINE:
+        if any(t in FORBIDDEN for t in compared) and rel != "derive":
             problems.append(f"compares {key[2]} with `==`; use its named equality operation: {chr(9).join(key)}")
     for p in problems:
         print(p)

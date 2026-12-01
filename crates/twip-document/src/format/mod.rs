@@ -562,11 +562,6 @@ pub struct ThemeFonts {
 }
 
 impl ThemeFonts {
-    /// An East Asian theme slot without a typeface ([`Self::resolve`] gives the Latin font).
-    pub fn ea_unset(&self, theme: &str) -> bool {
-        theme.ends_with("EastAsia") && if theme.starts_with("major") { self.major_ea.is_none() } else { self.minor_ea.is_none() }
-    }
-
     /// A theme font slot's name (`majorHAnsi`, `minorEastAsia`, ...) as a family name.
     pub fn resolve(&self, theme: &str) -> String {
         let major = theme.starts_with("major");
