@@ -2113,10 +2113,11 @@ pub(crate) fn generated_revisions_package() -> Vec<u8> {
     crate::docx::write::generate(tracked(fonts()).document()).expect("generates")
 }
 
-/// A tracked change's mark: what it does, its id, its author by name, its date and its move.
+/// A tracked change's mark: what it does, its author by name, its date and its move (its id aside: each element a
+/// revision writes has one of its own, so its elements read back as revisions of their own).
 fn mark_of(d: &Document, m: &crate::docx::review::RevisionMark) -> String {
     let who = d.people.get(m.author).map_or("?", |p| &p.name);
-    format!("{:?} {} {who} {:?} {:?}", m.kind, m.id.0, m.date.as_ref().map(|t| &t.raw), m.move_name)
+    format!("{:?} {who} {:?} {:?}", m.kind, m.date.as_ref().map(|t| &t.raw), m.move_name)
 }
 
 /// Every tracked change in `d`, in order: each section's, then in the body, the headers and footers (as the sections
@@ -4348,4 +4349,26 @@ fn a_custom_geometry_naming_its_values_as_built_ins_generates() {
     assert_eq!(first_geometry(&back), Some(geom));
     let (mut a, mut b) = (Editor::open(&src, fonts()).expect("opens"), Editor::open(&bytes, fonts()).expect("opens"));
     assert_eq!(dump(&mut a), dump(&mut b), "laid out alike");
+}
+
+/// Each revision element saved, or generated with no source, has an id of its own, as the schema requires: tracked
+/// edits record one revision over several elements (a table's rows, paragraph marks and runs).
+#[test]
+fn revision_elements_save_and_generate_with_ids_of_their_own() {
+    let e = tracked(fonts());
+    let repeated = |bytes: &[u8]| {
+        let xml = crate::docx::package::read(bytes, &[], "word/document.xml").expect("reads").expect("a main part");
+        let tags = "ins|del|moveFrom|moveTo|rPrChange|pPrChange|tblPrChange|trPrChange|tcPrChange|sectPrChange|cellIns|cellDel|cellMerge|numberingChange|tblGridChange|tblPrExChange";
+        let re = regex_lite::Regex::new(&format!(r#"<w:({tags}) w:id="(\d+)""#)).expect("a pattern");
+        let mut seen = std::collections::HashMap::<String, usize>::new();
+        re.captures_iter(&xml).for_each(|c| *seen.entry(c[2].to_string()).or_default() += 1);
+        let mut out: Vec<String> = seen.into_iter().filter(|(_, n)| *n > 1).map(|(id, _)| id).collect();
+        out.sort();
+        out
+    };
+    let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
+    assert_eq!(repeated(&saved), Vec::<String>::new(), "saved");
+    assert_eq!(repeated(&crate::docx::write::generate(e.document()).expect("generates")), Vec::<String>::new(), "generated");
+    let back = Editor::open(&saved, fonts()).expect("reads back");
+    assert_eq!(tracked_changes(back.document()).len(), tracked_changes(e.document()).len(), "the same changes");
 }

@@ -9,10 +9,56 @@ use crate::docx::props::ThemeColours;
 use crate::docx::review::{CellMarkKind, CellRevisions, GridChange, MarkKind, People, PreviousProps, RevisionMark, RowRevisions, TableChange};
 use crate::docx::table_props::PreviousXml;
 
-/// ` w:id=".." w:author=".." w:date=".."`: a mark's attributes, its date as it was read.
+/// The revision element ids a save under way has written ([`saving`]): each one once.
+struct Written {
+    used: std::collections::HashSet<i64>,
+    ids: crate::docx::review::IdCounter,
+}
+
+thread_local! {
+    static WRITTEN: std::cell::RefCell<Vec<Written>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A save writing revision elements: while it lives, each element gets an id of its own ([`attrs`]).
+pub(super) struct Saving(());
+
+impl Drop for Saving {
+    fn drop(&mut self) {
+        WRITTEN.with(|w| w.borrow_mut().pop());
+    }
+}
+
+/// The revision elements written until the result drops are those of one save, numbered from `ids` (the document's,
+/// which knows every id it holds and was read with): saves nest (an imported document generated inside another).
+pub(super) fn saving(ids: &crate::docx::review::IdCounter) -> Saving {
+    WRITTEN.with(|w| w.borrow_mut().push(Written { used: std::collections::HashSet::new(), ids: ids.clone() }));
+    Saving(())
+}
+
+/// The `w:id` an element of revision `id` writes as: `id` the first time in the save, a new one each time after, as
+/// every revision element's id is unique in a package (an element written as read keeps its own; outside a save,
+/// `id`).
+fn element_id(id: i64) -> i64 {
+    WRITTEN.with(|w| {
+        let mut w = w.borrow_mut();
+        let Some(s) = w.last_mut() else { return id };
+        if s.used.insert(id) {
+            return id;
+        }
+        loop {
+            let n = s.ids.next_revision_id();
+            if s.used.insert(n) {
+                break n;
+            }
+        }
+    })
+}
+
+/// ` w:id=".." w:author=".." w:date=".."`: a mark's attributes (its id one of its own in the save, [`element_id`]), its
+/// date as it was read.
 pub(super) fn attrs(w: &str, m: &RevisionMark, people: &People) -> String {
     let author = people.get(m.author).map_or("", |p| &p.name);
-    let mut s = format!(" {w}id=\"{}\" {w}author=\"{}\"", m.id.0, esc(author));
+    let mut s = format!(" {w}id=\"{}\" {w}author=\"{}\"", element_id(m.id.0), esc(author));
     if let Some(d) = &m.date {
         s.push_str(&format!(" {w}date=\"{}\"", esc(&d.raw)));
     }

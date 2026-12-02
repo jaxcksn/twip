@@ -157,6 +157,7 @@ fn generate_at(doc: &Document, depth: usize) -> Result<(Vec<u8>, Vec<(WarningCod
         data_parts,
         glossary,
         font_descriptions: doc.font_descriptions.clone(),
+        review_ids: doc.review_ids.clone(),
         ..Default::default()
     };
     apart(&mut out);
@@ -2064,10 +2065,11 @@ fn bare_control(p: &ControlProps, numbered: bool) -> ControlProps {
     }
 }
 
-/// A tracked change's mark as it reads back in another package: its id, its author by name, its date as written, what
-/// it does and the move it is part of.
+/// A tracked change's mark as it reads back in another package: its author by name, its date as written, what it does
+/// and the move it is part of. Its id aside: each element a revision writes has an id of its own (as every revision
+/// element's is unique in a package), so its elements read back as revisions of their own.
 #[derive(Debug, PartialEq)]
-struct Tracked(i64, Option<Rc<str>>, Option<Rc<str>>, MarkKind, Option<Rc<str>>);
+struct Tracked(Option<Rc<str>>, Option<Rc<str>>, MarkKind, Option<Rc<str>>);
 
 /// A tracked change of properties' earlier ones as written, compared by their typed value (but what reading keeps of
 /// their written form).
@@ -2186,7 +2188,7 @@ fn each_block(d: &Document, f: &mut dyn FnMut(&Block)) -> Result<(), GenerateErr
 /// in document order.
 fn revisions(d: &Document) -> Result<Vec<Revision>, GenerateError> {
     let who = |m: &RevisionMark| {
-        Tracked(m.id.0, d.people.get(m.author).map(|p| p.name.clone()), m.date.as_ref().map(|t| t.raw.clone()), m.kind, m.move_name.clone())
+        Tracked(d.people.get(m.author).map(|p| p.name.clone()), m.date.as_ref().map(|t| t.raw.clone()), m.kind, m.move_name.clone())
     };
     let run = |r: &RunStyle| {
         let authored = |r: &RunStyle| r.direct.get().as_deref().map(|p| crate::format::CharProps { foreign: None, ..p.clone() });
@@ -2293,8 +2295,9 @@ fn in_view(d: &Document, view: MarkupView) -> Result<Vec<Shown>, GenerateError> 
 }
 
 /// The tracked changes in `back`, the package written, are `out`'s, in every story and in document order: each mark's
-/// kind, id, author (by name), date and move, the earlier formatting of each change of properties, and the moves'
-/// range markers; and the original and the document with no markup show the same, as the views draw them.
+/// kind, author (by name), date and move (its id one of its own, [`Tracked`]), the earlier formatting of each change of
+/// properties, and the moves' range markers; and the original and the document with no markup show the same, as the
+/// views draw them.
 fn revisions_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
     let fail = Err(GenerateError::Unsupported("a tracked change that reads back otherwise"));
     if revisions(out)? != revisions(back)? {
