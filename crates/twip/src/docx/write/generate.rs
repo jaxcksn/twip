@@ -922,7 +922,7 @@ fn empty_paragraph(res: &Definitions) -> Paragraph {
         id: crate::docx::next_para_id(),
         div: None,
         controls: Vec::new(),
-        joined: Default::default(),
+        joined: crate::docx::no_joins(),
     }
 }
 
@@ -1670,10 +1670,11 @@ fn foreign(f: &Foreign) -> Foreign {
     Foreign { bindings: f.bindings.iter().filter(|b| main(b)).cloned().collect(), ..declared }
 }
 
-/// What generating `d` leaves out, each as a warning: its page borders' pictures ([`dropped_borders`]), the foreign content in its sections' settings (and theirs before
-/// a tracked change), in its building blocks' section settings and in its stories, and what its drawings keep as read (a chart's or a diagram's data, effects and
-/// 3-D), that names something in the package it was read from (a relationship, a package-scoped id), by its element's
-/// name; the headers and footers whose part didn't load, written empty; the building blocks reading left out.
+/// What generating `d` leaves out, each as a warning: its page borders' pictures ([`dropped_borders`]), the foreign
+/// content in its sections' settings (and theirs before a tracked change), in its building blocks' section settings
+/// and in its stories, and what its drawings keep as read (a chart's or a diagram's data, effects and 3-D), that names
+/// something in the package it was read from (a relationship, a package-scoped id), by its element's name; the headers
+/// and footers whose part didn't load, written empty; the building blocks reading left out.
 fn dropped(d: &Document) -> Result<Vec<(WarningCode, String)>, GenerateError> {
     let mut out = dropped_borders(d);
     for b in building_blocks(d).filter(|b| b.section.as_deref().is_some_and(|s| s.package_bound)) {
