@@ -1250,6 +1250,8 @@ impl Editor {
             let mut q = self.index.para(&self.doc, para)?.clone();
             q.controls.clear();
             q.inlines = vec![Inline::ControlStart(c), Inline::Picture(pic.clone(), run.clone()), Inline::ControlEnd(c)];
+            // The part of a joined paragraph the picture is in, as a paragraph of its own
+            (q.style, q.joined) = (q.part_style(offset.0), Default::default());
             let q = q.fresh_identity();
             Some(crate::docx::TextBox {
                 blocks: vec![crate::docx::Block::Para(q)],

@@ -1244,6 +1244,18 @@ impl Paragraph {
         before_own(&self.joined)
     }
 
+    /// The style of its part holding unit `at` as a paragraph of its own, which vanished marks joined nothing onto:
+    /// that part's own style ([`ParaStyle::parts`]) when it is joined; else its style. A unit past its text is in its
+    /// last part.
+    pub fn part_style(&self, at: u32) -> Rc<ParaStyle> {
+        let before = self.joined_before();
+        if before.is_empty() || self.style.parts.len() != before.len() + 1 {
+            return self.style.clone();
+        }
+        let k = before.iter().take_while(|j| j.end <= at).count();
+        self.style.parts[k].clone()
+    }
+
     /// The ends of [`Paragraph::joined`] moved by `to` (part, end).
     pub fn move_joined(&mut self, to: impl Fn(usize, u32) -> u32) {
         let moved = self.joined.iter().enumerate().map(|(k, j)| JoinedPart { end: to(k, j.end), ..j.clone() }).collect();
