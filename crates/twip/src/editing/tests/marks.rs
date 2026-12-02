@@ -453,3 +453,51 @@ fn typing_over_joined_paragraphs_takes_the_vanished_marks_it_covers() {
         assert_eq!(own(&e), first, "the first one's own properties, compat 15: {c15}");
     }
 }
+
+/// Removing a table of contents a vanished mark is in keeps the paragraph's parts where its text ends them, and
+/// undoes to what was there.
+#[test]
+fn removing_a_table_of_contents_across_a_vanished_mark_keeps_its_parts_in_its_text() {
+    use super::super::commands::{Command, Outcome};
+    let field = concat!(
+        r#"<w:r><w:t xml:space="preserve">Alpha </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+        r#"<w:r><w:instrText xml:space="preserve"> TOC \o "1-3" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+        r#"<w:r><w:t>Entry one</w:t></w:r>"#
+    );
+    let body = format!(
+        r#"<w:p><w:pPr>{FIRST}<w:rPr>{VANISH}</w:rPr></w:pPr>{field}</w:p><w:p><w:pPr>{SECOND}</w:pPr><w:r><w:t>Entry two</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
+    );
+    for c15 in [false, true] {
+        let mut e = lay_package(&in_compat(&body, c15));
+        let before = as_laid_out(&mut e);
+        let t = e.tables_of_contents().remove(0);
+        assert!(matches!(e.remove_table_of_contents(&t, fonts()), Outcome::Changed(_)), "removed");
+        for b in &e.document().sections[0].blocks {
+            let crate::docx::Block::Para(p) = b else { continue };
+            let len = p.inlines.iter().map(crate::docx::Inline::units).sum::<usize>() as u32;
+            assert!(p.joined.iter().all(|j| j.end <= len), "parts in its text: {:?} of {len}", p.joined);
+        }
+        crate::docx::write::generate(e.document()).expect("generates");
+        e.execute(Command::Undo(Default::default()), fonts());
+        assert_eq!(as_laid_out(&mut e), before, "undone");
+    }
+}
+
+/// A note separator of text made after a separator paragraph vanished marks joined is a paragraph of its own, in the
+/// own style of that paragraph's last part, and the document generates.
+#[test]
+fn a_separator_made_after_a_joined_paragraph_is_a_paragraph_of_its_own() {
+    use crate::docx::{Block, NoteKind, NoteSeparator};
+    let read = [para_xml(FIRST, VANISH, "Alpha beta"), para_xml(SECOND, SEPARATOR, "gamma delta"), para_xml(LAST, "", "epsilon zeta eta")].concat();
+    let mut e = lay_package(&in_compat(&read, true));
+    let Some(Block::Para(joined)) = e.document().sections[0].blocks.first().cloned() else { panic!("a paragraph") };
+    assert_eq!(joined.joined.len(), 2, "joined as read");
+    e.doc.separators.insert(NoteSeparator::Separator.key(NoteKind::Foot), vec![Block::Para(joined.clone())]);
+    assert!(matches!(e.set_note_separator(NoteKind::Foot, NoteSeparator::Notice, Some("Continued"), fonts()), crate::editing::Outcome::Changed(_)));
+    let made = &e.document().separators[&NoteSeparator::Notice.key(NoteKind::Foot)];
+    let Some(Block::Para(p)) = made.first() else { panic!("a paragraph") };
+    assert!(p.joined.is_empty(), "no parts");
+    let own = joined.style.parts.last().expect("its parts");
+    assert!(p.style.layout_eq(own) && p.style.authored_eq(own), "the last part's own style");
+    crate::docx::write::generate(e.document()).expect("generates");
+}

@@ -1047,8 +1047,9 @@ impl Editor {
             return Err(Outcome::Unchanged("locked"));
         }
         let mut tx = self.begin("Remove Table of Contents");
-        // Tracked: a tracked deletion of the same range.
-        if tx.tracked {
+        // Tracked, a tracked deletion of the same range; around paragraphs vanished marks joined, a deletion of it,
+        // which divides their parts as deleting text does
+        if tx.tracked || !first.joined.is_empty() || !last.joined.is_empty() {
             return match self.delete_range(&mut tx) {
                 Ok(Some(at)) => {
                     self.selection = Selection::Caret(at);

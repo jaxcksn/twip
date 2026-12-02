@@ -1224,6 +1224,7 @@ fn joined_parts(p: &Paragraph, res: &Definitions, own: &ParaDirect) -> Result<Ve
     let mut prev = 0;
     let mut out = Vec::with_capacity(p.joined.len());
     for (k, j) in p.joined.iter().enumerate().filter(|(_, j)| !j.own) {
+        // Reading and editing keep each part's end in its text, in order: a guard against a paragraph nothing makes
         if j.end < prev || j.end > len {
             return Err(GenerateError::Unsupported("a joined paragraph's part ending past its text"));
         }

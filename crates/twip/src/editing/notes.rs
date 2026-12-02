@@ -276,6 +276,8 @@ impl Editor {
                     t.split('\n')
                         .map(|line| {
                             let mut p = template.clone();
+                            // The template's last part when vanished marks joined it, as a paragraph of its own
+                            (p.style, p.joined) = (p.part_style(u32::MAX), Default::default());
                             let run = p.mark.clone();
                             p.inlines = if line.is_empty() { Vec::new() } else { vec![Inline::Text(line.trim_end_matches('\r').to_string(), run)] };
                             Block::Para(p)
