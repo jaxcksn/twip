@@ -86,6 +86,19 @@ fn first_difference(before: &str, after: &str) -> Option<String> {
     }
 }
 
+/// The fixtures generating leaves something out of, with what it reports: content naming the package it was read
+/// from, which the owner decided is dropped with a warning (a chart's data names its chart part and that part's own
+/// relationships, which the model doesn't hold). Everything else in them must read back as it was.
+const DROPPED: &[(&str, &str)] = &[
+    ("fixtures/docx-feature-showcase.docx", CHART),
+    ("fixtures/layout/float-sources-c12.docx", CHART),
+    ("fixtures/layout/float-sources-c15.docx", CHART),
+];
+
+const CHART: &str = "c:chart in a drawing refers to the package it was read from: left out";
+
+/// Oracle 6, a gate: every fixture generated with no source reads back as it was, laid out alike, but for what
+/// [`DROPPED`] names.
 #[test]
 fn documents_generated_with_no_source_read_back_as_they_were() {
     let mut paths = Vec::new();
@@ -123,7 +136,10 @@ fn documents_generated_with_no_source_read_back_as_they_were() {
             let what: Vec<&str> = dropped.iter().map(|(_, m)| m.as_str()).collect();
             let alike = difference.as_deref().map_or_else(|| "the rest alike".to_string(), |d| format!("the rest {d}"));
             writeln!(report, "{name}: generated with {} dropped ({}): {alike}", dropped.len(), what.join("; ")).unwrap();
-            with_dropped += 1;
+            let approved = what.iter().all(|m| DROPPED.contains(&(name.as_str(), *m)));
+            if approved && difference.is_none() {
+                with_dropped += 1;
+            }
             continue;
         }
         match difference {
@@ -134,9 +150,11 @@ fn documents_generated_with_no_source_read_back_as_they_were() {
     for (why, n) in &refused {
         writeln!(report, "{n} not generated: {why}").unwrap();
     }
-    writeln!(report, "{with_dropped} generated with content dropped").unwrap();
+    writeln!(report, "{with_dropped} generated with only what DROPPED names left out, the rest alike").unwrap();
     writeln!(report, "{same} of {} fixtures generated read back as they were", paths.len()).unwrap();
     if let Some(out) = std::env::var_os("TWIP_GENERATED_OUT") {
         std::fs::write(out, &report).expect("writes the report");
     }
+    assert_eq!(same + with_dropped, paths.len(), "every fixture generated reads back as it was, but what DROPPED names:\n{report}");
+    assert_eq!(with_dropped, DROPPED.len(), "each fixture DROPPED names leaves that out:\n{report}");
 }
