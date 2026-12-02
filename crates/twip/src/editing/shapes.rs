@@ -1112,6 +1112,10 @@ impl Editor {
             if m.shape.is_none() {
                 return Outcome::unsupported("only shapes and pictures with shape properties group");
             }
+            // A drawing canvas groups with nothing, as in Word: no group holds one
+            if m.shape.as_deref().and_then(|s| s.group()).is_some_and(|g| g.canvas) {
+                return Outcome::unsupported("a drawing canvas doesn't group");
+            }
             members.push((m, page, r));
         }
         if members.iter().any(|(_, p, _)| *p != members[0].1) {

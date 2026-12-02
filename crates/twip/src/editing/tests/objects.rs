@@ -231,6 +231,32 @@ fn select_both(e: &mut Editor) {
     assert_eq!(e.selected_floats().len(), 2);
 }
 
+/// A drawing canvas doesn't group with other objects, as in Word: a group holds none, and its background would be
+/// written as no group's.
+#[test]
+fn a_drawing_canvas_does_not_group() {
+    let canvas = format!(
+        r#"<wpc:wpc xmlns:wpc="http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas"><wpc:bg><a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill></wpc:bg>{}</wpc:wpc>"#,
+        sp(0, 0, 50, 50, "rect", "", "FF0000")
+    );
+    let ellipse = sp(0, 0, 100, 60, "ellipse", "", "00FF00");
+    let mut e = editor(&format!(
+        "<w:p><w:r><w:t>Text</w:t></w:r>{}{}</w:p>",
+        anchor(100, 300, 100, 100, 1, false, 5, &canvas),
+        anchor(260, 340, 100, 60, 2, false, 6, &ellipse)
+    ));
+    let canvases = |e: &Editor| -> Vec<bool> {
+        let floats = e.document().sections[0].blocks.iter().filter_map(|b| if let Block::Para(p) = b { Some(p) } else { None });
+        let shapes = floats.flat_map(|p| &p.inlines).filter_map(|i| if let Inline::Float(f, _) = i { f.shape.as_deref() } else { None });
+        shapes.map(|s| s.group().is_some_and(|g| g.canvas)).collect()
+    };
+    assert_eq!(canvases(&e), [true, false], "a canvas and a shape");
+    select_both(&mut e);
+    let out = e.group_objects(fonts());
+    assert!(matches!(out, Outcome::Refused(_)), "{out:?}");
+    assert_eq!(canvases(&e), [true, false], "not grouped");
+}
+
 fn ungroup_keeps_the_drawing(deg: f64, flip: bool) {
     let mut e = two_shapes();
     select_both(&mut e);
