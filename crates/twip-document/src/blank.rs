@@ -39,7 +39,7 @@ impl Document {
             id: crate::ident::next_para_id(),
             controls: Vec::new(),
             div: None,
-            joined: Default::default(),
+            joined: crate::model::no_joins(),
         };
         Document {
             sections: vec![letter(vec![Block::Para(body)])],
@@ -88,7 +88,7 @@ impl Document {
             id: crate::ident::next_para_id(),
             controls: Vec::new(),
             div: None,
-            joined: Default::default(),
+            joined: crate::model::no_joins(),
         })])
     }
 }

@@ -236,7 +236,7 @@ impl Editor {
                 id: next_para_id(),
                 div: None,
                 controls: Vec::new(),
-                joined: Default::default(),
+                joined: crate::docx::no_joins(),
             }));
         }
         Some(out)

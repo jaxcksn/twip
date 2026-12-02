@@ -190,7 +190,7 @@ impl Joined {
             id: last.id,
             div: last.div.clone(),
             controls: last.controls.clone(),
-            joined: Default::default(),
+            joined: crate::docx::no_joins(),
         };
         Some(Joined { para, map: Rc::new(JoinMap { first: ParaId(first.id), rest: rest.into() }) })
     }

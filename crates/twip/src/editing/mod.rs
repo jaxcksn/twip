@@ -2523,7 +2523,7 @@ impl Editor {
             id: crate::docx::next_para_id(),
             div: None,
             controls: p.controls.clone(),
-            joined: Default::default(),
+            joined: crate::docx::no_joins(),
         })
     }
 
@@ -2945,7 +2945,7 @@ impl Editor {
                 id: crate::docx::next_para_id(),
                 div: None,
                 controls: Vec::new(),
-                joined: Default::default(),
+                joined: crate::docx::no_joins(),
             };
             cell.blocks = vec![Block::Para(p)];
             cell.v_merge = crate::docx::VMerge::None;

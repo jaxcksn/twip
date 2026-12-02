@@ -549,7 +549,7 @@ impl Editor {
             id: 0,
             div: None,
             controls: Vec::new(),
-            joined: Default::default(),
+            joined: crate::docx::no_joins(),
         };
         Some((p, run, cx))
     }

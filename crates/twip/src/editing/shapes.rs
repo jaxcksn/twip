@@ -520,7 +520,7 @@ impl Editor {
             id: pid,
             div: None,
             controls: Vec::new(),
-            joined: Default::default(),
+            joined: crate::docx::no_joins(),
         };
         sp.text = ShapeText::Story;
         let pt = |e: crate::drawing::units::Emu| e.0 as f64 / 12700.0;

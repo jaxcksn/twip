@@ -503,7 +503,7 @@ impl Editor {
             id: crate::docx::next_para_id(),
             div: None,
             controls: Vec::new(),
-            joined: Default::default(),
+            joined: crate::docx::no_joins(),
         };
         let mut float = crate::docx::frames::float(vec![inner], self.doc.settings.compat() == crate::docx::Compat::Legacy);
         float.z = self.front_z();
