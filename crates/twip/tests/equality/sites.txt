@@ -40,6 +40,7 @@ L	crates/twip/src/docx/write/drawing.rs	rest	BodyProps	fn rest(s: &crate::drawin
 L	crates/twip/src/docx/write/drawing.rs	shape_edits_in	BodyProps	if x.body != y.body
 derive	crates/twip/src/docx/write/generate.rs	-	Held	#[derive(PartialEq)]
 L	crates/twip/src/docx/write/generate.rs	fields_read_back	Vec<Vec<Held>>	if listed(out) != listed(back) {
+A	crates/twip/src/docx/write/generate.rs	glossary_read_back	(String, String, Gallery, Option<String>, bool, Option<Rc<Foreign>>)	&& a.iter().zip(&b).all(|(x, y)| held(x, x.guid.is_some()) == held(y, x.guid.is_some()) && same_tables(&x.body, &y.body))
 L	crates/twip/src/docx/write/generate.rs	objects_read_back	Float	&& bare_float(s) == bare_float(t)
 L	crates/twip/src/docx/write/generate.rs	objects_read_back	Picture	&& bare_picture(s) == bare_picture(t)
 L	crates/twip/src/docx/write/generate.rs	same_tables	Table	bare(x) == bare(y)

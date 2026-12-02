@@ -28,8 +28,10 @@ pub(super) fn write(doc: &Document, src: &Source, parts: &mut Vec<(String, Vec<u
 <w:glossaryDocument xmlns:w="{W}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:docParts></w:docParts></w:glossaryDocument>"#
             );
             let mut text = String::new();
+            let dom = roxmltree::Document::parse(&shell).map_err(|e| e.to_string())?;
             for (n, b) in made.iter().enumerate() {
-                text.push_str(&part_xml_of("w:", b, n, &new_blocks_xml(&shell, &b.body, &doc.controls, &doc.people, &super::colours_of(doc))?));
+                let body = new_blocks_xml(&shell, &b.body, &doc.controls, &doc.people, &super::colours_of(doc))?;
+                text.push_str(&part_xml_of("w:", b, n, &with_section(body, b, dom.root_element())));
             }
             let xml = shell.replace("<w:docParts></w:docParts>", &format!("<w:docParts>{text}</w:docParts>"));
             // Beside the main part.
@@ -172,6 +174,21 @@ fn part_xml_of(w: &str, b: &BuildingBlock, n: usize, body: &str) -> String {
     )
 }
 
+/// `body`, a new building block `b`'s body XML, ending with the section settings it holds, declaring the bindings
+/// they use that the part's root `root` doesn't bind alike.
+fn with_section(mut body: String, b: &BuildingBlock, root: roxmltree::Node) -> String {
+    if let Some(s) = &b.section {
+        let decls: Vec<(String, String)> = s
+            .bindings
+            .iter()
+            .filter(|(p, u)| root.lookup_namespace_uri((!p.is_empty()).then_some(&**p)) != Some(&**u))
+            .map(|(p, u)| (p.to_string(), u.to_string()))
+            .collect();
+        body.push_str(&crate::docx::foreign::declaring(s, &decls).map_or_else(|| s.payload.to_string(), |d| d.payload.to_string()));
+    }
+    body
+}
+
 /// The glossary part as read with the edits made since, or `None` when nothing changed.
 fn patched(doc: &Document, src: &Source, g: &Glossary, gs: &GlossarySource) -> Result<Option<String>, String> {
     let dom = roxmltree::Document::parse(&gs.xml).map_err(|e| e.to_string())?;
@@ -200,7 +217,8 @@ fn patched(doc: &Document, src: &Source, g: &Glossary, gs: &GlossarySource) -> R
     }
     let mut text = String::new();
     for (n, b) in g.parts.iter().enumerate().skip(gs.parts.len()).filter(|(_, b)| b.state == PartState::Added) {
-        text.push_str(&part_xml_of(&w, b, n, &new_blocks_xml(&gs.xml, &b.body, &doc.controls, &doc.people, &super::colours_of(doc))?));
+        let body = new_blocks_xml(&gs.xml, &b.body, &doc.controls, &doc.people, &super::colours_of(doc))?;
+        text.push_str(&part_xml_of(&w, b, n, &with_section(body, b, dom.root_element())));
     }
     if !text.is_empty() {
         let list = dom.descendants().find(|n| is_w(*n, "docParts")).ok_or("a glossary without its parts list")?;
@@ -265,8 +283,9 @@ mod tests {
             body: Vec::new(),
             state: PartState::Added,
             editable: true,
+            section: None,
         };
-        doc.glossary = Some(Glossary { parts: vec![block], map: Default::default() });
+        doc.glossary = Some(Glossary { parts: vec![block], ..Default::default() });
         let saved = write::save(&doc, &docx).unwrap();
         let files = entries(&saved);
         assert_eq!(files.iter().find(|(n, _)| n == "word/glossary/document.xml").map(|(_, d)| d), Some(&held), "the other part is kept");

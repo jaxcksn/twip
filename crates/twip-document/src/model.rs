@@ -1334,6 +1334,8 @@ pub struct Glossary {
     pub parts: Vec<BuildingBlock>,
     /// How the bodies' style and numbering ids map onto the document's.
     pub map: crate::glossary::GlossaryMap,
+    /// How many building blocks reading left out (one without a name or a body): kept in the part as read.
+    pub unread: usize,
 }
 
 impl Glossary {
@@ -1360,8 +1362,10 @@ pub struct BuildingBlock {
     pub body: Vec<Block>,
     /// Whether it is as read, added or removed.
     pub state: PartState,
-    /// False for a body holding a `w:sectPr`: it is kept as written and never offered for editing.
+    /// False for a body holding a `w:sectPr` ([`Self::section`]): it is kept as written and never offered for editing.
     pub editable: bool,
+    /// The section settings its body holds (`w:sectPr`), as read: a remainder of its format, which nothing edits.
+    pub section: Option<Rc<Foreign>>,
 }
 
 /// A building block's gallery (`w:gallery`): the ones the editor names, and any other value as written.

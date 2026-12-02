@@ -834,9 +834,11 @@ fn generating_names_what_it_cannot_write() {
     let table = r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:trPr><w:ins w:id="1" w:author="A"/></w:trPr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>"#;
     crate::docx::write::generate(&crate::docx::read(&with_strong_style(table)).expect("reads")).expect("a tracked row generates");
 
+    // A header whose part didn't load, written empty
     let mut doc = built();
     doc.sections[0].headers[0] = Some(crate::docx::HeaderFooterId::next());
-    assert_eq!(unsupported(&doc), GenerateError::Unsupported("a header or footer without its content"));
+    let (_, dropped) = crate::docx::write::generate_reporting(&doc).expect("generates the header empty");
+    assert_eq!(dropped.len(), 1, "reported: {dropped:?}");
 
     // Art page borders name their pictures by relationship, which the model holds no image for: left out
     let mut doc = built();
@@ -4022,4 +4024,328 @@ fn a_field_s_error_generates_in_the_run_its_value_shows_in() {
     let mut back = Editor::open(&bytes, fonts()).expect("reads back");
     assert_eq!(dump(&mut e), dump(&mut back), "the same document, laid out alike");
     assert_eq!(starts(back.document()), starts(e.document()));
+}
+
+// Guards
+
+/// `body` in [`with_strong_style`]'s package, its last section's settings opening with `sect`, with the parts `added`
+/// (name, content type, bytes; no type for a relationships part), the main part naming each of `rels` (id, type,
+/// target).
+fn guarded(body: &str, sect: &str, rels: &[(&str, &str, &str)], added: &[(&str, &str, &[u8])]) -> Vec<u8> {
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let src = with_strong_style(body);
+    let text = |name: &str| {
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(src.clone())).expect("the package");
+        let mut s = String::new();
+        z.by_name(name).expect("a part").read_to_string(&mut s).expect("text");
+        s
+    };
+    let mut document = text("word/document.xml");
+    let at = document.rfind("<w:sectPr>").expect("the last section's settings") + "<w:sectPr>".len();
+    document.insert_str(at, sect);
+    let named: String = rels.iter().map(|(id, kind, target)| format!(r#"<Relationship Id="{id}" Type="{REL}/{kind}" Target="{target}"/>"#)).collect();
+    let rels = text("word/_rels/document.xml.rels").replacen("</Relationships>", &format!("{named}</Relationships>"), 1);
+    let typed: String = added
+        .iter()
+        .filter(|(_, ct, _)| !ct.is_empty())
+        .map(|(name, ct, _)| format!(r#"<Override PartName="/{name}" ContentType="{ct}"/>"#))
+        .collect();
+    let types = text("[Content_Types].xml").replacen("</Types>", &format!("{typed}</Types>"), 1);
+    let mut parts = vec![
+        ("word/document.xml".to_string(), document.into_bytes()),
+        ("word/_rels/document.xml.rels".to_string(), rels.into_bytes()),
+        ("[Content_Types].xml".to_string(), types.into_bytes()),
+    ];
+    parts.extend(added.iter().map(|(n, _, b)| (n.to_string(), b.to_vec())));
+    crate::docx::write::repackage(&src, &parts, zip::CompressionMethod::Deflated).expect("repackages")
+}
+
+/// The namespaces of a header part, a footer part and a glossary part's root.
+const PART_NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+
+/// A header's content type.
+const HEADER_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml";
+
+/// Two sections, the first showing a header of its own; the second a header whose part is missing and a footer whose
+/// part isn't XML, which take their places and draw nothing there (not the first section's header); with `glossary`,
+/// the building blocks of [`glossary_xml`].
+fn unloaded_stories(glossary: bool) -> Vec<u8> {
+    let page = r#"<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>"#;
+    let body = format!(
+        r#"<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/>{page}</w:sectPr></w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>"#
+    );
+    let header = format!(r#"<w:hdr {PART_NS}><w:p><w:r><w:t>First header</w:t></w:r></w:p></w:hdr>"#);
+    const FOOTER: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml";
+    let mut rels = vec![("rIdH1", "header", "header1.xml"), ("rIdH2", "header", "header2.xml"), ("rIdF2", "footer", "footer2.xml")];
+    let mut parts: Vec<(&str, &str, &[u8])> = vec![("word/header1.xml", HEADER_TYPE, header.as_bytes()), ("word/footer2.xml", FOOTER, b"not XML")];
+    let terms = glossary_xml();
+    if glossary {
+        rels.push(("rIdG", "glossaryDocument", "glossary/document.xml"));
+        parts.push(("word/glossary/document.xml", GLOSSARY_TYPE, terms.as_bytes()));
+    }
+    guarded(&body, r#"<w:headerReference w:type="default" r:id="rIdH2"/><w:footerReference w:type="default" r:id="rIdF2"/>"#, &rels, &parts)
+}
+
+/// A header or footer whose part didn't load (missing, or not XML) takes its place and draws nothing; generated, it is
+/// an empty story of the document's default paragraph, which takes the place as it did, reported: laid out alike.
+#[test]
+fn a_header_or_footer_whose_part_did_not_load_generates_empty() {
+    let src = unloaded_stories(false);
+    let doc = crate::docx::read(&src).expect("reads");
+    let second = &doc.sections[1];
+    let ids = [second.headers[0], second.footers[0]];
+    assert!(
+        ids.iter().all(|id| id.is_some_and(|id| !doc.stories.contains_key(&id))),
+        "each takes its place without content: {:?} {:?}",
+        doc.sections.iter().map(|s| (s.headers, s.footers)).collect::<Vec<_>>(),
+        doc.stories.keys().collect::<Vec<_>>()
+    );
+    let (bytes, dropped) = crate::docx::write::generate_reporting(&doc).expect("generates");
+    let said: Vec<&str> = dropped.iter().map(|(_, m)| m.as_str()).collect();
+    assert_eq!(said, ["section 2: a header part that didn't load, written empty", "section 2: a footer part that didn't load, written empty"]);
+    assert!(dropped.iter().all(|(c, _)| *c == crate::docx::diagnostics::WarningCode::UnsupportedElement));
+    let back = crate::docx::read(&bytes).expect("reads back");
+    let res = back.definitions.as_deref().expect("styles");
+    let default = res.cascade().styles.default_paragraph.clone();
+    for id in [back.sections[1].headers[0], back.sections[1].footers[0]] {
+        let story = id.and_then(|id| back.stories.get(&id)).expect("a story");
+        assert!(
+            matches!(story.as_slice(), [Block::Para(p)] if p.inlines.is_empty() && p.style.style_id.as_deref() == default.as_deref()),
+            "an empty paragraph of the default style: {story:?}"
+        );
+    }
+    // Laid out alike but for the empty stories, which draw nothing and move nothing: the dump lists them, and their
+    // empty lines in their places
+    let (mut a, mut b) = (Editor::open(&src, fonts()).expect("opens"), Editor::open(&bytes, fonts()).expect("opens"));
+    let (a, b) = (drawn_text(&mut a), drawn_text(&mut b));
+    assert_eq!(a, b, "the same text drawn in the same places");
+    assert_eq!(a.iter().filter(|l| l.contains("First header")).count(), 1, "the first section's header, on its page alone");
+    crate::docx::write::generate(&back).expect("generates again");
+}
+
+/// `e`'s body paragraphs as the dump lists them, then each page and the text drawn on it, where, but by which paragraph
+/// and line.
+fn drawn_text(e: &mut Editor) -> Vec<String> {
+    let v = crate::editing::inspect::inspect(e, "dump", true);
+    let pages = crate::layout::dump::page_text(&crate::layout::tests::layout(e.document(), fonts()), e.document());
+    let drawn = pages.lines().filter(|l| l.starts_with("page") || l.starts_with("G ") && !l.contains(r#"chars """#)).map(|l| {
+        match (l.find(" para "), l.find(" glyphs ")) {
+            (Some(a), Some(b)) => format!("{}{}", &l[..a], &l[b..]),
+            _ => l.to_string(),
+        }
+    });
+    std::iter::once(v["dump"]["paragraphs"].to_string()).chain(drawn).collect()
+}
+
+/// A glossary's content type.
+const GLOSSARY_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.glossary+xml";
+
+/// A glossary part of four building blocks: one plain, one ending with section settings of its own (a landscape page),
+/// one with section settings naming a header in the package, and one without a name, which reading leaves out.
+fn glossary_xml() -> String {
+    let part = |name: &str, body: &str| {
+        format!(
+            r#"<w:docPart><w:docPartPr>{name}<w:category><w:name w:val="General"/><w:gallery w:val="autoTxt"/></w:category></w:docPartPr><w:docPartBody>{body}</w:docPartBody></w:docPart>"#
+        )
+    };
+    let named = |n: &str| format!(r#"<w:name w:val="{n}"/>"#);
+    let parts = [
+        part(&named("Plain"), r#"<w:p><w:r><w:t>Plain body</w:t></w:r></w:p>"#),
+        part(
+            &named("Landscape"),
+            r#"<w:p><w:r><w:t>Wide body</w:t></w:r></w:p><w:sectPr w:rsidR="00A1B2C3"><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/></w:sectPr>"#,
+        ),
+        part(
+            &named("Headed"),
+            r#"<w:p><w:r><w:t>Headed body</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="rId9"/></w:sectPr>"#,
+        ),
+        part("", r#"<w:p><w:r><w:t>Nameless</w:t></w:r></w:p>"#),
+    ];
+    format!(r#"<w:glossaryDocument {PART_NS}><w:docParts>{}</w:docParts></w:glossaryDocument>"#, parts.concat())
+}
+
+/// [`glossary_xml`]'s building blocks in a package of their own.
+fn glossary_with_sections() -> Vec<u8> {
+    let xml = glossary_xml();
+    guarded("<w:p/>", "", &[("rIdG", "glossaryDocument", "glossary/document.xml")], &[("word/glossary/document.xml", GLOSSARY_TYPE, xml.as_bytes())])
+}
+
+/// A building block's section settings are held as read and generated at the end of its body: those naming the
+/// package they were read from (a header) left out and reported, the building block then editable; a building block
+/// reading left out (without a name) reported too. Saved unedited, the package is as read.
+#[test]
+fn building_blocks_generate_with_their_section_settings() {
+    let src = glossary_with_sections();
+    let (doc, session) = crate::docx::read_editable(&src).expect("reads");
+    assert_eq!(crate::docx::write::save(&doc, &session).expect("saves"), src, "saved unedited, as read");
+    let g = doc.glossary.as_ref().expect("a glossary");
+    let held = |g: &crate::docx::Glossary| -> Vec<(String, bool, Option<(String, bool)>)> {
+        g.parts.iter().map(|b| (b.name.clone(), b.editable, b.section.as_deref().map(|s| (s.payload.to_string(), s.package_bound)))).collect()
+    };
+    let wide = r#"<w:sectPr w:rsidR="00A1B2C3"><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/></w:sectPr>"#.to_string();
+    let headed = r#"<w:sectPr><w:headerReference w:type="default" r:id="rId9"/></w:sectPr>"#.to_string();
+    assert_eq!(
+        held(g),
+        [("Plain".into(), true, None), ("Landscape".into(), false, Some((wide.clone(), false))), ("Headed".into(), false, Some((headed, true)))]
+    );
+    assert_eq!(g.unread, 1, "the nameless one left out");
+    let (bytes, dropped) = crate::docx::write::generate_reporting(&doc).expect("generates");
+    let said: Vec<&str> = dropped.iter().map(|(_, m)| m.as_str()).collect();
+    assert_eq!(
+        said,
+        [
+            "building block Headed: its section settings refer to the package it was read from: left out",
+            "a building block without a name or a body: left out"
+        ]
+    );
+    let back = crate::docx::read(&bytes).expect("reads back");
+    let g = back.glossary.as_ref().expect("a glossary");
+    assert_eq!(held(g), [("Plain".into(), true, None), ("Landscape".into(), false, Some((wide, false))), ("Headed".into(), true, None)]);
+    assert_eq!(g.unread, 0);
+    let (mut a, mut b) = (Editor::open(&src, fonts()).expect("opens"), Editor::open(&bytes, fonts()).expect("opens"));
+    assert_eq!(dump(&mut a), dump(&mut b), "laid out alike");
+    let (_, again) = crate::docx::write::generate_reporting(&back).expect("generates again");
+    assert!(again.is_empty(), "nothing more left out: {again:?}");
+}
+
+/// The headers and footers whose parts didn't load and the building blocks of [`unloaded_stories`], generated: the
+/// schema check validates it.
+pub(crate) fn generated_guards_package() -> Vec<u8> {
+    let src = unloaded_stories(true);
+    crate::docx::write::generate(&crate::docx::read(&src).expect("reads")).expect("generates")
+}
+
+/// A header ending with imported HTML and a cell ending with imported text, as reading reads them: the story closes
+/// with their placeholders.
+fn imports_ending_stories() -> Vec<u8> {
+    let header = format!(r#"<w:hdr {PART_NS}><w:p><w:r><w:t>Head</w:t></w:r></w:p><w:altChunk r:id="rIdA"/></w:hdr>"#);
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdA" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk" Target="afchunk.htm"/></Relationships>"#;
+    let cell = r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p><w:altChunk r:id="rIdB"/></w:tc></w:tr></w:tbl><w:p/>"#;
+    let html = "<html><body><p>Imported <b>HTML</b></p></body></html>";
+    guarded(
+        cell,
+        r#"<w:headerReference w:type="default" r:id="rIdH"/>"#,
+        &[("rIdH", "header", "header1.xml"), ("rIdB", "aFChunk", "afchunk.txt")],
+        &[
+            ("word/header1.xml", HEADER_TYPE, header.as_bytes()),
+            ("word/_rels/header1.xml.rels", "", rels.as_bytes()),
+            ("word/afchunk.htm", "text/html", html.as_bytes()),
+            ("word/afchunk.txt", "text/plain", b"Imported text"),
+        ],
+    )
+}
+
+/// Whether the last block of each of `d`'s headers and of its first table's cell is a placeholder of imported content.
+fn ending_imports(d: &Document) -> Vec<bool> {
+    let placeholder = |b: &[Block]| matches!(b.last(), Some(Block::Para(p)) if d.alt_chunks.iter().any(|c| c.para == p.id));
+    let cell = d.sections[0].blocks.iter().find_map(|b| if let Block::Table(t) = b { Some(&t.rows[0].cells[0].blocks) } else { None });
+    d.stories.values().map(|s| placeholder(s)).chain(cell.map(|c| placeholder(c))).collect()
+}
+
+/// Imported content ending a header and a cell, as reading reads it, generates where it was: those stories end with
+/// it again, importing the same; opened, each brings in what the document read does.
+#[test]
+fn imported_content_ending_a_story_generates_where_it_was() {
+    let src = imports_ending_stories();
+    let doc = crate::docx::read(&src).expect("reads");
+    assert_eq!(ending_imports(&doc), [true, true], "the header and the cell end with their placeholders");
+    let bytes = crate::docx::write::generate(&doc).expect("generates");
+    let back = crate::docx::read(&bytes).expect("reads back");
+    assert_eq!(ending_imports(&back), [true, true]);
+    assert_eq!(imports(&back), imports(&doc), "the same imports");
+    let (mut a, mut b) = (Editor::open(&src, fonts()).expect("opens"), Editor::open(&bytes, fonts()).expect("opens"));
+    assert_eq!(dump(&mut a), dump(&mut b), "the same content brought in, laid out alike");
+}
+
+/// Imported content ending a section another follows, as a hidden section mark after it reads (refused before, as
+/// such marks are), can't be written: that section's last paragraph holds its settings.
+#[test]
+fn imported_content_ending_a_section_another_follows_is_named() {
+    let mut doc = crate::docx::read(&with_imports()).expect("reads");
+    let is_import = |b: &Block| matches!(b, Block::Para(p) if doc.alt_chunks.iter().any(|c| c.para == p.id));
+    let at = doc.sections[0].blocks.iter().position(is_import).expect("an import");
+    let mut rest = doc.sections[0].clone();
+    rest.blocks = doc.sections[0].blocks.split_off(at + 1);
+    doc.sections.push(rest);
+    assert_eq!(crate::docx::write::generate(&doc), Err(GenerateError::Unsupported("imported content ending a section another follows")));
+}
+
+/// A package importing a document importing a document, `depth` documents down to one importing HTML.
+fn nested_imports(depth: usize) -> Vec<u8> {
+    const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+    let body = r#"<w:altChunk r:id="rIdA"/><w:p><w:r><w:t>After</w:t></w:r></w:p>"#;
+    let html = "<html><body><p>Deepest</p></body></html>";
+    let mut bytes = guarded(body, "", &[("rIdA", "aFChunk", "afchunk.htm")], &[("word/afchunk.htm", "text/html", html.as_bytes())]);
+    for _ in 0..depth {
+        bytes = guarded(body, "", &[("rIdA", "aFChunk", "afchunk.docx")], &[("word/afchunk.docx", DOCX, &bytes)]);
+    }
+    bytes
+}
+
+/// What `d` imports, and what each document it imports does, in order, as deep as they go.
+fn nested(d: &Document) -> Vec<Vec<Result<Rc<str>, bool>>> {
+    let mut out = vec![imports(d)];
+    if let Some(crate::docx::AltContent::Document { doc, .. }) = d.alt_chunks.first().map(|c| &c.content) {
+        out.extend(nested(doc));
+    }
+    out
+}
+
+/// Imported documents nest as deep as reading nests them, the deepest importing HTML: generated, each imports what it
+/// did.
+#[test]
+fn imports_nested_as_deep_as_reading_reads_them_generate() {
+    let src = nested_imports(8);
+    let doc = crate::docx::read(&src).expect("reads");
+    let held = nested(&doc);
+    assert_eq!(held.len(), 9, "{held:?}");
+    assert!(matches!(held[8].as_slice(), [Ok(h)] if h.contains("Deepest")), "{held:?}");
+    let back = crate::docx::read(&crate::docx::write::generate(&doc).expect("generates")).expect("reads back");
+    assert_eq!(nested(&back), held);
+}
+
+/// A shape in line with text of a custom geometry naming adjust values as a number (`0`, `5`), a division of the box
+/// (`wd2`) and nothing, which its formulas also use, spelled otherwise (`+5`, `wd02`, an argument left out), and its
+/// path the nameless one, by an attribute.
+fn odd_geometry() -> String {
+    let geom = concat!(
+        r#"<a:custGeom><a:avLst><a:gd name="0" fmla="val 100"/><a:gd name="wd2" fmla="val 200"/><a:gd name="5" fmla="val 300"/><a:gd name="" fmla="val 400"/></a:avLst>"#,
+        r#"<a:gdLst><a:gd name="g" fmla="+- 0 wd02 +5"/><a:gd name="k" fmla="*/ w 1"/></a:gdLst><a:ahLst/><a:cxnLst/><a:rect l="l" t="t" r="r" b="b"/>"#,
+        r#"<a:pathLst><a:path w="100" h="100"><a:moveTo><a:pt x="" y="g"/></a:moveTo><a:lnTo><a:pt x="k" y="5"/></a:lnTo><a:lnTo><a:pt x="0" y="100"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#
+    );
+    let (wp, a, wps) = (
+        "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
+        "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+    );
+    format!(
+        r#"<w:p><w:r><w:drawing><wp:inline xmlns:wp="{wp}"><wp:extent cx="914400" cy="914400"/><wp:docPr id="1" name="Shape 1"/><a:graphic xmlns:a="{a}"><a:graphicData uri="{wps}"><wps:wsp xmlns:wps="{wps}"><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm>{geom}<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+    )
+}
+
+/// The geometry of `d`'s first picture or shape in line with text.
+fn first_geometry(d: &Document) -> Option<crate::drawing::geom::Geometry> {
+    let paras = d.sections[0].blocks.iter().filter_map(|b| if let Block::Para(p) = b { Some(p) } else { None });
+    paras.flat_map(|p| &p.inlines).find_map(|i| match i {
+        Inline::Picture(pic, _) => pic.shape.as_deref().and_then(|s| s.sp()).map(|s| s.geom.clone()),
+        _ => None,
+    })
+}
+
+/// A custom geometry whose adjust values are named as numbers, divisions of its box and nothing, and that uses those
+/// otherwise, generates with each spelled as reads back as it: the same geometry, laid out alike.
+#[test]
+fn a_custom_geometry_naming_its_values_as_built_ins_generates() {
+    let src = with_strong_style(&odd_geometry());
+    let doc = crate::docx::read(&src).expect("reads");
+    let geom = first_geometry(&doc).expect("a shape");
+    let crate::drawing::geom::Geometry::Custom(g) = &geom else { panic!("a custom geometry: {geom:?}") };
+    use crate::drawing::geom::{Arg, Var};
+    assert_eq!(g.gd[0].a, [Arg::Adj(0), Arg::Var(Var::Wd(2)), Arg::Const(5)], "named apart from the adjust values");
+    assert_eq!(g.gd[1].a[2], Arg::Const(0), "an argument left out");
+    let bytes = crate::docx::write::generate(&doc).expect("generates");
+    let back = crate::docx::read(&bytes).expect("reads back");
+    assert_eq!(first_geometry(&back), Some(geom));
+    let (mut a, mut b) = (Editor::open(&src, fonts()).expect("opens"), Editor::open(&bytes, fonts()).expect("opens"));
+    assert_eq!(dump(&mut a), dump(&mut b), "laid out alike");
 }
