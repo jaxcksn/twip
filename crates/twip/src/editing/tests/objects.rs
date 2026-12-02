@@ -1776,3 +1776,41 @@ fn a_live_drag_to_the_next_page_of_a_vertical_section_drops_as_a_plain_one() {
     };
     assert_eq!(run(true), run(false), "live layout offsets it as a plain drag does");
 }
+
+/// Floating WordArt (a VML text path, which DrawingML can't say) put in line with text keeps its markup: saved, and
+/// generated with no source, each reads back in line with its text path.
+#[test]
+fn floating_word_art_put_in_line_keeps_its_text_path() {
+    let body = concat!(
+        r#"<w:p><w:r><w:t>Art: </w:t></w:r><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w10="urn:schemas-microsoft-com:office:word">"#,
+        r#"<v:shapetype id="_x0000_t136" coordsize="21600,21600" o:spt="136" adj="10800" path="m@7,l@8,m@5,21600l@6,21600e"><v:path textpathok="t"/><v:textpath on="t" fitshape="t"/></v:shapetype>"#,
+        r##"<v:shape id="WordArt" type="#_x0000_t136" style="position:absolute;margin-left:36pt;margin-top:12pt;width:144pt;height:36pt;z-index:1;mso-position-horizontal-relative:text;mso-position-vertical-relative:text" fillcolor="#c00000" stroked="f">"##,
+        r#"<v:textpath style="font-family:&quot;Arial Black&quot;;font-size:36pt" string="Hello"/><w10:wrap type="square"/></v:shape>"#,
+        r#"</w:pict></w:r><w:r><w:t> after.</w:t></w:r></w:p>"#
+    );
+    // Its text path, and whether it floats
+    let art = |d: &crate::docx::Document| -> Vec<(String, bool)> {
+        let Some(Block::Para(p)) = d.sections[0].blocks.first() else { return Vec::new() };
+        let text = |s: &crate::drawing::Shape| s.sp().and_then(|sp| sp.text_path.as_deref()).map(|t| t.string.to_string());
+        p.inlines
+            .iter()
+            .filter_map(|i| match i {
+                Inline::Picture(pic, _) => pic.shape.as_deref().and_then(text).map(|t| (t, false)),
+                Inline::Float(f, _) => f.shape.as_deref().and_then(text).map(|t| (t, true)),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut e = Editor::open(&bytes(body).expect("a package"), fonts()).expect("opens");
+    e.complete(fonts());
+    assert_eq!(art(e.document()), [("Hello".to_string(), true)], "floating as read");
+    let f = all_floats(&e)[0];
+    e.selection = Selection::Object(ObjectRef::Floating(FloatId(f)));
+    assert!(changed(&e.execute(Command::SetObjectWrap(ObjectWrap::Inline), fonts())), "in line");
+    let in_line = vec![("Hello".to_string(), false)];
+    assert_eq!(art(e.document()), in_line);
+    let saved = crate::docx::read(&crate::docx::write::save(e.document(), e.docx()).expect("saves")).expect("reads back");
+    assert_eq!(art(&saved), in_line, "saved");
+    let generated = crate::docx::read(&crate::docx::write::generate(e.document()).expect("generates")).expect("reads back");
+    assert_eq!(art(&generated), in_line, "generated");
+}

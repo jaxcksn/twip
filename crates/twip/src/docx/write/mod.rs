@@ -6025,7 +6025,8 @@ impl Saver<'_, '_> {
         if p.text.is_none() && !shape.walk().iter().any(|(_, s)| s.sp().is_some_and(|sp| sp.text_path.is_some())) {
             return None;
         }
-        let text = self.vml_markup(m, Some(shape), p.image, p.text.as_ref().map(|t| &t.text_box))?;
+        // A float's markup put in line with text, placed in line
+        let text = drawing::vml_in_line(&self.vml_markup(m, Some(shape), p.image, p.text.as_ref().map(|t| &t.text_box))?);
         // The drawing its markup reads as, for its edits since
         let was = {
             let dom = roxmltree::Document::parse(&text).ok()?;

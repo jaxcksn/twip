@@ -312,6 +312,38 @@ pub(super) fn vml_patch(text: &str, was: &Float, now: &Float) -> Option<String> 
     Some(out)
 }
 
+/// VML markup `text` of a float as a picture in line with text: its first shape's place on the page (its position,
+/// offsets, stacking and their relations) and its wrapping out, which reading takes a float by.
+pub(super) fn vml_in_line(text: &str) -> String {
+    const PLACE: [&str; 10] = [
+        "position",
+        "margin-left",
+        "margin-top",
+        "left",
+        "top",
+        "z-index",
+        "mso-position-horizontal",
+        "mso-position-horizontal-relative",
+        "mso-position-vertical",
+        "mso-position-vertical-relative",
+    ];
+    let Some((start, end)) = first_vml_shape(text) else { return text.to_string() };
+    let tag = &text[start..end];
+    let Some(style) = attr(tag, "style") else { return text.to_string() };
+    let kept: Vec<&str> = style
+        .split(';')
+        .filter(|d| !d.trim().is_empty())
+        .filter(|d| !d.split_once(':').is_some_and(|(k, _)| PLACE.iter().any(|p| k.trim().eq_ignore_ascii_case(p))))
+        .collect();
+    let mut out = format!("{}{}{}", &text[..start], set_attr(tag, "style", &kept.join(";")), &text[end..]);
+    // Its wrapping, a float's
+    while let Some(k) = out.find("<w10:wrap ") {
+        let Some(e) = out[k..].find("/>") else { break };
+        out.replace_range(k..k + e + 2, "");
+    }
+    out
+}
+
 fn first_vml_shape(text: &str) -> Option<(usize, usize)> {
     let mut at = 0;
     while let Some(k) = text[at..].find("<v:") {

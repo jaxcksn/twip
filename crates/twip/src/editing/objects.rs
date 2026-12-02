@@ -1389,7 +1389,8 @@ impl Editor {
             effect: fl.effect,
             shape: fl.shape.clone(),
             text,
-            markup: None,
+            // A VML float's markup goes with it, written in line from it
+            markup: fl.markup.clone().filter(|_| fl.vml),
             origin: crate::docx::Origin::NONE,
         };
         let with = vec![Inline::Picture(pic, run.clone())];

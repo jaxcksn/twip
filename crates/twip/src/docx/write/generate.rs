@@ -1608,8 +1608,8 @@ fn unanchored_shape(s: &mut Shape, depth: usize, vml: bool) -> Result<(), Genera
     match &mut s.kind {
         ShapeKind::Raw(_) => Ok(()),
         ShapeKind::Sp(sp) => {
-            // A text path only VML says: one without the markup reading keeps (a floating one put in line with text)
-            // can't be written
+            // A text path only VML says: one without the markup reading keeps (WordArt in line with text floated, which
+            // the editor makes a DrawingML float) can't be written
             if sp.text_path.is_some() && !vml {
                 return fail("WordArt");
             }
