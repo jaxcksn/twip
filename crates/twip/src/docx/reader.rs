@@ -703,14 +703,14 @@ fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth
                 r.glossary_comments =
                     Some(ids.iter().flat_map(|d| children(d.root_element(), "comment")).filter_map(|c| int(attr(c, "id"))).collect());
                 r.record = editable;
-                let read = r.read_glossary(dom.root_element(), &mut *pkg);
+                let (read, unread) = r.read_glossary(dom.root_element(), &mut *pkg);
                 r.record = false;
                 r.glossary_comments = None;
                 if editable {
                     let parts = read.iter().map(|(b, range)| (range.clone(), b.body.clone())).collect();
                     glossary_src = Some(GlossarySource { part: path.clone(), xml: xml.clone().unwrap_or_default(), parts });
                 }
-                doc.glossary = Some(Glossary { parts: read.into_iter().map(|(b, _)| b).collect(), map });
+                doc.glossary = Some(Glossary { parts: read.into_iter().map(|(b, _)| b).collect(), map, unread });
             }
             _ => r.diagnostics.warn(WarningCode::GlossaryUnreadable, Some(path), || "the glossary part isn't well-formed XML".into()),
         }
@@ -1411,14 +1411,17 @@ fn units_mark(out: &[Inline]) -> (usize, usize) {
 }
 
 impl Reader {
-    /// The glossary's building blocks, each with its `w:docPart`'s byte range and its body as read. A part without a
-    /// name or a body is left out (and kept as written), with a warning.
-    fn read_glossary(&mut self, root: Node, pkg: &mut Package) -> Vec<(BuildingBlock, std::ops::Range<usize>)> {
+    /// The glossary's building blocks, each with its `w:docPart`'s byte range and its body as read, and how many it
+    /// leaves out: a part without a name or a body (kept as written), with a warning. A body's `w:sectPr` is kept as
+    /// foreign content.
+    fn read_glossary(&mut self, root: Node, pkg: &mut Package) -> (Vec<(BuildingBlock, std::ops::Range<usize>)>, usize) {
         let mut out: Vec<(BuildingBlock, std::ops::Range<usize>)> = Vec::new();
+        let mut unread = 0;
         for part in child(root, "docParts").into_iter().flat_map(|d| children(d, "docPart")) {
             let (Some((name, category, gallery, guid)), Some(body)) = (super::glossary::part_props(part), child(part, "docPartBody")) else {
                 let at = self.part.clone();
                 self.diagnostics.warn(WarningCode::GlossaryUnreadable, Some(&at), || "a building block without a name or a body".into());
+                unread += 1;
                 continue;
             };
             let mut blocks = self.read_blocks(body, pkg, None);
@@ -1427,10 +1430,12 @@ impl Reader {
                 let at = self.part.clone();
                 self.diagnostics.warn(WarningCode::DuplicateBuildingBlock, Some(&at), || format!("two building blocks named {name}"));
             }
-            let editable = child(body, "sectPr").is_none();
-            out.push((BuildingBlock { name, category, gallery, guid, body: blocks, state: PartState::AsRead, editable }, part.range()));
+            let section =
+                child(body, "sectPr").map(|s| Rc::new(super::foreign::read(s.document().input_text()[s.range()].into(), s.descendants(), false)));
+            let editable = section.is_none();
+            out.push((BuildingBlock { name, category, gallery, guid, body: blocks, state: PartState::AsRead, editable, section }, part.range()));
         }
-        out
+        (out, unread)
     }
 
     /// Reads `part` from here on. Properties shared by the XML they were written as are shared within a part: another

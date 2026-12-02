@@ -540,9 +540,11 @@ fn geometry_xml(g: &Geometry) -> String {
     }
 }
 
-/// A custom geometry's `a:custGeom`: its adjust values by their names, its guides by names no adjust value has;
-/// `None` when an argument's name would read back as another value (an adjust value's whose name an earlier one has, or
-/// can't be one argument; a built-in value or a number an adjust value is named), or a path holds arguments it can't.
+/// A custom geometry's `a:custGeom`: its adjust values by their names, its guides by names no adjust value has, its
+/// numbers and built-in divisions spelled as no adjust value is named (zeros after a number's sign, before a division's
+/// divisor); `None` when an argument's name would read back as another value (an adjust value's whose name an earlier
+/// one has, or that a formula names and can't be one word of; a built-in value without a number an adjust value is
+/// named), or a path holds arguments it can't.
 pub(super) fn custom_xml(g: &crate::drawing::geom::CustomGeom) -> Option<String> {
     use crate::drawing::geom::{Arg, Cmd, Formula, HandleDef, PathFill, Var};
     use std::fmt::Write;
@@ -553,31 +555,37 @@ pub(super) fn custom_xml(g: &crate::drawing::geom::CustomGeom) -> Option<String>
     let taken = |p: &str| g.av_names.iter().any(|n| n.strip_prefix(p).is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())));
     let prefix = (1..=g.av_names.len() + 1).map(|k| "_".repeat(k)).find(|p| !taken(p))?;
     let guide = |i: usize| format!("{prefix}{i}");
-    // An adjust value by its name, when its name reads back as it: no earlier one's, and in a formula one word
+    // An adjust value by its name, when its name reads back as it: no earlier one's, and in a formula (`word`) one word
     let named = |i: u8| g.av_names.get(usize::from(i)).filter(|n| g.av_names.iter().position(|m| m == *n) == Some(usize::from(i)));
-    let adj = |i: u8| named(i).filter(|n| !n.is_empty() && !n.contains(char::is_whitespace)).cloned();
-    // A built-in value or a number, when no adjust value is named it
-    let own = |t: String| (!g.av_names.contains(&t)).then_some(t);
-    let arg = |a: &Arg| -> Option<String> {
+    let adj = |i: u8, word: bool| named(i).filter(|n| !word || !n.is_empty() && !n.contains(char::is_whitespace)).cloned();
+    // A built-in value, when no adjust value is named it; a number or a division of one, with zeros before its digits
+    // until none is
+    let names: std::collections::HashSet<&str> = g.av_names.iter().map(String::as_str).collect();
+    let own = |t: &str| (!names.contains(t)).then(|| t.to_string());
+    let padded =
+        |head: &str, digits: String| (0..=names.len()).map(|k| format!("{head}{}{digits}", "0".repeat(k))).find(|t| !names.contains(t.as_str()));
+    let arg_in = |a: &Arg, word: bool| -> Option<String> {
         Some(match *a {
-            Arg::Const(v) => own(v.to_string())?,
-            Arg::Adj(i) => adj(i)?,
+            Arg::Const(v) => padded(if v < 0 { "-" } else { "" }, v.unsigned_abs().to_string())?,
+            Arg::Adj(i) => adj(i, word)?,
             Arg::Guide(i) => guide(usize::from(i)),
-            Arg::Var(v) => own(match v {
-                Var::W => "w".into(),
-                Var::H => "h".into(),
-                Var::R => "r".into(),
-                Var::B => "b".into(),
-                Var::Hc => "hc".into(),
-                Var::Vc => "vc".into(),
-                Var::Ss => "ss".into(),
-                Var::Ls => "ls".into(),
-                Var::Wd(n) => format!("wd{n}"),
-                Var::Hd(n) => format!("hd{n}"),
-                Var::Ssd(n) => format!("ssd{n}"),
-            })?,
+            Arg::Var(v) => match v {
+                Var::W => own("w")?,
+                Var::H => own("h")?,
+                Var::R => own("r")?,
+                Var::B => own("b")?,
+                Var::Hc => own("hc")?,
+                Var::Vc => own("vc")?,
+                Var::Ss => own("ss")?,
+                Var::Ls => own("ls")?,
+                Var::Wd(n) => padded("wd", n.to_string())?,
+                Var::Hd(n) => padded("hd", n.to_string())?,
+                Var::Ssd(n) => padded("ssd", n.to_string())?,
+            },
         })
     };
+    // In an attribute, any name
+    let arg = |a: &Arg| arg_in(a, false);
     let pt = |tag: &str, p: &[Arg]| -> Option<String> { Some(format!(r#"<a:{tag} x="{}" y="{}"/>"#, esc(&arg(p.first()?)?), esc(&arg(p.get(1)?)?))) };
     let mut s = String::from("<a:custGeom><a:avLst>");
     for (n, v) in g.av_names.iter().zip(&g.av) {
@@ -606,7 +614,7 @@ pub(super) fn custom_xml(g: &crate::drawing::geom::CustomGeom) -> Option<String>
         };
         // Its arguments, those past its arity it holds too (unwritten, they read back as zero)
         let n = op.a.iter().rposition(|a| *a != Arg::Const(0)).map_or(arity, |k| arity.max(k + 1));
-        let args = op.a[..n].iter().map(arg).collect::<Option<Vec<_>>>()?.join(" ");
+        let args = op.a[..n].iter().map(|a| arg_in(a, true)).collect::<Option<Vec<_>>>()?.join(" ");
         let _ = write!(s, r#"<a:gd name="{}" fmla="{} {}"/>"#, guide(i), esc(name), esc(&args));
     }
     s.push_str("</a:gdLst><a:ahLst>");

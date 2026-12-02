@@ -652,8 +652,16 @@ impl Editor {
             }
         };
         let body = std::mem::take(&mut im.blocks);
-        let part =
-            crate::docx::BuildingBlock { name: c.name, category, gallery, guid: None, body, state: crate::docx::PartState::Added, editable: true };
+        let part = crate::docx::BuildingBlock {
+            name: c.name,
+            category,
+            gallery,
+            guid: None,
+            body,
+            state: crate::docx::PartState::Added,
+            editable: true,
+            section: None,
+        };
         let mut steps: Vec<Step> = std::mem::take(&mut im.controls).into_iter().map(|(id, c)| Step::Control { id, control: Some(c) }).collect();
         steps.push(Step::BuildingBlock { k, part: Some(Box::new(part)) });
         for s in steps {
