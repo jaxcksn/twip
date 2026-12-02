@@ -1805,7 +1805,7 @@ impl Reader {
         if let Some(last) = self.pending_joins.last_mut() {
             last.own = true;
         }
-        p.joined = std::mem::take(&mut self.pending_joins).into();
+        p.joined = crate::docx::joins(std::mem::take(&mut self.pending_joins));
         Some(p)
     }
 
@@ -1831,7 +1831,7 @@ impl Reader {
             id: next_para_id(),
             div: None,
             controls: Vec::new(),
-            joined: Default::default(),
+            joined: crate::docx::no_joins(),
         }));
     }
 
@@ -2042,7 +2042,7 @@ impl Reader {
             id,
             div: None,
             controls: Vec::new(),
-            joined: Default::default(),
+            joined: crate::docx::no_joins(),
         })
     }
 
@@ -2438,7 +2438,7 @@ impl Reader {
             id: next_para_id(),
             div: None,
             controls: Vec::new(),
-            joined: Default::default(),
+            joined: crate::docx::no_joins(),
         };
 
         let spec = self.pending_spec.take();
@@ -2478,7 +2478,7 @@ impl Reader {
                     id: prev.id,
                     div: None,
                     controls: para.controls,
-                    joined: Default::default(),
+                    joined: crate::docx::no_joins(),
                 }
             }
             None => para,
@@ -2498,7 +2498,7 @@ impl Reader {
             return None;
         }
         if !self.pending_joins.is_empty() {
-            para.joined = std::mem::take(&mut self.pending_joins).into();
+            para.joined = crate::docx::joins(std::mem::take(&mut self.pending_joins));
         }
         Some(para)
     }

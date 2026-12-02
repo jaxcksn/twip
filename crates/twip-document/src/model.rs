@@ -1203,6 +1203,20 @@ pub struct JoinedPart {
     pub own: bool,
 }
 
+/// The joins of a paragraph vanished marks joined nothing onto: one shared empty list, since an empty `Rc<[_]>`
+/// allocates and most paragraphs have none.
+pub fn no_joins() -> Rc<[JoinedPart]> {
+    thread_local! {
+        static NONE: Rc<[JoinedPart]> = Rc::from([]);
+    }
+    NONE.with(Rc::clone)
+}
+
+/// `parts` as a paragraph's joins: [`no_joins`] when there are none.
+pub fn joins(parts: Vec<JoinedPart>) -> Rc<[JoinedPart]> {
+    if parts.is_empty() { no_joins() } else { parts.into() }
+}
+
 /// The parts of `joined` (a paragraph's [`Paragraph::joined`]) before its own mark's, when that is among them.
 pub fn before_own(joined: &[JoinedPart]) -> &[JoinedPart] {
     match joined.split_last() {

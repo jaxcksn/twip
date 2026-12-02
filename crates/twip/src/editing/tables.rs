@@ -49,7 +49,7 @@ pub(super) fn blank_para(p: &Paragraph) -> Paragraph {
         id: crate::docx::next_para_id(),
         div: None,
         controls: Vec::new(),
-        joined: Default::default(),
+        joined: crate::docx::no_joins(),
     }
 }
 

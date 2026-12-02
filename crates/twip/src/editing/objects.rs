@@ -832,7 +832,7 @@ impl Editor {
             id: pid,
             div: None,
             controls: Vec::new(),
-            joined: Default::default(),
+            joined: crate::docx::no_joins(),
         };
         let fid = crate::docx::next_para_id();
         let float = crate::docx::Float {

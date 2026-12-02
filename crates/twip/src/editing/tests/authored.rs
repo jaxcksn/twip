@@ -87,7 +87,7 @@ fn paragraph(defs: &crate::docx::definitions::Definitions, props: &crate::format
         id,
         controls: Vec::new(),
         div: None,
-        joined: Default::default(),
+        joined: crate::docx::no_joins(),
     }
 }
 
@@ -559,7 +559,7 @@ fn typed_para(res: &crate::docx::definitions::Definitions, props: crate::format:
         id: next_para_id(),
         controls: Vec::new(),
         div: None,
-        joined: Default::default(),
+        joined: crate::docx::no_joins(),
     }
 }
 
