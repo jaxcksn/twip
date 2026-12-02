@@ -100,6 +100,7 @@ pub fn edited_parts(doc: &Document, session: &Session) -> Result<Vec<(String, Ve
 
 /// [`edited_parts`] of a document read from `src`.
 fn edited_parts_of(doc: &Document, session: &Session, src: &Source) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let _ids = revisions::saving(&doc.review_ids);
     let mut parts = Vec::new();
     if let Some(xml) = main_xml_of(doc, session, src)? {
         parts.push((src.main.clone(), xml.into_bytes()));
