@@ -3358,6 +3358,26 @@ fn kept_settings_generate_a_package_that_reads_back_the_same() {
     assert_eq!(kept_settings(&saved), kept);
 }
 
+/// A compatibility option no field names that refers to the package it was read from (a relationship) is left out of
+/// a generated package and reported; the others are written.
+#[test]
+fn a_kept_compatibility_option_naming_its_package_is_left_out_when_generated() {
+    let compat = concat!(
+        r#"<w:useFELayout/>"#,
+        r#"<x:opt xmlns:x="urn:x" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId9"/>"#
+    );
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/editor/FX-STORIES.docx");
+    let bytes = with_compat_and_view(std::fs::read(path).expect("the fixture"), compat, "");
+    let e = Editor::open(&bytes, fonts()).expect("reads");
+    assert!(e.document().settings.policy.other.iter().any(|f| f.package_bound), "read as naming its package");
+    let (generated, dropped) = crate::docx::write::generate_reporting(e.document()).expect("generates");
+    let said: Vec<&str> = dropped.iter().map(|(_, m)| m.as_str()).collect();
+    assert!(said.contains(&"x:opt refers to the package it was read from: left out"), "{said:?}");
+    let back = crate::docx::read(&generated).expect("reads back");
+    let (options, _) = kept_settings(&back);
+    assert!(options.iter().any(|o| o.contains("useFELayout")) && !options.iter().any(|o| o.contains("opt")), "{options:?}");
+}
+
 /// `e`'s laid-out pages, but the numbers their paragraphs are known by (which follow the stories' order).
 fn pages_of(e: &Editor) -> String {
     let text = crate::layout::dump::page_text(&crate::layout::tests::layout(e.document(), fonts()), e.document());
@@ -3399,6 +3419,37 @@ fn notes_in_order(d: &Document) -> Vec<(crate::docx::NoteKind, String)> {
         }
     }
     out
+}
+
+/// A note numbered as a separator (0) beside one numbered as high as an id goes generates numbered in the room below
+/// it, its reference with it, laid out alike.
+#[test]
+fn a_note_numbered_as_a_separator_beside_the_largest_id_generates() {
+    use crate::docx::NoteKind;
+    let fonts = fonts();
+    let mut doc = noted(fonts).document().clone();
+    let mut ids: Vec<i64> = doc.footnotes.keys().copied().collect();
+    ids.sort_unstable();
+    let to: std::collections::HashMap<i64, i64> = ids.iter().zip([0, i64::MAX]).map(|(a, b)| (*a, b)).collect();
+    doc.footnotes = doc.footnotes.drain().map(|(k, v)| (to.get(&k).copied().unwrap_or(k), v)).collect();
+    let mut renumber = |p: &mut Paragraph| {
+        for i in &mut p.inlines {
+            if let Inline::NoteRef { kind: NoteKind::Foot, id, .. } | Inline::NoteMark(NoteKind::Foot, id, _) = i
+                && let Some(n) = to.get(id)
+            {
+                *id = *n;
+            }
+        }
+    };
+    for b in doc.sections.iter_mut().map(|s| &mut s.blocks).chain(doc.footnotes.values_mut()) {
+        crate::docx::fields::paras(b, &mut renumber);
+    }
+    let mut e = Editor::with_document(doc, fonts);
+    e.complete(fonts);
+    let back = Editor::open(&crate::docx::write::generate(e.document()).expect("generates"), fonts).expect("reads back");
+    assert!(back.document().footnotes.keys().all(|id| *id >= 1), "{:?}", back.document().footnotes.keys());
+    assert_eq!(notes_in_order(back.document()), notes_in_order(e.document()), "each note where it was");
+    assert_eq!(pages_of(&back), pages_of(&e), "laid out alike");
 }
 
 /// Notes numbered as separators (0 and below, as a document read can number them) generate a package that reads back
@@ -4087,6 +4138,27 @@ fn unloaded_stories(glossary: bool) -> Vec<u8> {
     guarded(&body, r#"<w:headerReference w:type="default" r:id="rIdH2"/><w:footerReference w:type="default" r:id="rIdF2"/>"#, &rels, &parts)
 }
 
+/// Art page borders only the earlier settings of a tracked section change have name their pictures by relationship
+/// too: generated, they are left out and reported as the earlier settings'.
+#[test]
+fn earlier_section_settings_art_borders_are_reported_left_out() {
+    let earlier = r#"<w:sectPrChange w:id="1" w:author="A" w:date="2024-01-01T00:00:00Z"><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:pgBorders><w:top w:val="apples" w:sz="20" w:space="24" r:id="rId9"/></w:pgBorders></w:sectPr></w:sectPrChange>"#;
+    let src = guarded("<w:p><w:r><w:t>Body</w:t></w:r></w:p>", earlier, &[], &[]);
+    let doc = crate::docx::read(&src).expect("reads");
+    let change = doc.sections[0].change.as_deref().expect("a tracked section change");
+    assert!(
+        change.previous.page_borders_direct.get().as_deref().and_then(|b| b.foreign.as_deref()).is_some(),
+        "the earlier art borders' picture kept"
+    );
+    let (bytes, dropped) = crate::docx::write::generate_reporting(&doc).expect("generates");
+    let said: Vec<&str> = dropped.iter().map(|(_, m)| m.as_str()).collect();
+    assert_eq!(said, ["section 1: its earlier settings' page borders' pictures left out"]);
+    let back = crate::docx::read(&bytes).expect("reads back");
+    let earlier = back.sections[0].change.as_deref().expect("still tracked");
+    let kept = earlier.previous.page_borders_direct.get().clone().and_then(|b| b.foreign.clone());
+    assert!(kept.is_none_or(|f| f.attributes.iter().all(|a| &*a.name.ns != crate::docx::xml::R)), "no relationship");
+}
+
 /// A header or footer whose part didn't load (missing, or not XML) takes its place and draws nothing; generated, it is
 /// an empty story of the document's default paragraph, which takes the place as it did, reported: laid out alike.
 #[test]
@@ -4209,6 +4281,17 @@ fn building_blocks_generate_with_their_section_settings() {
     assert!(again.is_empty(), "nothing more left out: {again:?}");
 }
 
+/// A glossary whose building blocks were all removed since reading generates as no glossary, and reads back with none.
+#[test]
+fn a_glossary_of_removed_building_blocks_generates_none() {
+    let mut doc = crate::docx::read(&glossary_with_sections()).expect("reads");
+    let g = doc.glossary.as_mut().expect("a glossary");
+    g.parts.iter_mut().for_each(|b| b.state = crate::docx::PartState::Removed);
+    g.unread = 0;
+    let back = crate::docx::read(&crate::docx::write::generate(&doc).expect("generates")).expect("reads back");
+    assert!(back.glossary.is_none(), "no glossary");
+}
+
 /// The headers and footers whose parts didn't load and the building blocks of [`unloaded_stories`], generated: the
 /// schema check validates it.
 pub(crate) fn generated_guards_package() -> Vec<u8> {
@@ -4258,6 +4341,23 @@ fn imported_content_ending_a_story_generates_where_it_was() {
     assert_eq!(dump(&mut a), dump(&mut b), "the same content brought in, laid out alike");
 }
 
+/// A header importing content that a section shows as its footer too generates as a header and a footer of their own,
+/// each importing it in its placeholder's place.
+#[test]
+fn imported_content_in_a_shared_story_generates_in_both_copies() {
+    let mut doc = crate::docx::read(&imports_ending_stories()).expect("reads");
+    let header = doc.sections[0].headers.iter().flatten().next().copied().expect("a header");
+    doc.sections[0].footers[0] = Some(header);
+    let held = imports(&doc);
+    let in_header = doc.alt_chunks.iter().filter(|c| doc.stories[&header].iter().any(|b| matches!(b, Block::Para(p) if p.id == c.para))).count();
+    assert!(in_header > 0, "the header imports content");
+    let back = crate::docx::read(&crate::docx::write::generate(&doc).expect("generates")).expect("reads back");
+    let footer = back.sections[0].footers[0].expect("a footer");
+    assert_ne!(Some(footer), back.sections[0].headers[0], "a footer of its own");
+    assert_eq!(ending_imports(&back), [true, true, true], "the header, the footer and the cell end with their placeholders");
+    assert_eq!(imports(&back).len(), held.len() + in_header, "the footer imports the header's content too");
+}
+
 /// Imported content ending a section another follows, as a hidden section mark after it reads (refused before, as
 /// such marks are), can't be written: that section's last paragraph holds its settings.
 #[test]
@@ -4269,6 +4369,27 @@ fn imported_content_ending_a_section_another_follows_is_named() {
     rest.blocks = doc.sections[0].blocks.split_off(at + 1);
     doc.sections.push(rest);
     assert_eq!(crate::docx::write::generate(&doc), Err(GenerateError::Unsupported("imported content ending a section another follows")));
+}
+
+/// A document importing one whose header and footer parts didn't load generates reporting what generating the import
+/// left out, each named by the import it is in.
+#[test]
+fn an_imported_documents_omissions_are_reported_with_it() {
+    const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+    let body = r#"<w:altChunk r:id="rIdA"/><w:p><w:r><w:t>After</w:t></w:r></w:p>"#;
+    let inner = unloaded_stories(false);
+    let src = guarded(body, "", &[("rIdA", "aFChunk", "afchunk.docx")], &[("word/afchunk.docx", DOCX, &inner)]);
+    let doc = crate::docx::read(&src).expect("reads");
+    assert!(matches!(doc.alt_chunks.first().map(|c| &c.content), Some(crate::docx::AltContent::Document { .. })), "an imported document");
+    let (_, dropped) = crate::docx::write::generate_reporting(&doc).expect("generates");
+    let said: Vec<&str> = dropped.iter().map(|(_, m)| m.as_str()).collect();
+    assert_eq!(
+        said,
+        [
+            "imported document 1: section 2: a header part that didn't load, written empty",
+            "imported document 1: section 2: a footer part that didn't load, written empty"
+        ]
+    );
 }
 
 /// A package importing a document importing a document, `depth` documents down to one importing HTML.

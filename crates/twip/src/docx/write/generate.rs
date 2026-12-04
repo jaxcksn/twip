@@ -133,8 +133,9 @@ fn generate_at(doc: &Document, depth: usize) -> Result<(Vec<u8>, Vec<(WarningCod
     // The separator stories are listed as the writer lists those it writes.
     let mut settings = doc.settings.clone();
     settings.listed_notes = Vec::new();
-    // The compatibility options no field names, declaring the namespaces they use
-    settings.policy.other = settings.policy.other.iter().map(foreign).collect();
+    // The compatibility options no field names, declaring the namespaces they use, but those naming something in the
+    // package it was read from ([`dropped`] reports them)
+    settings.policy.other = settings.policy.other.iter().filter(|f| !f.package_bound).map(foreign).collect();
     let data_parts = doc.data_parts.iter().map(|p| DataPart { src: None, changed: true, ..p.clone() }).collect();
     let mut out = Document {
         sections,
@@ -160,11 +161,14 @@ fn generate_at(doc: &Document, depth: usize) -> Result<(Vec<u8>, Vec<(WarningCod
         review_ids: doc.review_ids.clone(),
         ..Default::default()
     };
-    apart(&mut out);
+    let copied = apart(&mut out);
     renumbered(&mut out);
     let session = Session { source: Some(src), edited_sections, section_sources, ..Default::default() };
-    // Imported content in its placeholders' places, as parts of its own
-    let chunks = imported(doc, depth)?;
+    // Imported content in its placeholders' places, as parts of its own, a copied story's placeholders too
+    let (mut chunks, mut warnings) = imported(doc, depth)?;
+    let twins: Vec<Chunk> =
+        copied.iter().filter_map(|(was, now)| chunks.iter().find(|c| c.para == *was).map(|c| Chunk { para: *now, ..c.clone() })).collect();
+    chunks.extend(twins);
     // Joined paragraphs as the paragraphs they were read as
     let apart = written_apart(&out);
     let written = apart.as_ref().unwrap_or(&out);
@@ -198,7 +202,8 @@ fn generate_at(doc: &Document, depth: usize) -> Result<(Vec<u8>, Vec<(WarningCod
     sections_read_back(&out, &back)?;
     glossary_read_back(&out, &back)?;
     chunks_read_back(&out, &chunks, &back)?;
-    Ok((bytes, dropped(doc)?))
+    warnings.extend(dropped(doc)?);
+    Ok((bytes, warnings))
 }
 
 /// Body or header and footer content unanchored: paragraphs (in `region` when they are in a cell) and tables.
@@ -382,12 +387,20 @@ fn unpictured(f: &crate::format::ForeignProps) -> Option<crate::format::ForeignP
 /// The page borders' pictures generating `doc` leaves out, each as a warning: they name pictures in the package it was
 /// read from that the model holds nothing for.
 fn dropped_borders(doc: &Document) -> Vec<(crate::docx::diagnostics::WarningCode, String)> {
-    doc.sections
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.page_borders_direct.get().as_deref().and_then(|b| b.foreign.as_deref()).is_some_and(drawn_borders))
-        .map(|(k, _)| (crate::docx::diagnostics::WarningCode::UnsupportedElement, format!("section {}: page borders' pictures left out", k + 1)))
-        .collect()
+    let drawn = |d: &super::super::page_borders::PageBordersDirect| d.get().as_deref().and_then(|b| b.foreign.as_deref()).is_some_and(drawn_borders);
+    let mut out = Vec::new();
+    for (k, s) in doc.sections.iter().enumerate() {
+        if drawn(&s.page_borders_direct) {
+            out.push((crate::docx::diagnostics::WarningCode::UnsupportedElement, format!("section {}: page borders' pictures left out", k + 1)));
+        }
+        if s.change.as_deref().is_some_and(|c| drawn(&c.previous.page_borders_direct)) {
+            out.push((
+                crate::docx::diagnostics::WarningCode::UnsupportedElement,
+                format!("section {}: its earlier settings' page borders' pictures left out", k + 1),
+            ));
+        }
+    }
+    out
 }
 
 /// `back`, the package written, reads back with `out`'s sections, each with its page setup and its tables as they are.
@@ -410,22 +423,28 @@ fn reads_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
 }
 
 /// Each story `d`'s sections show both as a header and as a footer shown as a footer by a copy of its own, which a part
-/// of its own holds.
-fn apart(d: &mut Document) {
+/// of its own holds: each paragraph of the stories copied with its copy's ([`Paragraph::id`]), in every text box.
+fn apart(d: &mut Document) -> Vec<(u64, u64)> {
     let headers: Vec<HeaderFooterId> = d.sections.iter().flat_map(|s| s.headers).flatten().collect();
     let mut twins: HashMap<HeaderFooterId, HeaderFooterId> = HashMap::new();
+    let mut copied = Vec::new();
     for s in &mut d.sections {
         for id in s.footers.iter_mut().flatten().filter(|id| headers.contains(id)) {
             let twin = *twins.entry(*id).or_insert_with(HeaderFooterId::next);
             if !d.stories.contains_key(&twin)
                 && let Some(b) = d.stories.get(id)
             {
-                let copy = b.iter().map(Block::fresh_identity).collect();
+                let copy: Vec<Block> = b.iter().map(Block::fresh_identity).collect();
+                let (mut was, mut now) = (Vec::new(), Vec::new());
+                paras_and_boxes(b, &mut was);
+                paras_and_boxes(&copy, &mut now);
+                copied.extend(was.iter().zip(&now).map(|(a, b)| (a.id, b.id)));
                 d.stories.insert(twin, copy);
             }
             *id = twin;
         }
     }
+    copied
 }
 
 /// `d` with its footnotes and endnotes numbered as separators (below 1) numbered after the others of their kind, their
@@ -436,12 +455,28 @@ fn renumbered(d: &mut Document) {
         let mut low: Vec<i64> = notes.keys().copied().filter(|id| *id < 1).collect();
         low.sort_unstable();
         let mut next = notes.keys().copied().max().unwrap_or(0).max(0);
+        // Past the largest id there may be no room (reading takes any): then the smallest ones free, from 1. Each
+        // note holds one, so there are always some.
+        let mut gap: Option<i64> = None;
         for id in low {
-            next += 1;
+            let n = match next.checked_add(1) {
+                Some(n) => {
+                    next = n;
+                    n
+                }
+                None => {
+                    let mut g = gap.unwrap_or(1);
+                    while notes.contains_key(&g) {
+                        g += 1;
+                    }
+                    gap = Some(g + 1);
+                    g
+                }
+            };
             if let Some(b) = notes.remove(&id) {
-                notes.insert(next, b);
+                notes.insert(n, b);
             }
-            to.insert((kind, id), next);
+            to.insert((kind, id), n);
         }
     }
     if to.is_empty() {
@@ -636,6 +671,7 @@ const MAX_IMPORT_DEPTH: usize = 8;
 const NEW_CHUNK: &str = "twip:chunk:";
 
 /// What a `w:altChunk` imports, as the part generating writes for it.
+#[derive(Clone)]
 struct Chunk {
     /// The placeholder paragraph ([`crate::docx::AltChunk::para`]).
     para: u64,
@@ -652,35 +688,44 @@ struct Chunk {
 }
 
 /// The imported content of `doc` (`depth` documents down), each as the part it is written as: HTML and text as read,
-/// UTF-8 behind a byte order mark, which reading decodes them by; a document generated.
-fn imported(doc: &Document, depth: usize) -> Result<Vec<Chunk>, GenerateError> {
+/// in bytes reading decodes as them within what it reads of one ([`crate::docx::alt_chunk_bytes`]); a document
+/// generated, with what generating it left out, each named by the document it is in.
+fn imported(doc: &Document, depth: usize) -> Result<(Vec<Chunk>, Vec<(WarningCode, String)>), GenerateError> {
     use crate::docx::AltContent;
     // Reading imports no document deeper: a guard against input nothing makes
     if depth >= MAX_IMPORT_DEPTH && doc.alt_chunks.iter().any(|c| matches!(c.content, AltContent::Document { .. })) {
         return Err(GenerateError::Unsupported("imported documents nested too deep"));
     }
-    let utf8 = |t: &str| [&[0xEF, 0xBB, 0xBF][..], t.as_bytes()].concat();
-    doc.alt_chunks
+    let bytes = |t: &str, html| crate::docx::alt_chunk_bytes(t, html).ok_or(GenerateError::Unsupported("imported content too large to write"));
+    let mut warnings = Vec::new();
+    let chunks = doc
+        .alt_chunks
         .iter()
-        .map(|c| {
+        .enumerate()
+        .map(|(k, c)| {
             Ok(match &c.content {
                 AltContent::Html(h) => {
-                    Chunk { para: c.para, bytes: utf8(h), ext: "htm", content_type: "text/html", match_src: false, held: Ok(h.clone()) }
+                    Chunk { para: c.para, bytes: bytes(h, true)?, ext: "htm", content_type: "text/html", match_src: false, held: Ok(h.clone()) }
                 }
                 AltContent::Text(t) => {
-                    Chunk { para: c.para, bytes: utf8(t), ext: "txt", content_type: "text/plain", match_src: false, held: Ok(t.clone()) }
+                    Chunk { para: c.para, bytes: bytes(t, false)?, ext: "txt", content_type: "text/plain", match_src: false, held: Ok(t.clone()) }
                 }
-                AltContent::Document { doc, match_src } => Chunk {
-                    para: c.para,
-                    bytes: generate_at(doc, depth + 1)?.0,
-                    ext: "docx",
-                    content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
-                    match_src: *match_src,
-                    held: Err(*match_src),
-                },
+                AltContent::Document { doc, match_src } => {
+                    let (bytes, left) = generate_at(doc, depth + 1)?;
+                    warnings.extend(left.into_iter().map(|(code, what)| (code, format!("imported document {}: {what}", k + 1))));
+                    Chunk {
+                        para: c.para,
+                        bytes,
+                        ext: "docx",
+                        content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+                        match_src: *match_src,
+                        held: Err(*match_src),
+                    }
+                }
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, GenerateError>>()?;
+    Ok((chunks, warnings))
 }
 
 /// `d` with each placeholder of `chunks` holding a `w:altChunk` naming its part by [`NEW_CHUNK`], which [`chunked`]
@@ -811,7 +856,7 @@ fn chunks_read_back(out: &Document, chunks: &[Chunk], back: &Document) -> Result
 /// `doc`'s glossary unanchored: each building block but those removed since reading, as a new one, its body as the
 /// body's content, ending with the section settings it holds (but those naming something in the package it was read
 /// from, which [`dropped`] reports), declaring the namespaces they use; editable when it holds none. Those reading
-/// left out aren't written ([`dropped`] reports them).
+/// left out aren't written ([`dropped`] reports them); none left, no glossary.
 fn glossary(doc: &Document, res: &Definitions, cx: &Cx) -> Result<Option<Glossary>, GenerateError> {
     let Some(g) = &doc.glossary else { return Ok(None) };
     let parts = g
@@ -823,6 +868,10 @@ fn glossary(doc: &Document, res: &Definitions, cx: &Cx) -> Result<Option<Glossar
             Ok(BuildingBlock { body: blocks(&b.body, res, cx, None)?, state: PartState::Added, editable: section.is_none(), section, ..b.clone() })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // A glossary of no building blocks is no part: writing makes one for a building block alone, with its definitions
+    if parts.is_empty() {
+        return Ok(None);
+    }
     Ok(Some(Glossary { parts, map: g.map.clone(), unread: 0 }))
 }
 
@@ -1672,10 +1721,11 @@ fn foreign(f: &Foreign) -> Foreign {
 }
 
 /// What generating `d` leaves out, each as a warning: its page borders' pictures ([`dropped_borders`]), the foreign
-/// content in its sections' settings (and theirs before a tracked change), in its building blocks' section settings
-/// and in its stories, and what its drawings keep as read (a chart's or a diagram's data, effects and 3-D), that names
-/// something in the package it was read from (a relationship, a package-scoped id), by its element's name; the headers
-/// and footers whose part didn't load, written empty; the building blocks reading left out.
+/// content in its sections' settings (and theirs before a tracked change), in its compatibility options, in its
+/// building blocks' section settings and in its stories, and what its drawings keep as read (a chart's or a diagram's
+/// data, effects and 3-D), that names something in the package it was read from (a relationship, a package-scoped
+/// id), by its element's name; the headers and footers whose part didn't load, written empty; the building blocks
+/// reading left out.
 fn dropped(d: &Document) -> Result<Vec<(WarningCode, String)>, GenerateError> {
     let mut out = dropped_borders(d);
     for b in building_blocks(d).filter(|b| b.section.as_deref().is_some_and(|s| s.package_bound)) {
@@ -1699,6 +1749,7 @@ fn dropped(d: &Document) -> Result<Vec<(WarningCode, String)>, GenerateError> {
     for s in &d.sections {
         s.kept.iter().chain(s.change.iter().flat_map(|c| c.previous_kept.iter())).for_each(&mut add);
     }
+    d.settings.policy.other.iter().for_each(&mut add);
     let mut drawn = Vec::new();
     each_block(d, &mut |b| {
         if let Block::Para(p) = b {
@@ -2157,7 +2208,7 @@ const MAX_STORY_DEPTH: usize = 64;
 const MAX_SHAPE_DEPTH: usize = crate::docx::xml::MAX_DEPTH;
 
 /// Each block of `d`'s stories (as [`every_story`] lists them), in document order: those in cells and in floats' and
-/// shapes' stories too, each after the block holding it.
+/// shapes' stories too (a group's shapes' among them), each after the block holding it.
 fn each_block(d: &Document, f: &mut dyn FnMut(&Block)) -> Result<(), GenerateError> {
     fn walk(blocks: &[Block], depth: usize, f: &mut dyn FnMut(&Block)) -> Result<(), GenerateError> {
         // Reading nests stories no deeper: a guard against input nothing makes
@@ -2168,8 +2219,15 @@ fn each_block(d: &Document, f: &mut dyn FnMut(&Block)) -> Result<(), GenerateErr
             f(b);
             match b {
                 Block::Para(p) => {
-                    for (_, tb) in p.inlines.iter().filter_map(Inline::story) {
-                        walk(&tb.blocks, depth + 1, f)?;
+                    for i in &p.inlines {
+                        // A float's own story, then its group's shapes'
+                        let parts = match i {
+                            Inline::Float(fl, _) => &fl.parts[..],
+                            _ => &[],
+                        };
+                        for tb in i.story().map(|(_, tb)| tb).into_iter().chain(parts.iter().filter_map(|g| g.text_box.as_ref())) {
+                            walk(&tb.blocks, depth + 1, f)?;
+                        }
                     }
                 }
                 Block::Table(t) => {

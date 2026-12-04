@@ -89,13 +89,16 @@ pub(super) fn next_key() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Every block in `blocks`, at every depth: table cells and text boxes included.
+/// Every block in `blocks`, at every depth: table cells and text boxes included, a group's shapes' among them.
 fn each_block(blocks: &mut [Block], f: &mut dyn FnMut(&mut Block)) {
     for b in blocks {
         f(b);
         match b {
             Block::Para(p) => {
                 for i in &mut p.inlines {
+                    if let Inline::Float(fl, _) = i {
+                        fl.parts.iter_mut().filter_map(|g| g.text_box.as_mut()).for_each(|tb| each_block(&mut tb.blocks, f));
+                    }
                     if let Some(tb) = i.story_mut() {
                         each_block(&mut tb.blocks, f);
                     }
