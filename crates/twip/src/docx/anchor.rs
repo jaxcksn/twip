@@ -66,6 +66,72 @@ pub fn wrap_name(w: FloatWrap) -> &'static str {
     }
 }
 
+/// VML `mso-position-horizontal-relative`; anything else is the column.
+pub fn vml_h_relative(s: Option<&str>) -> HorizontalRelation {
+    match s {
+        Some("margin") => HorizontalRelation::Margin,
+        Some("page") => HorizontalRelation::Page,
+        Some("char") => HorizontalRelation::Character,
+        Some("left-margin-area") => HorizontalRelation::LeftMargin,
+        Some("right-margin-area") => HorizontalRelation::RightMargin,
+        Some("inner-margin-area") => HorizontalRelation::InsideMargin,
+        Some("outer-margin-area") => HorizontalRelation::OutsideMargin,
+        _ => HorizontalRelation::Column,
+    }
+}
+
+/// The VML `mso-position-horizontal-relative` literal of `r`.
+pub fn vml_h_relative_name(r: HorizontalRelation) -> &'static str {
+    match r {
+        HorizontalRelation::Margin => "margin",
+        HorizontalRelation::Page => "page",
+        HorizontalRelation::Character => "char",
+        HorizontalRelation::LeftMargin => "left-margin-area",
+        HorizontalRelation::RightMargin => "right-margin-area",
+        HorizontalRelation::InsideMargin => "inner-margin-area",
+        HorizontalRelation::OutsideMargin => "outer-margin-area",
+        HorizontalRelation::Column | HorizontalRelation::Unrecognised => "text",
+    }
+}
+
+/// VML `mso-position-vertical-relative`; anything else is the paragraph.
+pub fn vml_v_relative(s: Option<&str>) -> VerticalRelation {
+    match s {
+        Some("margin") => VerticalRelation::Margin,
+        Some("page") => VerticalRelation::Page,
+        Some("line") => VerticalRelation::Line,
+        Some("top-margin-area") => VerticalRelation::TopMargin,
+        Some("bottom-margin-area") => VerticalRelation::BottomMargin,
+        Some("inner-margin-area") => VerticalRelation::InsideMargin,
+        Some("outer-margin-area") => VerticalRelation::OutsideMargin,
+        _ => VerticalRelation::Paragraph,
+    }
+}
+
+/// The VML `mso-position-vertical-relative` literal of `r`.
+pub fn vml_v_relative_name(r: VerticalRelation) -> &'static str {
+    match r {
+        VerticalRelation::Margin => "margin",
+        VerticalRelation::Page => "page",
+        VerticalRelation::Line => "line",
+        VerticalRelation::TopMargin => "top-margin-area",
+        VerticalRelation::BottomMargin => "bottom-margin-area",
+        VerticalRelation::InsideMargin => "inner-margin-area",
+        VerticalRelation::OutsideMargin => "outer-margin-area",
+        VerticalRelation::Paragraph | VerticalRelation::Unrecognised => "text",
+    }
+}
+
+/// The VML wrap `side` of `w`.
+pub fn vml_wrap_side(w: WrapText) -> &'static str {
+    match w {
+        WrapText::BothSides => "both",
+        WrapText::Left => "left",
+        WrapText::Right => "right",
+        WrapText::Largest => "largest",
+    }
+}
+
 /// `relativeFrom` in `wp:positionH`.
 pub fn h_relative(s: &str) -> HorizontalRelation {
     match s {

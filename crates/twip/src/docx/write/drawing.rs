@@ -214,6 +214,83 @@ fn find_imagedata(text: &str) -> Option<(usize, usize)> {
     Some((open, end))
 }
 
+/// VML markup `text` of a float placed as `f` is, its first shape read with style `st` and wrapping `wrap` (its
+/// `w10:wrap` type and side): what of its place differs from `f`'s written over it (positioned, its relations,
+/// alignment, distances from the text and stacking side, and its wrapping, a `w10:wrap` of its own), the rest as it is.
+/// Markup in line with text (WordArt read in line, then floated) is placed so.
+pub(super) fn vml_placed(text: &str, st: &crate::docx::drawing::vml::Style, wrap: Option<&(String, String)>, f: &Float) -> String {
+    use crate::docx::anchor;
+    let Some((start, end)) = first_vml_shape(text) else { return text.to_string() };
+    let tag = &text[start..end];
+    let mut style = attr(tag, "style").unwrap_or_default();
+    let mut set = |k: &str, v: &str| style = css_set(&style, k, v);
+    if !st.absolute {
+        set("position", "absolute");
+    }
+    if anchor::vml_h_relative(st.h_relative.as_deref()) != f.h_relative {
+        set("mso-position-horizontal-relative", anchor::vml_h_relative_name(f.h_relative));
+    }
+    if anchor::vml_v_relative(st.v_relative.as_deref()) != f.v_relative {
+        set("mso-position-vertical-relative", anchor::vml_v_relative_name(f.v_relative));
+    }
+    let aligned = |a: &Option<String>| a.as_deref().filter(|a| *a != "absolute").map(str::to_string);
+    if aligned(&st.h_align).map(|a| anchor::h_align(&a)) != f.h_align {
+        set("mso-position-horizontal", f.h_align.map_or("absolute", anchor::h_align_name));
+    }
+    if aligned(&st.v_align).map(|a| anchor::v_align(&a)) != f.v_align {
+        set("mso-position-vertical", f.v_align.map_or("absolute", anchor::v_align_name));
+    }
+    let dflt = [0.0, 0.0, 9.0, 9.0];
+    for (k, name) in ["top", "bottom", "left", "right"].into_iter().enumerate() {
+        if (st.wrap_dist[k].unwrap_or(dflt[k]) * 20.0).round() / 20.0 != f.dist[k] {
+            set(&format!("mso-wrap-distance-{name}"), &format!("{}pt", (f.dist[k] * 20.0).round() / 20.0));
+        }
+    }
+    if (st.z < 0) != f.behind {
+        set("z-index", &vml_z(f).to_string());
+    }
+    let mut tag = set_attr(tag, "style", &style);
+    // Its wrapping: the `w10:wrap` read out, its own in
+    let read = wrap.map_or((crate::docx::FloatWrap::None, crate::docx::WrapText::BothSides), |(t, s)| (anchor::wrap(t), anchor::wrap_text(s)));
+    let mut inner = String::new();
+    let mut rest = text[end..].to_string();
+    if read != (f.wrap, f.wrap_text) {
+        let side = if f.wrap_text == crate::docx::WrapText::BothSides {
+            String::new()
+        } else {
+            format!(r#" side="{}""#, anchor::vml_wrap_side(f.wrap_text))
+        };
+        inner = format!(r#"<w10:wrap xmlns:w10="urn:schemas-microsoft-com:office:word" type="{}"{side}/>"#, anchor::wrap_name(f.wrap));
+        // The shape's own `w10:wrap`s, by their place in what follows its start tag
+        let probe = format!("{}{tag}{rest}", &text[..start]);
+        const W10: &str = "urn:schemas-microsoft-com:office:word";
+        let at = start + tag.len();
+        let wraps: Vec<std::ops::Range<usize>> = roxmltree::Document::parse(&probe)
+            .map(|d| {
+                d.descendants()
+                    .filter(|n| n.tag_name().namespace() == Some(W10) && n.tag_name().name() == "wrap")
+                    .filter(|n| n.parent_element().is_some_and(|p| p.range().start == start))
+                    .map(|n| n.range().start - at..n.range().end - at)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for r in wraps.into_iter().rev() {
+            rest.replace_range(r, "");
+        }
+        if tag.ends_with("/>") {
+            let name = tag[1..].split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("v:shape").to_string();
+            tag = format!("{}>", tag[..tag.len() - 2].trim_end());
+            inner.push_str(&format!("</{name}>"));
+        }
+    }
+    format!("{}{tag}{inner}{rest}", &text[..start])
+}
+
+/// A VML float's `z-index`: its place in the stack, negative behind the text (so one there is at least 1 down).
+fn vml_z(f: &Float) -> i64 {
+    if f.behind { -i64::from(f.z.max(1)) } else { i64::from(f.z) }
+}
+
 /// A VML float's text with `now`'s edits; `None` when VML can't say how it changed ([`vml_says`]).
 pub(super) fn vml_patch(text: &str, was: &Float, now: &Float) -> Option<String> {
     use crate::drawing::paint::Fill as F;
@@ -245,8 +322,7 @@ pub(super) fn vml_patch(text: &str, was: &Float, now: &Float) -> Option<String> 
         }
     }
     if (was.z, was.behind) != (now.z, now.behind) {
-        let z = i64::from(now.z.max(1)) * if now.behind { -1 } else { 1 };
-        set("z-index", z.to_string());
+        set("z-index", vml_z(now).to_string());
     }
     let nv = |s: Option<&Shape>| s.map(|s| (s.nv.name.clone(), s.nv.title.clone(), s.nv.hidden));
     let (na, nb) = (nv(a), nv(b));
@@ -336,10 +412,13 @@ pub(super) fn vml_in_line(text: &str) -> String {
         .filter(|d| !d.split_once(':').is_some_and(|(k, _)| PLACE.iter().any(|p| k.trim().eq_ignore_ascii_case(p))))
         .collect();
     let mut out = format!("{}{}{}", &text[..start], set_attr(tag, "style", &kept.join(";")), &text[end..]);
-    // Its wrapping, a float's
-    while let Some(k) = out.find("<w10:wrap ") {
-        let Some(e) = out[k..].find("/>") else { break };
-        out.replace_range(k..k + e + 2, "");
+    // Its wrapping, a float's: each `w10:wrap` whole, whatever its prefix
+    const W10: &str = "urn:schemas-microsoft-com:office:word";
+    let wraps: Vec<std::ops::Range<usize>> = roxmltree::Document::parse(&out)
+        .map(|d| d.descendants().filter(|n| n.tag_name().namespace() == Some(W10) && n.tag_name().name() == "wrap").map(|n| n.range()).collect())
+        .unwrap_or_default();
+    for r in wraps.into_iter().rev() {
+        out.replace_range(r, "");
     }
     out
 }
@@ -1220,20 +1299,21 @@ fn shape_xml(s: &Shape, path: &mut Vec<u16>, txbx: Stories, w: &str, ns: Option<
             let body = if sp.connector { "<wps:bodyPr/>".to_string() } else { body_xml(&sp.body) };
             format!("<wps:wsp{ns}>{nv}{kind}{props}{style}{text}{body}</wps:wsp>")
         }
-        ShapeKind::Pic(p) => format!(
-            r#"<pic:pic{ns}><pic:nvPicPr><pic:cNvPr id="{}" name="{name}"{descr}{hidden}{}{}</pic:nvPicPr>{}<pic:spPr{}>{}{}{}{}{}</pic:spPr></pic:pic>"#,
-            if top { 0 } else { s.nv.id },
-            end("pic"),
-            // A group's picture's own locks (the drawing's are its frame's)
-            if !top && s.nv.lock_aspect { r#"<pic:cNvPicPr><a:picLocks noChangeAspect="1"/></pic:cNvPicPr>"# } else { "<pic:cNvPicPr/>" },
-            blip_xml(&p.blip, "pic:blipFill"),
-            kept_xml(&p.kept).1,
-            xfrm(None),
-            geometry_xml(&p.geom),
-            opt(p.line.as_ref().map(line_xml)),
-            opt(p.effects.as_ref().map(effects_xml)),
-            kept_xml(&p.kept).0,
-        ),
+        ShapeKind::Pic(p) => {
+            let (kept, decls) = kept_xml(&p.kept);
+            format!(
+                r#"<pic:pic{ns}><pic:nvPicPr><pic:cNvPr id="{}" name="{name}"{descr}{hidden}{}{}</pic:nvPicPr>{}<pic:spPr{decls}>{}{}{}{}{kept}</pic:spPr></pic:pic>"#,
+                if top { 0 } else { s.nv.id },
+                end("pic"),
+                // A group's picture's own locks (the drawing's are its frame's)
+                if !top && s.nv.lock_aspect { r#"<pic:cNvPicPr><a:picLocks noChangeAspect="1"/></pic:cNvPicPr>"# } else { "<pic:cNvPicPr/>" },
+                blip_xml(&p.blip, "pic:blipFill"),
+                xfrm(None),
+                geometry_xml(&p.geom),
+                opt(p.line.as_ref().map(line_xml)),
+                opt(p.effects.as_ref().map(effects_xml)),
+            )
+        }
         ShapeKind::Group(g) => {
             let nv = if top { String::new() } else { format!(r#"<wpg:cNvPr id="{}" name="{name}"{descr}{hidden}{}"#, s.nv.id, end("wpg")) };
             let tag = group_tag;
@@ -1291,12 +1371,27 @@ fn local_name(xml: &str) -> &str {
     name.rsplit_once(':').map_or(name, |(_, l)| l)
 }
 
+/// The prefixes the markup written from the model uses, and their namespaces: a remainder binding one otherwise
+/// declares it on itself, so the start tag it is written in doesn't rebind what is written around it.
+const WRITTEN: [(&str, &str); 9] = [
+    ("a", crate::docx::xml::A),
+    ("r", crate::docx::xml::R),
+    ("w", crate::docx::xml::W),
+    ("wp", crate::docx::xml::WP),
+    ("mc", crate::docx::xml::MC),
+    ("pic", "http://schemas.openxmlformats.org/drawingml/2006/picture"),
+    ("wps", "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"),
+    ("wpg", "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"),
+    ("wpc", "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas"),
+];
+
 /// [`kept_xml`], each remainder as written apart.
 fn kept_items(kept: &[crate::docx::model::Foreign]) -> (Vec<String>, String) {
     let mut bound: Vec<(&str, &str)> = Vec::new();
     let mut out = Vec::with_capacity(kept.len());
     for f in kept {
-        if f.bindings.iter().all(|(p, u)| bound.iter().all(|(q, v)| q != &&**p || v == &&**u)) {
+        let fits = |p: &str, u: &str| WRITTEN.iter().chain(&bound).all(|(q, v)| *q != p || *v == u);
+        if f.bindings.iter().all(|(p, u)| fits(p, u)) {
             for (p, u) in f.bindings.iter() {
                 if !bound.iter().any(|(q, _)| *q == &**p) {
                     bound.push((p, u));
@@ -1327,6 +1422,41 @@ mod tests {
     use super::*;
     use crate::drawing::colour::SchemeSlot;
     use crate::drawing::units::Pct;
+
+    #[test]
+    fn a_float_s_vml_in_line_loses_each_wrap_whole_and_nothing_beside_it() {
+        let vml = concat!(
+            r#"<w:pict xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml" "#,
+            r#"xmlns:w10="urn:schemas-microsoft-com:office:word" xmlns:x="urn:schemas-microsoft-com:office:word">"#,
+            r#"<v:shape id="s" style="position:absolute;margin-left:10pt;width:50pt;height:20pt"><w10:wrap type="square"></w10:wrap>"#,
+            r#"<v:stroke dashstyle="dash"/><x:wrap type="topAndBottom"/><v:fill color="red"/></v:shape></w:pict>"#
+        );
+        let out = vml_in_line(vml);
+        assert!(!out.contains("wrap"), "{out}");
+        assert!(out.contains(r#"<v:stroke dashstyle="dash"/>"#) && out.contains(r#"<v:fill color="red"/>"#), "{out}");
+        assert!(roxmltree::Document::parse(&out).is_ok(), "{out}");
+    }
+
+    #[test]
+    fn a_remainder_binding_a_written_prefix_otherwise_declares_it_on_itself() {
+        let read = r#"<x xmlns:a="urn:vendor" xmlns:v="urn:v"><a:glow/><v:other/></x>"#;
+        let d = roxmltree::Document::parse(read).unwrap();
+        let kept: Vec<_> = d
+            .root_element()
+            .children()
+            .filter(|n| n.is_element())
+            .map(|n| crate::docx::foreign::read(read[n.range()].into(), n.descendants(), false))
+            .collect();
+        let e = EffectList { kept: kept.into(), ..EffectList::default() };
+        let xml = effects_xml(&e);
+        let wrapped = format!(r#"<r xmlns:a="{}">{xml}</r>"#, crate::docx::xml::A);
+        let d = roxmltree::Document::parse(&wrapped).unwrap_or_else(|x| panic!("{x}: {xml}"));
+        let list = d.root_element().first_element_child().expect("the effect list");
+        assert_eq!(list.tag_name().namespace(), Some(crate::docx::xml::A), "{xml}");
+        let names: Vec<_> = list.children().filter(|n| n.is_element()).map(|n| (n.tag_name().namespace(), n.tag_name().name())).collect();
+        assert_eq!(names, [(Some("urn:vendor"), "glow"), (Some("urn:v"), "other")], "{xml}");
+        assert!(xml.starts_with(r#"<a:effectLst xmlns:v="urn:v">"#), "the binding no written prefix uses on the list: {xml}");
+    }
 
     #[test]
     fn fills_and_lines_serialise_as_they_parse() {

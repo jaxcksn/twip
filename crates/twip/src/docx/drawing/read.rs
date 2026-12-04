@@ -209,7 +209,8 @@ fn group(n: Node, canvas: bool, ctx: &mut Ctx) -> Shape {
     let children = n.children().filter(|c| c.is_element()).filter_map(|c| child(c, ctx)).collect::<Vec<_>>();
     let spans = Spans { shape: Some(n.range()), sp_pr: gp.map(|p| p.range()), xfrm: x.map(|e| e.range()), ..Spans::default() };
     let nv = nv_of(named(n, "cNvPr"));
-    if children.is_empty() {
+    // A group without shapes, but a canvas: its background is its own
+    if children.is_empty() && !canvas {
         return Shape { nv, xfrm, kind: ShapeKind::Raw(RawGraphic { uri: "group".into(), data: None }), spans: Origin::new(spans) };
     }
     Shape { nv, xfrm, kind: ShapeKind::Group(GroupShape { child_off, child_ext, fill, children, canvas }), spans: Origin::new(spans) }

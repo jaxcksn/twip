@@ -1266,8 +1266,10 @@ impl Editor {
             Some(_) => Some(Box::new(picture_control_box(pic.w, pic.h, &self.new_object_name("Text Box")))),
             None => pic.shape.clone(),
         };
+        // A VML picture's markup goes with it (WordArt, which DrawingML can't say), placed as the float is when written
+        let vml = boxed.is_none() && pic.markup.is_some();
         let mut float = crate::docx::Float {
-            markup: None,
+            markup: pic.markup.clone().filter(|_| vml),
             id,
             w: pic.w,
             auto_w: false,
@@ -1287,7 +1289,8 @@ impl Editor {
             dist: [0.0, 0.0, 9.0, 9.0],
             effect: pic.effect,
             poly: None,
-            poly_edited: false,
+            // Reading keeps a VML float's wrap points as they are
+            poly_edited: vml,
             behind,
             allow_overlap: true,
             layout_in_cell: true,
@@ -1299,7 +1302,7 @@ impl Editor {
             parts: Vec::new(),
             shape,
             rot_swap: false,
-            vml: false,
+            vml,
             relative: Default::default(),
         };
         if let Some(deg) = float.shape.as_ref().map(|s| s.xfrm.rot.normalized().degrees()) {
