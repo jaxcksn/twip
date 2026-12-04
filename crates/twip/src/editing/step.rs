@@ -17,9 +17,17 @@ pub struct Edges {
     pub lead: u32,
     pub trail: u32,
     pub under: u32,
-    /// The ends of the paragraphs a vanished mark joined onto the paragraph's start ([`crate::docx::Paragraph::joined`])
-    /// once applied, when they aren't where the splice moves them: an undone splice's.
-    pub parts: Option<Rc<[u32]>>,
+    /// Where the paragraphs a vanished mark joined onto the paragraph's start are once applied, when they aren't where
+    /// the splice moves them: an undone splice's.
+    pub parts: Option<Rc<Parts>>,
+}
+
+/// Where the paragraphs a vanished mark joined onto a paragraph's start are: their ends
+/// ([`crate::docx::Paragraph::joined`]), and where each later one's own style starts ([`crate::docx::ParaStyle::joined`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Parts {
+    pub ends: Rc<[u32]>,
+    pub starts: Rc<[u32]>,
 }
 
 #[derive(Clone, Debug)]
@@ -685,32 +693,38 @@ pub(super) fn joins_together(a: &[JoinedPart], own: &ParaDirect, at: u32, b: &[J
 
 /// Moves the ends of the paragraphs a vanished mark joined onto `p`'s start past a splice of `range` with `added`
 /// units, or to `exact`, and where each later one's own style starts with them (compat ≤ 14,
-/// [`crate::docx::ParaStyle::joined`]): their ends before, when that moved them.
-fn shift_parts(p: &mut Paragraph, range: &Range<Unit>, added: u32, exact: Option<&[u32]>) -> Option<Rc<[u32]>> {
+/// [`crate::docx::ParaStyle::joined`]), or to `exact`'s: where they were before, when that moved them. A splice can move
+/// several ends to one unit, so an undone one takes back each style start as it was rather than by its part's end.
+fn shift_parts(p: &mut Paragraph, range: &Range<Unit>, added: u32, exact: Option<&Parts>) -> Option<Rc<Parts>> {
     let joined = Some(&p.joined).filter(|j| !j.is_empty())?;
     let (start, end) = (range.start.0, range.end.0);
-    let exact = exact.filter(|e| e.len() == joined.len());
+    let exact = exact.filter(|e| e.ends.len() == joined.len());
     let moved = |k: usize, at: u32| match exact {
-        Some(e) => e[k],
+        Some(e) => e.ends[k],
         None if at > start => at.max(end) - end + start + added,
         None => at,
     };
-    if joined.iter().enumerate().all(|(k, j)| moved(k, j.end) == j.end) {
+    let starts = exact.map(|e| &e.starts[..]).filter(|s| s.len() == p.style.joined.len());
+    let same_starts = starts.is_none_or(|s| s.iter().zip(p.style.joined.iter()).all(|(a, (b, _))| a == b));
+    if same_starts && joined.iter().enumerate().all(|(k, j)| moved(k, j.end) == j.end) {
         return None;
     }
-    let before: Rc<[u32]> = joined.iter().map(|j| j.end).collect();
+    let before = Parts { ends: joined.iter().map(|j| j.end).collect(), starts: p.style.joined.iter().map(|(at, _)| *at).collect() };
     p.move_joined(moved);
     // Its source copied: saving pairs it with no paragraph as read
     if let Some(s) = p.src().cloned() {
         p.origin = crate::docx::Origin::new(s);
     }
     if !p.style.joined.is_empty() {
-        let to = |at: u32| before.iter().position(|&e| e == at).map_or(at, |k| p.joined[k].end);
-        let styles = p.style.joined.iter().map(|(at, s)| (to(*at), s.clone())).collect();
+        let to = |k: usize, at: u32| match starts {
+            Some(s) => s[k],
+            None => before.ends.iter().position(|&e| e == at).map_or(at, |k| p.joined[k].end),
+        };
+        let styles = p.style.joined.iter().enumerate().map(|(k, (at, s))| (to(k, *at), s.clone())).collect();
         p.style = Rc::new(crate::docx::ParaStyle { joined: styles, ..(*p.style).clone() });
         p.refresh_div();
     }
-    Some(before)
+    Some(Rc::new(before))
 }
 
 fn splice(p: &mut Paragraph, range: Range<Unit>, edges: &Edges, with: Vec<Inline>) -> (Vec<Inline>, u32) {

@@ -1982,10 +1982,10 @@ impl Paragraph {
         self.detach();
     }
 
-    /// No origin and no joins: saved as a new paragraph.
+    /// No origin: saved as a new paragraph, the paragraphs vanished marks joined onto it ([`Paragraph::joined`])
+    /// written apart again from the model.
     pub fn detach(&mut self) {
         self.origin = Origin::NONE;
-        self.joined = Rc::from([]);
     }
 }
 

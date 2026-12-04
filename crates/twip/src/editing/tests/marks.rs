@@ -501,3 +501,71 @@ fn a_separator_made_after_a_joined_paragraph_is_a_paragraph_of_its_own() {
     assert!(p.style.layout_eq(own) && p.style.authored_eq(own), "the last part's own style");
     crate::docx::write::generate(e.document()).expect("generates");
 }
+
+/// A paragraph vanished marks joined, pasted whole as a new paragraph, saves and generates as the paragraphs it was
+/// read as: the copy's parts read back where they end in it.
+#[test]
+fn a_pasted_copy_of_a_joined_paragraph_saves_and_generates_its_parts() {
+    use super::super::index::Container;
+    let joined = [para_xml(FIRST, VANISH, "Alpha beta"), para_xml(SECOND, SEPARATOR, "gamma delta"), para_xml(LAST, "", "epsilon zeta eta")].concat();
+    let body = format!("{joined}{}", para_xml("", "", "After"));
+    let mut e = lay_package(&in_compat(&body, true));
+    e.select_range(para_id(&e, 0), Unit(0), Unit(37), fonts());
+    let copied = e.copy_fragment().expect("a copy");
+    assert!(e.paste_blocks(&copied, Container::Section(0), 2, &[], fonts()).is_some(), "pastes");
+    let ends = |e: &Editor| e.document().sections[0].blocks.iter().map(|b| part_ends(std::slice::from_ref(b))).collect::<Vec<_>>();
+    let want = ends(&e);
+    assert_eq!(want.get(2), Some(&Some(vec![10, 21])), "the copy's parts");
+    let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
+    assert_eq!(ends(&lay_package(&saved)), want, "saved and read back");
+    let generated = crate::docx::write::generate(e.document()).expect("generates");
+    assert_eq!(ends(&lay_package(&generated)), want, "generated and read back");
+}
+
+/// A header a section shows as its footer too, its paragraph one vanished marks joined, generates as a header and a
+/// footer whose paragraphs read back joined as it is.
+#[test]
+fn a_shared_story_of_a_joined_paragraph_generates_its_parts_in_both() {
+    use crate::docx::{Block, HeaderFooterId};
+    let read = [para_xml(FIRST, VANISH, "Alpha beta"), para_xml(SECOND, SEPARATOR, "gamma delta"), para_xml(LAST, "", "epsilon zeta eta")].concat();
+    let e = lay_package(&in_compat(&read, true));
+    let mut doc = e.document().clone();
+    let id = HeaderFooterId::next();
+    doc.stories.insert(id, doc.sections[0].blocks.iter().map(Block::fresh_identity).collect());
+    doc.sections[0].headers[0] = Some(id);
+    doc.sections[0].footers[0] = Some(id);
+    let back = lay_package(&crate::docx::write::generate(&doc).expect("generates"));
+    let d = back.document();
+    let (h, f) = (d.sections[0].headers[0].expect("a header"), d.sections[0].footers[0].expect("a footer"));
+    assert_ne!(h, f, "a footer of its own");
+    for (what, story) in [("header", h), ("footer", f)] {
+        assert_eq!(part_ends(&d.stories[&story]), Some(vec![10, 21]), "the {what}'s parts");
+    }
+}
+
+/// A deletion across several vanished marks moves their parts' ends, and where each part's own style starts, to one
+/// unit; undone, each style start is where it was (compat 14), not the first of the parts' ends.
+#[test]
+fn undoing_a_deletion_across_vanished_marks_puts_each_style_start_back() {
+    use super::super::commands::Command;
+    use crate::api::command::DeleteOptions;
+    use crate::api::value::Direction;
+    let read =
+        [para_xml(FIRST, VANISH, "aaaa"), para_xml(SECOND, VANISH, "bbbb"), para_xml(LAST, VANISH, "cccc"), para_xml(FIRST, "", "dddd")].concat();
+    let mut e = lay_package(&in_compat(&read, false));
+    let starts = |e: &Editor| match e.document().sections[0].blocks.first() {
+        Some(crate::docx::Block::Para(p)) => {
+            (p.joined.iter().map(|j| j.end).collect::<Vec<_>>(), p.style.joined.iter().map(|(at, _)| *at).collect::<Vec<_>>())
+        }
+        _ => panic!("a paragraph"),
+    };
+    let was = starts(&e);
+    assert_eq!(was, (vec![4, 8, 12], vec![4, 8, 12]), "as read");
+    let laid = as_laid_out(&mut e);
+    e.select_range(para_id(&e, 0), Unit(4), Unit(12), fonts());
+    e.execute(Command::Delete(DeleteOptions { direction: Direction::Forward, unit: None }), fonts());
+    assert_eq!(starts(&e), (vec![4, 4, 4], vec![4, 4, 4]), "deleted");
+    e.execute(Command::Undo(Default::default()), fonts());
+    assert_eq!(starts(&e), was, "undone");
+    assert_eq!(as_laid_out(&mut e), laid, "laid out as read");
+}
