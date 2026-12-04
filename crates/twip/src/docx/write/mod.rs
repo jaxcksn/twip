@@ -4457,6 +4457,18 @@ impl<'s, 'a, 'i> Emit<'s, 'a, 'i> {
             shown = ps.iter().zip(&results).map(|(p, r)| r.as_ref().unwrap_or(p)).collect();
             &shown
         };
+        // Paragraphs made since reading that vanished marks join (copies of joined ones): written as the paragraphs
+        // they were read as, which no source holds.
+        let fresh_joined = |p: &Paragraph| p.src().is_none() && !p.joined.is_empty();
+        let parts: Vec<Paragraph>;
+        let split: Vec<&Paragraph>;
+        let ps = if ps.iter().any(|p| fresh_joined(p)) {
+            parts = ps.iter().flat_map(|p| if fresh_joined(p) { generate::paragraph_apart((*p).clone()) } else { vec![(*p).clone()] }).collect();
+            split = parts.iter().collect();
+            &split
+        } else {
+            ps
+        };
         match Emit::group_as(s, qs, srcs, ps, true)? {
             Some(x) => Ok(x),
             None => Emit::group_as(s, qs, srcs, ps, false).map(|x| x.unwrap_or_default()),

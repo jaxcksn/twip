@@ -1378,7 +1378,7 @@ fn blocks_apart(blocks: &mut Vec<Block>) {
 /// last `p` itself. Of each part only what the writer writes is its own: its authored properties and its mark's. What
 /// the earlier marks' other formatting was the model doesn't hold: reading keeps the last mark alone, and nothing
 /// reads theirs.
-fn paragraph_apart(mut p: Paragraph) -> Vec<Paragraph> {
+pub(super) fn paragraph_apart(mut p: Paragraph) -> Vec<Paragraph> {
     let joined = std::mem::take(&mut p.joined);
     let parts = joined.split_last().map_or(&joined[..], |(last, before)| if last.own { before } else { &joined[..] });
     let mut out = Vec::with_capacity(parts.len() + 1);
