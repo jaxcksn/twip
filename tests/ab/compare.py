@@ -92,6 +92,14 @@ def has_hook(src, w):
     return any(hook in p.read_bytes() for p in (src / "crates" / "twip" / "src").rglob("*.rs"))
 
 
+def had_hook(side, src, w):
+    """`has_hook` as `produce` recorded it beside the side's outputs, else as the tree at `src` has it now."""
+    recorded = WORK / side / "hooks.txt"
+    if recorded.exists():
+        return w not in HOOKS or HOOKS[w] in recorded.read_text(encoding="utf-8").split()
+    return has_hook(src, w)
+
+
 def produce(side, src, what):
     out = WORK / side
     env = dict(os.environ, CARGO_TARGET_DIR=str(WORK / f"{side}-target"))
@@ -103,6 +111,8 @@ def produce(side, src, what):
     if "saves" in what:
         # Edits that fail are part of the output: both builds must fail them the same way.
         sh([tools, "roundtrip", "--edits", "all", "--keep", out / "saves", FIXTURES], src, env, check=False, out=out / "roundtrip.txt")
+    hooks = [HOOKS[w] for w in HOOKS if has_hook(src, w)]
+    (out / "hooks.txt").write_text("\n".join(hooks) + "\n", encoding="utf-8")
     tests = [TESTS[w] for w in what if w in TESTS]
     if tests:
         env.update(
@@ -200,7 +210,7 @@ def report(what, base_src):
     for w in what:
         a, b = WORK / "base" / paths[w], WORK / "head" / paths[w]
         if not a.exists():
-            if has_hook(base_src, w):
+            if had_hook("base", base_src, w):
                 status = WORK / "base" / "tests.status"
                 code = status.read_text(encoding="utf-8") if status.exists() else "not run"
                 print(f"{w}: the base has the hook but produced nothing (tests exited {code})")
@@ -243,7 +253,7 @@ def main():
         sh(["rm", "-rf", str(WORK / "head")], REPO)
         (WORK / "head").mkdir(parents=True)
         produce("head", REPO, what)
-        sys.exit(1 if report(what, REPO) else 0)
+        sys.exit(1 if report(what, WORK / "base") else 0)
     for side in ("base", "head"):
         sh(["rm", "-rf", str(WORK / side)], REPO)
         (WORK / side).mkdir(parents=True)

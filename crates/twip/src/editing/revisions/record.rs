@@ -257,12 +257,12 @@ impl Recording {
         if crate::docx::page_borders::same_page(page, &s.page()) || !self.track_formatting {
             return s.change.clone();
         }
-        let (previous, previous_grid, previous_kept) = match &s.change {
-            Some(c) => (c.previous.clone(), c.previous_grid, c.previous_kept.clone()),
-            None => (s.page(), (s.line_grid, s.rtl_gutter), s.kept.clone()),
+        let (previous, previous_grid, previous_chars, previous_kept) = match &s.change {
+            Some(c) => (c.previous.clone(), c.previous_grid, c.previous_chars, c.previous_kept.clone()),
+            None => (s.page(), (s.line_grid, s.rtl_gutter), s.char_grid, s.kept.clone()),
         };
         (!crate::docx::page_borders::same_page(&previous, page))
-            .then(|| Rc::new(SectionChange { mark: self.fmt_mark(ids), previous, previous_grid, previous_kept }))
+            .then(|| Rc::new(SectionChange { mark: self.fmt_mark(ids), previous, previous_grid, previous_chars, previous_kept }))
     }
 
     // Inlines and blocks

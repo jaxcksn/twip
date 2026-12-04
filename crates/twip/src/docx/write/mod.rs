@@ -100,7 +100,7 @@ pub fn edited_parts(doc: &Document, session: &Session) -> Result<Vec<(String, Ve
 
 /// [`edited_parts`] of a document read from `src`.
 fn edited_parts_of(doc: &Document, session: &Session, src: &Source) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let _ids = revisions::saving(&doc.review_ids);
+    let _ids = revisions::saving(&doc.review_ids, &src.revision_ids);
     let mut parts = Vec::new();
     if let Some(xml) = main_xml_of(doc, session, src)? {
         parts.push((src.main.clone(), xml.into_bytes()));
@@ -1111,7 +1111,7 @@ fn section_pages(doc: &Document, session: &Session, src: &Source, parts: &mut Ve
     for k in edited {
         let r = sects[k].clone();
         let s = &doc.sections[k];
-        let page = SectPage { page: &s.page(), was: s.read_page(), grid: Some((s.line_grid, s.rtl_gutter)), kept: Some(&s.kept) };
+        let page = SectPage { page: &s.page(), was: s.read_page(), grid: Some((s.line_grid, s.char_grid, s.rtl_gutter)), kept: Some(&s.kept) };
         let change = s.change.as_deref().map(|c| (c, s.earlier_as_read(c)));
         let new = sect_with_page(&xml[r.clone()], &w, page, change, &doc.people, &cx, &colours);
         xml.replace_range(r, &new);
@@ -1128,8 +1128,9 @@ fn section_pages(doc: &Document, session: &Session, src: &Source, parts: &mut Ve
 struct SectPage<'a> {
     page: &'a SectionPage,
     was: Option<&'a SectionPage>,
-    /// The line grid ([`Section::line_grid`]) and right-to-left gutter, written where the `w:sectPr` as read has others.
-    grid: Option<(Option<i32>, bool)>,
+    /// The line and character grids ([`Section::line_grid`], [`Section::char_grid`]) and right-to-left gutter, written
+    /// where the `w:sectPr` as read has others.
+    grid: Option<(Option<i32>, super::model::CharGrid, bool)>,
     /// The settings kept ([`Section::kept`]), each written where the `w:sectPr` as read has none of its name.
     kept: Option<&'a [super::model::Foreign]>,
 }
@@ -1233,7 +1234,8 @@ fn sect_with_page(
                 base.replace_range(r, "");
             }
         }
-        let page = SectPage { page: &c.previous, was: None, grid: Some(c.previous_grid), kept: Some(&c.previous_kept) };
+        let grid = (c.previous_grid.0, c.previous_chars, c.previous_grid.1);
+        let page = SectPage { page: &c.previous, was: None, grid: Some(grid), kept: Some(&c.previous_kept) };
         sect_with_page(&base, w, page, None, people, cx, colours)
     });
     let existing = |s: &str, local: &str| find_tag(s, local, open_end).map(|(a, e)| s[a..e].to_string());
@@ -1273,100 +1275,100 @@ fn sect_with_page(
     if changed(&|q| q.title_pg != p.title_pg) {
         put(&mut s, "titlePg", p.title_pg.then(|| format!("<{w}titlePg/>")));
     }
-    // The rest only when it changed since reading (a tracked change's earlier page keeps its source's).
+    // The rest only when it changed since reading (all of it with no page read).
+    if changed(&|q| q.footnote_columns != p.footnote_columns) {
+        let w15 = crate::docx::xml::W15;
+        let tag = (p.footnote_columns > 0).then(|| format!(r#"<w15:footnoteColumns xmlns:w15="{w15}" {w}val="{}"/>"#, p.footnote_columns));
+        put(&mut s, "footnoteColumns", tag);
+    }
+    if changed(&|q| q.break_kind != p.break_kind) {
+        let v = match p.break_kind {
+            SectionBreak::NextPage => "nextPage",
+            SectionBreak::Continuous => "continuous",
+            SectionBreak::EvenPage => "evenPage",
+            SectionBreak::OddPage => "oddPage",
+            SectionBreak::NextColumn => "nextColumn",
+        };
+        put(&mut s, "type", Some(format!("<{w}type {w}val=\"{v}\"/>")));
+    }
+    if changed(&|q| (q.pg_start, &q.pg_fmt, &q.chapter) != (p.pg_start, &p.pg_fmt, &p.chapter)) {
+        let mut a = String::new();
+        if let Some(f) = &p.pg_fmt {
+            a += &format!(" {w}fmt=\"{}\"", props::esc(f));
+        }
+        if let Some(n) = p.pg_start {
+            a += &format!(" {w}start=\"{n}\"");
+        }
+        if let Some((level, sep)) = &p.chapter {
+            let sep = match sep.as_str() {
+                "." => "period",
+                ":" => "colon",
+                "\u{2014}" => "emDash",
+                "\u{2013}" => "enDash",
+                _ => "hyphen",
+            };
+            a += &format!(" {w}chapStyle=\"{level}\" {w}chapSep=\"{sep}\"");
+        }
+        put(&mut s, "pgNumType", (!a.is_empty()).then(|| format!("<{w}pgNumType{a}/>")));
+    }
+    if changed(&|q| q.line_numbers != p.line_numbers) {
+        let tag = p.line_numbers.as_ref().map(|l| {
+            let distance = if l.distance > 0.0 { format!(" {w}distance=\"{}\"", twips(l.distance)) } else { String::new() };
+            format!(
+                "<{w}lnNumType {w}countBy=\"{}\" {w}start=\"{}\"{distance} {w}restart=\"{}\"/>",
+                l.count_by,
+                l.start,
+                super::section::line_numbering_restart_literal(l.restart)
+            )
+        });
+        put(&mut s, "lnNumType", tag);
+    }
+    if changed(&|q| q.v_align != p.v_align) {
+        let v = super::section::v_align_literal(p.v_align);
+        put(&mut s, "vAlign", (p.v_align != VerticalAlignment::Top).then(|| format!("<{w}vAlign {w}val=\"{v}\"/>")));
+    }
+    if changed(&|q| q.text_flow != p.text_flow) {
+        let v = match p.text_flow {
+            1 => Some("tbRl"),
+            3 => Some("btLr"),
+            4 => Some("lrTbV"),
+            5 => Some("tbRlV"),
+            7 => Some("tbLrV"),
+            _ => None,
+        };
+        put(&mut s, "textDirection", v.map(|v| format!("<{w}textDirection {w}val=\"{v}\"/>")));
+    }
+    for (k, name) in [(0, "footnotePr"), (1, "endnotePr")] {
+        if changed(&|q| q.notes[k] != p.notes[k]) {
+            let n = &p.notes[k];
+            let mut x = String::new();
+            if k == 0 && n.beneath {
+                x += &format!("<{w}pos {w}val=\"beneathText\"/>");
+            }
+            if let Some(f) = &n.fmt {
+                x += &format!("<{w}numFmt {w}val=\"{}\"/>", props::esc(f));
+            }
+            if n.start != 1 {
+                x += &format!("<{w}numStart {w}val=\"{}\"/>", n.start);
+            }
+            let restart = match n.restart {
+                NoteRestart::EachSect => Some("eachSect"),
+                NoteRestart::EachPage => Some("eachPage"),
+                NoteRestart::Continuous => None,
+            };
+            if let Some(r) = restart {
+                x += &format!("<{w}numRestart {w}val=\"{r}\"/>");
+            }
+            put(&mut s, name, (!x.is_empty()).then(|| format!("<{w}{name}>{x}</{w}{name}>")));
+        }
+    }
+    if changed(&|q| q.form_protected != p.form_protected) {
+        put(&mut s, "formProt", (!p.form_protected).then(|| format!("<{w}formProt {w}val=\"0\"/>")));
+    }
+    if changed(&|q| q.no_endnote != p.no_endnote) {
+        put(&mut s, "noEndnote", p.no_endnote.then(|| format!("<{w}noEndnote/>")));
+    }
     if let Some(was) = was {
-        if was.footnote_columns != p.footnote_columns {
-            let w15 = crate::docx::xml::W15;
-            let tag = (p.footnote_columns > 0).then(|| format!(r#"<w15:footnoteColumns xmlns:w15="{w15}" {w}val="{}"/>"#, p.footnote_columns));
-            put(&mut s, "footnoteColumns", tag);
-        }
-        if was.break_kind != p.break_kind {
-            let v = match p.break_kind {
-                SectionBreak::NextPage => "nextPage",
-                SectionBreak::Continuous => "continuous",
-                SectionBreak::EvenPage => "evenPage",
-                SectionBreak::OddPage => "oddPage",
-                SectionBreak::NextColumn => "nextColumn",
-            };
-            put(&mut s, "type", Some(format!("<{w}type {w}val=\"{v}\"/>")));
-        }
-        if (was.pg_start, &was.pg_fmt, &was.chapter) != (p.pg_start, &p.pg_fmt, &p.chapter) {
-            let mut a = String::new();
-            if let Some(f) = &p.pg_fmt {
-                a += &format!(" {w}fmt=\"{}\"", props::esc(f));
-            }
-            if let Some(n) = p.pg_start {
-                a += &format!(" {w}start=\"{n}\"");
-            }
-            if let Some((level, sep)) = &p.chapter {
-                let sep = match sep.as_str() {
-                    "." => "period",
-                    ":" => "colon",
-                    "\u{2014}" => "emDash",
-                    "\u{2013}" => "enDash",
-                    _ => "hyphen",
-                };
-                a += &format!(" {w}chapStyle=\"{level}\" {w}chapSep=\"{sep}\"");
-            }
-            put(&mut s, "pgNumType", (!a.is_empty()).then(|| format!("<{w}pgNumType{a}/>")));
-        }
-        if was.line_numbers != p.line_numbers {
-            let tag = p.line_numbers.as_ref().map(|l| {
-                let distance = if l.distance > 0.0 { format!(" {w}distance=\"{}\"", twips(l.distance)) } else { String::new() };
-                format!(
-                    "<{w}lnNumType {w}countBy=\"{}\" {w}start=\"{}\"{distance} {w}restart=\"{}\"/>",
-                    l.count_by,
-                    l.start,
-                    super::section::line_numbering_restart_literal(l.restart)
-                )
-            });
-            put(&mut s, "lnNumType", tag);
-        }
-        if was.v_align != p.v_align {
-            let v = super::section::v_align_literal(p.v_align);
-            put(&mut s, "vAlign", (p.v_align != VerticalAlignment::Top).then(|| format!("<{w}vAlign {w}val=\"{v}\"/>")));
-        }
-        if was.text_flow != p.text_flow {
-            let v = match p.text_flow {
-                1 => Some("tbRl"),
-                3 => Some("btLr"),
-                4 => Some("lrTbV"),
-                5 => Some("tbRlV"),
-                7 => Some("tbLrV"),
-                _ => None,
-            };
-            put(&mut s, "textDirection", v.map(|v| format!("<{w}textDirection {w}val=\"{v}\"/>")));
-        }
-        for (k, name) in [(0, "footnotePr"), (1, "endnotePr")] {
-            if was.notes[k] != p.notes[k] {
-                let n = &p.notes[k];
-                let mut x = String::new();
-                if k == 0 && n.beneath {
-                    x += &format!("<{w}pos {w}val=\"beneathText\"/>");
-                }
-                if let Some(f) = &n.fmt {
-                    x += &format!("<{w}numFmt {w}val=\"{}\"/>", props::esc(f));
-                }
-                if n.start != 1 {
-                    x += &format!("<{w}numStart {w}val=\"{}\"/>", n.start);
-                }
-                let restart = match n.restart {
-                    NoteRestart::EachSect => Some("eachSect"),
-                    NoteRestart::EachPage => Some("eachPage"),
-                    NoteRestart::Continuous => None,
-                };
-                if let Some(r) = restart {
-                    x += &format!("<{w}numRestart {w}val=\"{r}\"/>");
-                }
-                put(&mut s, name, (!x.is_empty()).then(|| format!("<{w}{name}>{x}</{w}{name}>")));
-            }
-        }
-        if was.form_protected != p.form_protected {
-            put(&mut s, "formProt", (!p.form_protected).then(|| format!("<{w}formProt {w}val=\"0\"/>")));
-        }
-        if was.no_endnote != p.no_endnote {
-            put(&mut s, "noEndnote", p.no_endnote.then(|| format!("<{w}noEndnote/>")));
-        }
         // A header or footer it now takes from the section before, or from another part: its reference goes (new ones are
         // `new_stories`').
         for (el, was, now) in [("headerReference", &was.headers, &p.headers), ("footerReference", &was.footers, &p.footers)] {
@@ -1401,19 +1403,30 @@ fn sect_with_page(
             }
         }
     }
-    if let Some((line_grid, rtl_gutter)) = page.grid {
+    if let Some((line_grid, char_grid, rtl_gutter)) = page.grid {
         let read = cx.parse(sect, |_, el| {
-            let grid = child(el, "docGrid")
+            let doc_grid = child(el, "docGrid");
+            let grid = doc_grid
                 .filter(|g| matches!(attr(*g, "type"), Some("lines" | "linesAndChars" | "snapToChars")))
                 .map(|g| line_grid_of(crate::docx::xml::int(attr(g, "linePitch")).unwrap_or(0)));
-            (grid, crate::docx::xml::flag(el, "rtlGutter").unwrap_or(false))
+            let chars = doc_grid.map_or_else(Default::default, |g| super::section::char_grid(attr(g, "type"), attr(g, "charSpace")));
+            (grid, chars, crate::docx::xml::flag(el, "rtlGutter").unwrap_or(false))
         });
-        if let Some((grid, rtl)) = read {
-            if grid != line_grid {
-                let g = existing(&s, "docGrid").unwrap_or_else(|| format!("<{w}docGrid/>"));
-                let g = match line_grid {
-                    Some(v) => set_attr(&set_attr(&g, &format!("{w}type"), "lines"), &format!("{w}linePitch"), &line_pitch(v).to_string()),
-                    None => set_attr(&g, &format!("{w}type"), "default"),
+        if let Some((grid, chars, rtl)) = read {
+            // One `w:docGrid`, its other attributes kept
+            if (grid, chars) != (line_grid, char_grid) {
+                let mut g = existing(&s, "docGrid").unwrap_or_else(|| format!("<{w}docGrid/>"));
+                g = set_attr(&g, &format!("{w}type"), super::section::doc_grid_type(line_grid.is_some(), char_grid));
+                if let Some(v) = line_grid {
+                    g = set_attr(&g, &format!("{w}linePitch"), &line_pitch(v).to_string());
+                }
+                let space = format!("{w}charSpace");
+                g = match char_grid.space {
+                    Some(v) => set_attr(&g, &space, &v.to_string()),
+                    None => {
+                        let at = crate::docx::binding::tag_attrs(&g).find(|(n, ..)| *n == space).map(|(.., r)| r);
+                        at.map_or(g.clone(), |r| format!("{}{}", g[..r.start].trim_end(), &g[r.end..]))
+                    }
                 };
                 put(&mut s, "docGrid", Some(g));
             }
@@ -1565,7 +1578,7 @@ pub fn story_part(doc: &Document, session: &Session, id: HeaderFooterId) -> Opti
 /// Each header's and footer's part name. A part read keeps its own; one made since reading (a footer when a section
 /// shows it as one) is named beside the main part, in id order, with a number no other part's name has: no part
 /// made before it, read, a section referred to as read (a part that didn't load), or the package holds (a removed
-/// part's name names that part's relationship). The numbers of those made together are written to one width, so
+/// part's name names that part's relationship), whatever their case. The numbers of those made together are written to one width, so
 /// that of each kind their names sort in id order, as reading numbers them.
 pub fn story_parts(doc: &Document, session: &Session) -> HashMap<HeaderFooterId, String> {
     let src = session.source.as_deref();
@@ -1578,11 +1591,11 @@ pub fn story_parts(doc: &Document, session: &Session) -> HashMap<HeaderFooterId,
     made.sort_unstable();
     made.dedup();
     let dir = src.and_then(|s| s.main.rsplit_once('/')).map_or(String::new(), |(d, _)| format!("{d}/"));
+    // Part names match whatever their case: each name taken (made, read or the package's), case-folded
     let package = src.and_then(|s| zip::ZipArchive::new(Cursor::new(&s.package[..])).ok());
-    let mut taken: std::collections::HashSet<String> = out.values().cloned().collect();
-    let free = |taken: &std::collections::HashSet<String>, name: &str| {
-        !taken.contains(name) && package.as_ref().is_none_or(|z| z.index_for_name(name).is_none())
-    };
+    let held = package.iter().flat_map(|z| z.file_names().filter_map(|n| n.ok().map(|n| n.to_ascii_lowercase())).collect::<Vec<_>>());
+    let mut taken: std::collections::HashSet<String> = out.values().map(|n| n.to_ascii_lowercase()).chain(held).collect();
+    let free = |taken: &std::collections::HashSet<String>, name: &str| !taken.contains(&name.to_ascii_lowercase());
     // Their numbers, then their names: numbers written to one width, so that names of a kind sort as their ids do
     // (reading numbers headers and footers in part name order)
     let mut from = 1usize;
@@ -1599,7 +1612,7 @@ pub fn story_parts(doc: &Document, session: &Session) -> HashMap<HeaderFooterId,
         // As numbered when the padded name is another part's
         let padded = format!("{dir}{kind}{n:0width$}.xml");
         let name = if free(&taken, &padded) { padded } else { format!("{dir}{kind}{n}.xml") };
-        taken.insert(name.clone());
+        taken.insert(name.to_ascii_lowercase());
         out.insert(id, name);
     }
     out
@@ -6007,6 +6020,13 @@ impl Saver<'_, '_> {
     fn vml_float_xml(&self, f: &Float) -> Option<String> {
         let m = f.markup.as_deref().filter(|_| f.vml && !super::watermark::is(f))?;
         let text = self.vml_markup(m, f.shape.as_deref(), f.image, f.text_box.as_ref())?;
+        // Placed as the float is
+        let text = {
+            let dom = roxmltree::Document::parse(&text).ok()?;
+            let mut ctx = crate::docx::drawing::read::Ctx { source: &mut MarkupImages, unknown_presets: Vec::new() };
+            let v = crate::docx::drawing::vml::read(dom.root_element(), &mut ctx)?;
+            drawing::vml_placed(&text, &v.style, v.wrap.as_ref(), f)
+        };
         // The float its markup reads as, for its edits since
         let was = {
             let dom = roxmltree::Document::parse(&text).ok()?;
@@ -6331,29 +6351,28 @@ impl Saver<'_, '_> {
         if let Inline::Picture(p, _) = i {
             return self.vml_picture_xml(p).or_else(|| self.new_picture_xml(p));
         }
-        if let Inline::Ruby(r, _) = i
+        if let Inline::Ruby(r, run) = i
             && r.origin_xml().is_none()
         {
-            return Some(self.new_ruby_xml(r));
+            return Some(self.new_ruby_xml(r, run));
         }
         object_xml(&self.w, i)
     }
 
-    /// A ruby written from the model: its alignment, annotation size and raise, the base text's size and East Asian
-    /// language (Japanese for none), and its annotation's and base text's runs.
-    fn new_ruby_xml(&self, r: &super::model::Ruby) -> String {
+    /// A ruby in a run of `run` written from the model: its alignment, annotation size ([`ruby_size`], else its first
+    /// annotation run's) and raise, the base text's size and East Asian language (Japanese for none), and its
+    /// annotation's and base text's runs.
+    fn new_ruby_xml(&self, r: &super::model::Ruby, run: &Run) -> String {
         let w = &self.w;
         const ALIGN: [&str; 6] = ["center", "distributeLetter", "distributeSpace", "left", "right", "rightVertical"];
         let half = |pt: f64| (pt * 2.0).round() as i64;
         let mut pr = format!("<{w}rubyAlign {w}val=\"{}\"/>", ALIGN[usize::from(r.align.min(5))]);
-        if let Some(size) = r.size {
-            pr += &format!("<{w}hps {w}val=\"{}\"/>", half(size));
-        }
+        let base = ruby_base_size(r, run);
+        let size = ruby_size(r, base).or_else(|| r.text.first().map(|(_, x)| x.size)).unwrap_or(base / 2.0);
+        pr += &format!("<{w}hps {w}val=\"{}\"/>", half(size));
         pr += &format!("<{w}hpsRaise {w}val=\"{}\"/>", half(r.raise));
+        pr += &format!("<{w}hpsBaseText {w}val=\"{}\"/>", half(base));
         let first = r.base.first().map(|(_, run)| run);
-        if let Some(run) = first {
-            pr += &format!("<{w}hpsBaseText {w}val=\"{}\"/>", half(run.size));
-        }
         let lid = first.map(|run| run.lang_east_asia.as_str()).filter(|l| !l.is_empty()).unwrap_or("ja-JP");
         pr += &format!("<{w}lid {w}val=\"{}\"/>", props::esc(lid));
         let runs = |v: &[(String, Run)]| -> String {
@@ -6365,6 +6384,25 @@ impl Saver<'_, '_> {
                 .collect()
         };
         format!("<{w}ruby><{w}rubyPr>{pr}</{w}rubyPr><{w}rt>{}</{w}rt><{w}rubyBase>{}</{w}rubyBase></{w}ruby>", runs(&r.text), runs(&r.base))
+    }
+}
+
+/// The base text's size of a ruby in a run of `run`: its first base run's, else that run's.
+pub(super) fn ruby_base_size(r: &super::model::Ruby, run: &Run) -> f64 {
+    r.base.first().map_or(run.size, |(_, x)| x.size)
+}
+
+/// The annotation size a ruby's `w:hps` (which the schema requires) writes as, laid out alike: its own, else its
+/// annotation runs' when one size is theirs or the ruby isn't `rightVertical` (only that alignment lays its runs out at
+/// the ruby's size), else with no annotation half its base text's `base`. `None` when no size lays it out alike.
+pub(super) fn ruby_size(r: &super::model::Ruby, base: f64) -> Option<f64> {
+    if r.size.is_some() {
+        return r.size;
+    }
+    let mut sizes = r.text.iter().map(|(_, x)| x.size);
+    match sizes.next() {
+        None => Some(base / 2.0),
+        Some(first) => (r.align != 5 || sizes.all(|s| s == first)).then_some(first),
     }
 }
 

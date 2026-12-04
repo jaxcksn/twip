@@ -135,6 +135,7 @@ fn same_props(a: &Section, b: &Section) -> bool {
         page_borders,
         page_borders_direct,
         line_grid,
+        char_grid: _,
         notes,
         no_endnote,
         text_flow,

@@ -508,6 +508,7 @@ fn section_changes_are_written_last() {
         mark: m,
         previous,
         previous_grid: (doc.sections[0].line_grid, doc.sections[0].rtl_gutter),
+        previous_chars: doc.sections[0].char_grid,
         previous_kept: doc.sections[0].kept.clone(),
     }));
     docx.edited_sections.insert(0);

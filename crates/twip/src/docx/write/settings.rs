@@ -219,12 +219,32 @@ fn compat_xml(xml: &str, w: &str, p: &LayoutPolicy, kept: bool) -> Result<Option
             keep(c, xml[c.range()].to_string());
         }
     }
-    drop(dom);
+    // The namespaces the wrapper read declares itself, which the children kept as read may use
+    let decls: String = old
+        .and_then(|o| {
+            let raw = &xml[o.range()];
+            crate::docx::binding::tag_end(raw).map(|e| raw[..e].trim_end_matches('/'))
+        })
+        .into_iter()
+        .flat_map(crate::docx::binding::tag_attrs)
+        .filter(|(name, ..)| *name == "xmlns" || name.starts_with("xmlns:"))
+        .map(|(name, value, _)| format!(" {name}=\"{value}\""))
+        .collect();
     if !kept {
+        // Each declaring what it uses that the part's root doesn't bind
+        let root = dom.root_element();
         for f in p.other.iter() {
-            crate::docx::foreign::reread(f, |c| keep(c, f.payload.to_string()));
+            let unbound: Vec<(String, String)> = f
+                .bindings
+                .iter()
+                .filter(|(pre, uri)| root.lookup_namespace_uri((!pre.is_empty()).then_some(&**pre)) != Some(&**uri))
+                .map(|(pre, uri)| (pre.to_string(), uri.to_string()))
+                .collect();
+            let raw = crate::docx::foreign::declaring(f, &unbound).map_or_else(|| f.payload.to_string(), |d| d.payload.to_string());
+            crate::docx::foreign::reread(f, |c| keep(c, raw));
         }
     }
+    drop(dom);
     for (name, on) in options(p) {
         if on {
             ordered.push((COMPAT_ORDER.iter().position(|n| *n == name).unwrap_or(COMPAT_ORDER.len()), format!("<{w}{name}/>")));
@@ -241,7 +261,7 @@ fn compat_xml(xml: &str, w: &str, p: &LayoutPolicy, kept: bool) -> Result<Option
         written.push(setting("useWord2013TrackBottomHyphenation", "0"));
     }
     let children: String = ordered.into_iter().map(|(_, x)| x).chain(rest).chain(written).chain(settings).collect();
-    Ok((!children.is_empty()).then(|| format!("<{w}compat>{children}</{w}compat>")))
+    Ok((!children.is_empty()).then(|| format!("<{w}compat{decls}>{children}</{w}compat>")))
 }
 
 /// `w:revisionView` showing insertions and deletions, formatting and comments as `show` says, and hiding the markup

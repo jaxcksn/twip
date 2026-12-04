@@ -832,6 +832,7 @@ fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth
             theme: read_theme,
             separators: doc.separators.clone(),
             separator_defaults,
+            revision_ids: doc.review_ids.read_revisions().to_vec(),
         }));
     }
     Ok((doc, session))
@@ -2145,6 +2146,7 @@ impl Reader {
             page_borders: None,
             page_borders_direct: Default::default(),
             line_grid: None,
+            char_grid: Default::default(),
             notes: Default::default(),
             no_endnote: false,
             text_flow: 0,
@@ -2259,8 +2261,11 @@ impl Reader {
         if let Some(v) = child(s, "vAlign").and_then(val) {
             sec.v_align = super::section::section_v_align(v);
         }
-        if let Some(g) = child(s, "docGrid").filter(|g| matches!(attr(*g, "type"), Some("lines" | "linesAndChars" | "snapToChars"))) {
-            sec.line_grid = Some((int(attr(g, "linePitch")).unwrap_or(0).max(1) * 2048 / 10) as i32);
+        if let Some(g) = child(s, "docGrid") {
+            sec.char_grid = super::section::char_grid(attr(g, "type"), attr(g, "charSpace"));
+            if matches!(attr(g, "type"), Some("lines" | "linesAndChars" | "snapToChars")) {
+                sec.line_grid = Some((int(attr(g, "linePitch")).unwrap_or(0).max(1) * 2048 / 10) as i32);
+            }
         }
         sec.text_flow = child(s, "textDirection").and_then(val).map_or(0, |v| if v == "tbLrV" { 5 } else { crate::docx::model::text_flow(v) });
         if let Some(b) = child(s, "pgBorders") {
@@ -2286,6 +2291,7 @@ impl Reader {
                 mark,
                 previous: earlier.page(),
                 previous_grid: (earlier.line_grid, earlier.rtl_gutter),
+                previous_chars: earlier.char_grid,
                 previous_kept: earlier.kept.clone(),
             }));
         }
@@ -3296,26 +3302,8 @@ impl Reader {
             ));
             return;
         }
-        let h_relative = match st.h_relative.as_deref() {
-            Some("margin") => HorizontalRelation::Margin,
-            Some("page") => HorizontalRelation::Page,
-            Some("char") => HorizontalRelation::Character,
-            Some("left-margin-area") => HorizontalRelation::LeftMargin,
-            Some("right-margin-area") => HorizontalRelation::RightMargin,
-            Some("inner-margin-area") => HorizontalRelation::InsideMargin,
-            Some("outer-margin-area") => HorizontalRelation::OutsideMargin,
-            _ => HorizontalRelation::Column,
-        };
-        let v_relative = match st.v_relative.as_deref() {
-            Some("margin") => VerticalRelation::Margin,
-            Some("page") => VerticalRelation::Page,
-            Some("line") => VerticalRelation::Line,
-            Some("top-margin-area") => VerticalRelation::TopMargin,
-            Some("bottom-margin-area") => VerticalRelation::BottomMargin,
-            Some("inner-margin-area") => VerticalRelation::InsideMargin,
-            Some("outer-margin-area") => VerticalRelation::OutsideMargin,
-            _ => VerticalRelation::Paragraph,
-        };
+        let h_relative = super::anchor::vml_h_relative(st.h_relative.as_deref());
+        let v_relative = super::anchor::vml_v_relative(st.v_relative.as_deref());
         let (wrap, side) = v.wrap.unwrap_or_default();
         let wrap = super::anchor::wrap(&wrap);
         let wrap_text = super::anchor::wrap_text(&side);

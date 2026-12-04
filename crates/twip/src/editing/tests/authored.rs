@@ -50,6 +50,7 @@ fn section(blocks: Vec<Block>) -> Section {
         page_borders: None,
         page_borders_direct: Default::default(),
         line_grid: None,
+        char_grid: Default::default(),
         notes: Default::default(),
         no_endnote: false,
         text_flow: 0,
@@ -1913,6 +1914,22 @@ fn theme_of(d: &Document) -> String {
     format!("{:?} {:?} {c:?}", d.theme, d.colour_map)
 }
 
+/// A theme colour edited saves over the theme part read: its script faces and system colours stay as they were.
+#[test]
+fn a_theme_colour_edited_saves_over_the_theme_read() {
+    let src = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lists.docx")).expect("the fixture");
+    let (mut doc, docx) = crate::docx::read_editable(&src).expect("reads");
+    Rc::make_mut(&mut doc.theme).colours[4] = crate::drawing::colour::Rgba::rgb(0x123456);
+    let saved = crate::docx::write::save(&doc, &docx).expect("saves");
+    let part = |b: &[u8]| crate::docx::package::read(b, &[], "word/theme/theme1.xml").expect("reads").expect("the theme part");
+    let (was, now) = (part(&src), part(&saved));
+    let scripts = |x: &str| x.matches("<a:font script=").count();
+    assert!(scripts(&was) > 0 && scripts(&now) == scripts(&was), "the script faces");
+    assert!(now.contains(r#"<a:sysClr val="windowText""#) && now.contains("123456"), "{now}");
+    let back = crate::docx::read(&saved).expect("reads back");
+    assert_eq!(*back.theme, *doc.theme, "the theme edited");
+}
+
 /// The generated package of a document with a theme of its own reads back with the same theme, colour map and theme
 /// fonts, and lays out alike; one with the theme a new document has gets no theme part.
 #[test]
@@ -2575,6 +2592,18 @@ fn divisions_and_frames_generate_a_package_that_reads_back_the_same() {
     assert_eq!(frames_and_divisions(back.document()), held, "the same frames and divisions");
 }
 
+/// Division margins that are no whole number of twips (a universal measure, a fraction of a twip) generate as they
+/// are, and read back the same.
+#[test]
+fn division_margins_off_whole_twips_generate_as_they_are() {
+    let divs = r#"<w:div w:id="7"><w:marLeft w:val="2.5cm"/><w:marRight w:val="1417.5"/><w:marTop w:val="240"/><w:marBottom w:val="0.3in"/></w:div>"#;
+    let body = r#"<w:p><w:pPr><w:divId w:val="7"/></w:pPr><w:r><w:t>In the division.</w:t></w:r></w:p>"#;
+    let e = Editor::open(&with_divisions(with_strong_style(body), divs), fonts()).expect("reads");
+    let held = frames_and_divisions(e.document());
+    let back = Editor::open(&crate::docx::write::generate(e.document()).expect("generates"), fonts()).expect("reads back");
+    assert_eq!(frames_and_divisions(back.document()), held, "the same divisions");
+}
+
 /// A section whose settings hold what the model doesn't type (a paper tray, right-to-left order, and printer settings
 /// named by relationship), with a line grid and the gutter on the right, and a tracked change whose earlier settings
 /// hold others and another grid.
@@ -2587,6 +2616,110 @@ fn with_kept_settings() -> Editor {
         r#"</w:sectPr></w:pPr><w:r><w:t>First section</w:t></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p>"#,
     );
     Editor::open(&with_strong_style(body), fonts()).expect("reads")
+}
+
+/// A tracked section change whose earlier settings differ from the section's in what only an edit writes (page
+/// numbering, the break, vertical alignment, line numbers, the notes' numbering) generates with them as they were.
+#[test]
+fn a_section_change_s_earlier_settings_generate_whole() {
+    let body = concat!(
+        r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>"#,
+        r#"<w:sectPrChange w:id="1" w:author="A" w:date="2024-01-01T00:00:00Z"><w:sectPr><w:footnotePr><w:numFmt w:val="lowerRoman"/></w:footnotePr><w:type w:val="continuous"/>"#,
+        r#"<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>"#,
+        r#"<w:lnNumType w:countBy="5" w:start="1" w:restart="newPage"/><w:pgNumType w:fmt="upperRoman" w:start="7"/><w:vAlign w:val="center"/></w:sectPr></w:sectPrChange>"#,
+        r#"</w:sectPr></w:pPr><w:r><w:t>First section</w:t></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p>"#,
+    );
+    let e = Editor::open(&with_strong_style(body), fonts()).expect("reads");
+    let earlier = |d: &Document| d.sections[0].change.as_deref().map(|c| c.previous.clone()).expect("a tracked change");
+    let was = earlier(e.document());
+    assert_eq!((was.pg_start, was.pg_fmt.as_deref()), (Some(7), Some("upperRoman")), "read");
+    let back = crate::docx::read(&crate::docx::write::generate(e.document()).expect("generates")).expect("reads back");
+    let now = earlier(&back);
+    assert_eq!((now.pg_start, &now.pg_fmt, &now.chapter), (was.pg_start, &was.pg_fmt, &was.chapter), "page numbering");
+    assert_eq!((now.break_kind, now.v_align, now.line_numbers.is_some()), (was.break_kind, was.v_align, was.line_numbers.is_some()));
+    assert_eq!(now.notes, was.notes, "the notes' numbering");
+    let current = back.sections[0].page();
+    assert_eq!((current.pg_start, current.pg_fmt.as_deref()), (None, None), "the section's own numbering as it is");
+}
+
+/// A document grid of lines and characters generates, and saves with its line pitch edited, as one `w:docGrid` with
+/// its type and character pitch, in the section and before its tracked change alike.
+#[test]
+fn a_character_grid_generates_and_saves_with_its_type_and_pitch() {
+    use crate::docx::model::{CharGrid, CharGridKind};
+    let body = concat!(
+        r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>"#,
+        r#"<w:docGrid w:type="linesAndChars" w:linePitch="360" w:charSpace="4096"/>"#,
+        r#"<w:sectPrChange w:id="1" w:author="A" w:date="2024-01-01T00:00:00Z"><w:sectPr><w:pgSz w:w="12240" w:h="15840"/>"#,
+        r#"<w:docGrid w:type="snapToChars" w:linePitch="400" w:charSpace="-1024"/></w:sectPr></w:sectPrChange>"#,
+        r#"</w:sectPr></w:pPr><w:r><w:t>First section</w:t></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p>"#,
+    );
+    let grids = |d: &Document| {
+        let s = &d.sections[0];
+        let c = s.change.as_deref().expect("a tracked change");
+        (s.line_grid, s.char_grid, c.previous_grid.0, c.previous_chars)
+    };
+    let doc_grids = |b: &[u8]| {
+        let xml = crate::docx::package::read(b, &[], "word/document.xml").expect("reads").expect("a main part");
+        let dom = roxmltree::Document::parse(&xml).expect("well-formed");
+        let w = crate::docx::xml::W;
+        let sect = dom.descendants().find(|n| n.has_tag_name((w, "sectPr"))).expect("a section");
+        let grids = |n: roxmltree::Node| {
+            n.children()
+                .filter(|g| g.has_tag_name((w, "docGrid")))
+                .map(|g| (g.attribute((w, "type")).map(str::to_string), g.attribute((w, "charSpace")).map(str::to_string)))
+                .collect::<Vec<_>>()
+        };
+        let earlier = sect.descendants().find(|n| n.has_tag_name((w, "sectPrChange"))).and_then(|c| c.first_element_child()).map(grids);
+        (grids(sect), earlier)
+    };
+    let e = Editor::open(&with_strong_style(body), fonts()).expect("reads");
+    let read = grids(e.document());
+    let chars = |kind, space| CharGrid { kind: Some(kind), space: Some(space) };
+    assert_eq!((read.1, read.3), (chars(CharGridKind::LinesAndChars, 4096), chars(CharGridKind::SnapToChars, -1024)), "read");
+    let generated = crate::docx::write::generate(e.document()).expect("generates");
+    assert_eq!(grids(&crate::docx::read(&generated).expect("reads back")), read, "generated");
+    let one = |ty: &str, space: &str| vec![(Some(ty.to_string()), Some(space.to_string()))];
+    assert_eq!(doc_grids(&generated), (one("linesAndChars", "4096"), Some(one("snapToChars", "-1024"))), "one grid each");
+    // Its line pitch edited, then its character pitch taken off
+    for space in [Some(4096), None] {
+        let (mut doc, mut docx) = crate::docx::read_editable(&with_strong_style(body)).expect("reads");
+        doc.sections[0].line_grid = Some(300 * 2048 / 10);
+        doc.sections[0].char_grid.space = space;
+        docx.edited_sections.insert(0);
+        let saved = crate::docx::write::save(&doc, &docx).expect("saves");
+        let back = crate::docx::read(&saved).expect("reads back");
+        assert_eq!((back.sections[0].line_grid, back.sections[0].char_grid), (doc.sections[0].line_grid, doc.sections[0].char_grid), "{space:?}");
+        let (now, _) = doc_grids(&saved);
+        assert_eq!(now, vec![(Some("linesAndChars".to_string()), space.map(|v| v.to_string()))], "one grid, {space:?}");
+    }
+}
+
+/// A ruby with no annotation size of its own generates with the `w:hps` and `w:hpsBaseText` the schema requires: its
+/// annotation's size where that lays it out alike, else it isn't generated.
+#[test]
+fn a_ruby_with_no_size_of_its_own_generates_with_its_annotation_s() {
+    let ruby = |align: &str, sizes: [u32; 2]| {
+        let rt: String = sizes.iter().map(|s| format!(r#"<w:r><w:rPr><w:sz w:val="{s}"/></w:rPr><w:t>か</w:t></w:r>"#)).collect();
+        let body = format!(
+            r#"<w:p><w:r><w:ruby><w:rubyPr><w:rubyAlign w:val="{align}"/><w:hpsRaise w:val="18"/><w:lid w:val="ja-JP"/></w:rubyPr><w:rt>{rt}</w:rt><w:rubyBase><w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:t>漢</w:t></w:r></w:rubyBase></w:ruby></w:r></w:p>"#
+        );
+        Editor::open(&with_strong_style(&body), fonts()).expect("reads")
+    };
+    let size = |d: &Document| {
+        let Some(Inline::Ruby(r, _)) = para(d, 0).inlines.iter().find(|i| matches!(i, Inline::Ruby(..))) else { panic!("a ruby") };
+        r.size
+    };
+    for (align, sizes) in [("distributeSpace", [10, 12]), ("rightVertical", [10, 10])] {
+        let e = ruby(align, sizes);
+        assert_eq!(size(e.document()), None, "read with none");
+        let bytes = crate::docx::write::generate(e.document()).unwrap_or_else(|x| panic!("{align}: {x}"));
+        let xml = crate::docx::package::read(&bytes, &[], "word/document.xml").expect("reads").expect("a main part");
+        assert!(xml.contains(r#"<w:hps w:val="10"/>"#) && xml.contains(r#"<w:hpsBaseText w:val="20"/>"#), "{align}: {xml}");
+        assert_eq!(size(&crate::docx::read(&bytes).expect("reads back")), Some(5.0), "{align}");
+    }
+    let e = ruby("rightVertical", [10, 12]);
+    assert!(matches!(crate::docx::write::generate(e.document()), Err(GenerateError::Unsupported(_))), "no one size lays it out alike");
 }
 
 /// The section with settings the model doesn't type, generated: the schema check validates it.
@@ -3356,6 +3489,33 @@ fn kept_settings_generate_a_package_that_reads_back_the_same() {
     let saved = crate::docx::read(&crate::docx::write::save(&doc, &docx).expect("saves")).expect("reads back");
     assert!(saved.settings.policy.grow_autofit);
     assert_eq!(kept_settings(&saved), kept);
+}
+
+/// A compatibility option of another namespace that its `w:compat` declares keeps its namespace when a save rewrites
+/// the options, those kept as read and those the model keeps alike.
+#[test]
+fn a_compatibility_option_bound_on_its_wrapper_saves_bound() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/editor/FX-STORIES.docx");
+    let bytes = with_compat_and_view(std::fs::read(path).expect("the fixture"), r#"<x:option x:on="1"/><w:useFELayout/>"#, "");
+    let bytes = edited_package(&bytes, "word/settings.xml", |x| x.replacen("<w:compat>", r#"<w:compat xmlns:x="urn:extension">"#, 1));
+    let options = |d: &Document| {
+        let (options, _) = kept_settings(d);
+        options.iter().any(|o| o.contains("urn:extension") && o.contains("option")) && options.iter().any(|o| o.contains("useFELayout"))
+    };
+    for model in [false, true] {
+        let (mut doc, docx) = crate::docx::read_editable(&bytes).expect("reads");
+        assert!(options(&doc), "read");
+        doc.settings.policy.grow_autofit = true;
+        if model {
+            doc.settings.policy.other = doc.settings.policy.other.iter().rev().cloned().collect();
+        }
+        let saved = crate::docx::write::save(&doc, &docx).expect("saves");
+        let xml = crate::docx::package::read(&saved, &[], "word/settings.xml").expect("reads").expect("the settings part");
+        let dom = roxmltree::Document::parse(&xml).unwrap_or_else(|e| panic!("well-formed ({model}): {e}"));
+        assert!(dom.descendants().any(|n| n.tag_name().namespace() == Some("urn:extension") && n.tag_name().name() == "option"), "{model}: {xml}");
+        let back = crate::docx::read(&saved).expect("reads back");
+        assert!(back.settings.policy.grow_autofit && options(&back), "{model}");
+    }
 }
 
 /// A compatibility option no field names that refers to the package it was read from (a relationship) is left out of
@@ -4472,24 +4632,56 @@ fn a_custom_geometry_naming_its_values_as_built_ins_generates() {
     assert_eq!(dump(&mut a), dump(&mut b), "laid out alike");
 }
 
+/// The `w:id` of each revision element in `bytes`'s `part`, in document order.
+pub(super) fn revision_element_ids(bytes: &[u8], part: &str) -> Vec<String> {
+    const REVISIONS: [&str; 16] = [
+        "ins",
+        "del",
+        "moveFrom",
+        "moveTo",
+        "rPrChange",
+        "pPrChange",
+        "tblPrChange",
+        "trPrChange",
+        "tcPrChange",
+        "sectPrChange",
+        "cellIns",
+        "cellDel",
+        "cellMerge",
+        "numberingChange",
+        "tblGridChange",
+        "tblPrExChange",
+    ];
+    let w = crate::docx::xml::W;
+    let xml = crate::docx::package::read(bytes, &[], part).expect("reads").expect("the part");
+    let dom = roxmltree::Document::parse(&xml).expect("well-formed");
+    dom.descendants()
+        .filter(|n| n.tag_name().namespace() == Some(w) && REVISIONS.contains(&n.tag_name().name()))
+        .map(|n| n.attribute((w, "id")).expect("a revision element's id").to_string())
+        .collect()
+}
+
+/// The ids `ids` holds more than once.
+pub(super) fn repeated(ids: &[String]) -> Vec<&str> {
+    let mut seen = std::collections::HashMap::<&str, usize>::new();
+    ids.iter().for_each(|id| *seen.entry(id).or_default() += 1);
+    let mut out: Vec<&str> = seen.into_iter().filter(|(_, n)| *n > 1).map(|(id, _)| id).collect();
+    out.sort_unstable();
+    out
+}
+
 /// Each revision element saved, or generated with no source, has an id of its own, as the schema requires: tracked
 /// edits record one revision over several elements (a table's rows, paragraph marks and runs).
 #[test]
 fn revision_elements_save_and_generate_with_ids_of_their_own() {
     let e = tracked(fonts());
-    let repeated = |bytes: &[u8]| {
-        let xml = crate::docx::package::read(bytes, &[], "word/document.xml").expect("reads").expect("a main part");
-        let tags = "ins|del|moveFrom|moveTo|rPrChange|pPrChange|tblPrChange|trPrChange|tcPrChange|sectPrChange|cellIns|cellDel|cellMerge|numberingChange|tblGridChange|tblPrExChange";
-        let re = regex_lite::Regex::new(&format!(r#"<w:({tags}) w:id="(\d+)""#)).expect("a pattern");
-        let mut seen = std::collections::HashMap::<String, usize>::new();
-        re.captures_iter(&xml).for_each(|c| *seen.entry(c[2].to_string()).or_default() += 1);
-        let mut out: Vec<String> = seen.into_iter().filter(|(_, n)| *n > 1).map(|(id, _)| id).collect();
-        out.sort();
-        out
-    };
     let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
-    assert_eq!(repeated(&saved), Vec::<String>::new(), "saved");
-    assert_eq!(repeated(&crate::docx::write::generate(e.document()).expect("generates")), Vec::<String>::new(), "generated");
+    let generated = crate::docx::write::generate(e.document()).expect("generates");
+    for (bytes, how) in [(&saved, "saved"), (&generated, "generated")] {
+        let ids = revision_element_ids(bytes, "word/document.xml");
+        assert!(ids.len() > 1, "{how}: revision elements, {ids:?}");
+        assert_eq!(repeated(&ids), Vec::<&str>::new(), "{how}");
+    }
     let back = Editor::open(&saved, fonts()).expect("reads back");
     assert_eq!(tracked_changes(back.document()).len(), tracked_changes(e.document()).len(), "the same changes");
 }

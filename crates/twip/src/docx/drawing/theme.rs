@@ -9,11 +9,17 @@ use crate::drawing::colour::SchemeSlot;
 use crate::drawing::theme::{ColourMap, Theme};
 use crate::format::ThemeFonts;
 
+/// The theme part `root`'s own scheme `name` (`clrScheme`, `fontScheme` or `fmtScheme` of its `a:themeElements`).
+pub(crate) fn theme_element<'a, 'i>(root: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+    let elements = Some(root).filter(|r| is(*r, A, "theme"))?.children().find(|c| is(*c, A, "themeElements"))?;
+    elements.children().find(|c| is(*c, A, name))
+}
+
 /// A theme part's colours and format scheme over the default theme's; Word's built-in theme lines without one.
 pub fn theme(xml: Option<&str>) -> Theme {
     let Some(doc) = xml.and_then(|x| roxmltree::Document::parse(x).ok()) else { return Theme::built_in() };
     let mut t = Theme::default();
-    if let Some(cs) = doc.descendants().find(|n| is(*n, A, "clrScheme")) {
+    if let Some(cs) = theme_element(doc.root_element(), "clrScheme") {
         for (i, name) in ["dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"]
             .into_iter()
             .enumerate()
@@ -29,7 +35,7 @@ pub fn theme(xml: Option<&str>) -> Theme {
 }
 
 fn format_scheme(t: &mut Theme, root: Node) {
-    if let Some(fs) = root.descendants().find(|n| is(*n, A, "fmtScheme")) {
+    if let Some(fs) = theme_element(root, "fmtScheme") {
         let list = |name: &str| fs.children().find(|c| is(*c, A, name)).into_iter().flat_map(|l| l.children().filter(Node::is_element));
         t.fills = list("fillStyleLst").filter_map(fill).collect();
         t.lines = list("lnStyleLst").map(line).collect();
@@ -75,7 +81,8 @@ pub fn theme_fonts(theme: Option<&str>) -> ThemeFonts {
     let face = |scheme: Node, kind: &str| {
         scheme.children().find(|c| is(*c, A, kind)).and_then(|n| n.attribute("typeface")).filter(|s| !s.is_empty()).map(str::to_string)
     };
-    for n in doc.descendants().filter(|n| is(*n, A, "majorFont") || is(*n, A, "minorFont")) {
+    let scheme = theme_element(doc.root_element(), "fontScheme");
+    for n in scheme.into_iter().flat_map(|s| s.children()).filter(|n| is(*n, A, "majorFont") || is(*n, A, "minorFont")) {
         let major = n.tag_name().name() == "majorFont";
         let (latin, ea, cs) = (face(n, "latin"), face(n, "ea"), face(n, "cs"));
         if major {
@@ -129,6 +136,21 @@ mod tests {
         assert_eq!(t.colour(SchemeSlot::Dk2), Rgba::rgb(0x44546A));
         assert_eq!((t.fills.len(), t.lines.len(), t.effects.len(), t.bg_fills.len()), (2, 1, 1, 1));
         assert_eq!(theme(None).colour(SchemeSlot::Accent(1)), Rgba::rgb(0x156082));
+    }
+
+    #[test]
+    fn the_theme_fonts_are_its_font_scheme_s_own() {
+        let xml = concat!(
+            r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:fontScheme name="T">"#,
+            r#"<a:majorFont><a:latin typeface="Major"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>"#,
+            r#"<a:minorFont><a:latin typeface="Minor"/><a:ea typeface="Minor EA"/><a:cs typeface=""/></a:minorFont>"#,
+            r#"<a:extLst><a:ext uri="urn:x"><a:majorFont><a:latin typeface="Other"/><a:ea typeface="Other EA"/></a:majorFont></a:ext></a:extLst>"#,
+            r#"</a:fontScheme></a:themeElements><a:extraClrSchemeLst><a:extraClrScheme><a:minorFont><a:latin typeface="Extra"/></a:minorFont>"#,
+            r#"</a:extraClrScheme></a:extraClrSchemeLst></a:theme>"#
+        );
+        let t = theme_fonts(Some(xml));
+        assert_eq!((t.major.as_str(), t.major_ea.as_deref()), ("Major", None));
+        assert_eq!((t.minor.as_str(), t.minor_ea.as_deref()), ("Minor", Some("Minor EA")));
     }
 
     #[test]

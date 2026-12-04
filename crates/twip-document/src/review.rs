@@ -329,16 +329,19 @@ pub struct SectionChange {
     /// The line grid and right-to-left gutter before the change ([`crate::model::Section::line_grid`],
     /// [`crate::model::Section::rtl_gutter`]).
     pub previous_grid: (Option<i32>, bool),
+    /// The character grid before the change ([`crate::model::Section::char_grid`]).
+    pub previous_chars: crate::model::CharGrid,
     /// The settings the model doesn't type before the change ([`crate::model::Section::kept`]).
     pub previous_kept: Rc<[Foreign]>,
 }
 
 impl SectionChange {
-    /// Authored equality: the same mark, earlier page, line grid, gutter and settings kept.
+    /// Authored equality: the same mark, earlier page, line and character grids, gutter and settings kept.
     pub fn authored_eq(&self, o: &SectionChange) -> bool {
         self.mark == o.mark
             && self.previous.authored_eq(&o.previous)
             && self.previous_grid == o.previous_grid
+            && self.previous_chars == o.previous_chars
             && self.previous_kept == o.previous_kept
     }
 }
@@ -923,6 +926,11 @@ impl IdCounter {
     /// Keeps new paragraph and durable ids off one read (`w14:paraId`, `w16cid:durableId`).
     pub fn saw_para(&mut self, id: u32) {
         self.paras.saw(i64::from(id & 0x7FFF_FFFF));
+    }
+
+    /// The revision and comment ids read from the document ([`IdCounter::saw_revision`]).
+    pub fn read_revisions(&self) -> &[i64] {
+        &self.revisions.read
     }
 
     /// A revision or comment id: one sequence for both, as `w:id`s share one space in a document.

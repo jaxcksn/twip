@@ -40,7 +40,7 @@ fn documents_written_from_the_model_alone_read_back_as_they_were() {
     crate::layout::tests::output::fixtures(&crate::layout::tests::output::root().join("fixtures"), &mut paths);
     let (mut same, mut report) = (0, String::new());
     for path in &paths {
-        let name = path.strip_prefix(crate::layout::tests::output::root()).unwrap_or(path).display().to_string();
+        let name = fixture_name(path);
         let Ok(mut e) = Editor::open(&std::fs::read(path).expect("reads"), fonts()) else { continue };
         let before = dump(&mut e);
         let bytes = match crate::docx::write::save(&stripped(e.document()), e.docx()) {
@@ -86,6 +86,12 @@ fn first_difference(before: &str, after: &str) -> Option<String> {
     }
 }
 
+/// `path`'s name from the fixtures' root, by `/` on every platform, as [`DROPPED`] names it.
+fn fixture_name(path: &std::path::Path) -> String {
+    let relative = path.strip_prefix(crate::layout::tests::output::root()).unwrap_or(path);
+    relative.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
+}
+
 /// The fixtures generating leaves something out of, with what it reports: content naming the package it was read
 /// from, which the owner decided is dropped with a warning (a chart's data names its chart part and that part's own
 /// relationships, which the model doesn't hold). Everything else in them must read back as it was.
@@ -106,7 +112,7 @@ fn documents_generated_with_no_source_read_back_as_they_were() {
     let (mut same, mut with_dropped, mut report) = (0, 0, String::new());
     let mut refused: std::collections::BTreeMap<String, usize> = Default::default();
     for path in &paths {
-        let name = path.strip_prefix(crate::layout::tests::output::root()).unwrap_or(path).display().to_string();
+        let name = fixture_name(path);
         let mut e = match Editor::open(&std::fs::read(path).expect("reads"), fonts()) {
             Ok(e) => e,
             Err(err) => {

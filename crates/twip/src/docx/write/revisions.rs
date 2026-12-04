@@ -29,15 +29,18 @@ impl Drop for Saving {
 }
 
 /// The revision elements written until the result drops are those of one save, numbered from `ids` (the document's,
-/// which knows every id it holds and was read with): saves nest (an imported document generated inside another).
-pub(super) fn saving(ids: &crate::docx::review::IdCounter) -> Saving {
-    WRITTEN.with(|w| w.borrow_mut().push(Written { used: std::collections::HashSet::new(), ids: ids.clone() }));
+/// which knows every id it holds and was read with): saves nest (an imported document generated inside another). The
+/// ids of the package saved over (`held`) are taken from the start: an element of it written as read keeps its own,
+/// before or after one written from the model of the same revision, so none of those is another's.
+pub(super) fn saving(ids: &crate::docx::review::IdCounter, held: &[i64]) -> Saving {
+    let used = held.iter().copied().collect();
+    WRITTEN.with(|w| w.borrow_mut().push(Written { used, ids: ids.clone() }));
     Saving(())
 }
 
-/// The `w:id` an element of revision `id` writes as: `id` the first time in the save, a new one each time after, as
-/// every revision element's id is unique in a package (an element written as read keeps its own; outside a save,
-/// `id`).
+/// The `w:id` an element of revision `id` writes as: `id` the first time in the save when the package saved over holds
+/// no element with it, a new one otherwise, as every revision element's id is unique in a package (an element written as read keeps its own;
+/// outside a save, `id`).
 fn element_id(id: i64) -> i64 {
     WRITTEN.with(|w| {
         let mut w = w.borrow_mut();
