@@ -60,6 +60,14 @@ fn web_settings_xml(divisions: &HashMap<i64, Division>) -> String {
     out
 }
 
+/// A division margin of `pt` points as `w:val`: whole twips when it is a whole number of them, else points as a
+/// universal measure, written in the fewest digits that read back as it is.
+fn margin(pt: f64) -> String {
+    let pt = if pt.is_finite() { pt } else { 0.0 };
+    let twips = (pt * 20.0).round();
+    if twips / 20.0 == pt && twips.abs() < 1e15 { format!("{}", twips as i64) } else { format!("{pt}pt") }
+}
+
 /// Division `id` as a `w:div`, then the divisions in it (`children`) not yet `written`, `depth` deep.
 fn div(
     id: i64,
@@ -71,10 +79,9 @@ fn div(
 ) {
     written.insert(id);
     let d = &divisions[&id];
-    let twips = |pt: f64| (pt * 20.0).round() as i64;
     out.push_str(&format!("<w:div w:id=\"{id}\">"));
     for (name, m) in ["marLeft", "marRight", "marTop", "marBottom"].into_iter().zip(d.margins) {
-        out.push_str(&format!("<w:{name} w:val=\"{}\"/>", twips(m)));
+        out.push_str(&format!("<w:{name} w:val=\"{}\"/>", margin(m)));
     }
     if d.borders.iter().any(Option::is_some) {
         out.push_str("<w:divBdr>");

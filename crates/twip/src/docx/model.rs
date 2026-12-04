@@ -38,6 +38,8 @@ pub struct Source {
     pub separators: HashMap<String, Vec<Block>>,
     /// Word's built-in separator and continuation separator of each kind of note, by [`NoteSeparator::key`].
     pub separator_defaults: HashMap<String, Vec<Block>>,
+    /// The revision and comment ids the package holds.
+    pub revision_ids: Vec<i64>,
 }
 
 /// The glossary part as read: its name and XML, and each building block's `w:docPart` byte range in that XML with

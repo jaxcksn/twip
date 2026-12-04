@@ -2203,6 +2203,7 @@ impl Section {
             page_borders: self.page_borders.clone(),
             page_borders_direct: self.page_borders_direct.clone(),
             line_grid: self.line_grid,
+            char_grid: self.char_grid,
             notes: self.notes.clone(),
             no_endnote: self.no_endnote,
             text_flow: self.text_flow,
@@ -2338,6 +2339,24 @@ pub struct PageBorders {
 /// Header/footer references per variant: default, first, even.
 pub type HfRefs = [Option<HeaderFooterId>; 3];
 
+/// A document grid's character grid (`w:docGrid`'s `w:type` past a line grid, and its `w:charSpace`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CharGrid {
+    /// How characters lie on the grid with the lines (`linesAndChars`, `snapToChars`); `None` when only lines do.
+    pub kind: Option<CharGridKind>,
+    /// `w:charSpace`: the characters' pitch past the font's, as written.
+    pub space: Option<i32>,
+}
+
+/// How characters lie on a document grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CharGridKind {
+    /// `linesAndChars`: each line holds the grid's number of characters.
+    LinesAndChars,
+    /// `snapToChars`: each character snaps to the grid.
+    SnapToChars,
+}
+
 /// A section: its settings and its blocks.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Section {
@@ -2386,6 +2405,8 @@ pub struct Section {
     pub page_borders_direct: crate::format::PageBordersDirect,
     /// The document grid's line pitch, in 4096ths of a point.
     pub line_grid: Option<i32>,
+    /// The document grid's character grid, as written (layout doesn't lay characters on it).
+    pub char_grid: CharGrid,
     /// Footnote and endnote properties, by [`NoteKind`] (foot, end).
     pub notes: [NoteProps; 2],
     /// `w:noEndnote`: the section's endnotes wait for the next section's.

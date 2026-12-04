@@ -400,7 +400,10 @@ impl SectionOrigin for Section {
 
     fn earlier_as_read(&self, c: &super::review::SectionChange) -> Option<&str> {
         let (r, xml) = self.origin.get::<SectionSrc>()?.change.as_ref()?;
-        let same = r.previous.authored_eq(&c.previous) && r.previous_grid == c.previous_grid && r.previous_kept == c.previous_kept;
+        let same = r.previous.authored_eq(&c.previous)
+            && r.previous_grid == c.previous_grid
+            && r.previous_chars == c.previous_chars
+            && r.previous_kept == c.previous_kept;
         same.then_some(&**xml)
     }
 }

@@ -32,6 +32,28 @@ pub(crate) fn typed(n: roxmltree::Node) -> bool {
     TYPED.contains(&n.tag_name().name()) && matches!(n.tag_name().namespace(), Some(super::xml::W | super::xml::W15))
 }
 
+/// The character grid of a `w:docGrid` of type `ty` and character pitch `space`.
+pub(crate) fn char_grid(ty: Option<&str>, space: Option<&str>) -> super::model::CharGrid {
+    use super::model::CharGridKind;
+    let kind = match ty {
+        Some("linesAndChars") => Some(CharGridKind::LinesAndChars),
+        Some("snapToChars") => Some(CharGridKind::SnapToChars),
+        _ => None,
+    };
+    super::model::CharGrid { kind, space: space.and_then(|v| v.trim().parse().ok()) }
+}
+
+/// A `w:docGrid`'s `w:type` for a grid of lines or not (`lines`) and character grid `chars`.
+pub(crate) fn doc_grid_type(lines: bool, chars: super::model::CharGrid) -> &'static str {
+    use super::model::CharGridKind;
+    match (lines, chars.kind) {
+        (false, _) => "default",
+        (true, None) => "lines",
+        (true, Some(CharGridKind::LinesAndChars)) => "linesAndChars",
+        (true, Some(CharGridKind::SnapToChars)) => "snapToChars",
+    }
+}
+
 /// A `w:vAlign` value.
 pub fn v_align_literal(v: VerticalAlignment) -> &'static str {
     match v {

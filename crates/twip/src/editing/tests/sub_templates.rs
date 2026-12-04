@@ -546,8 +546,21 @@ fn a_chain_seventeen_deep_stops_at_the_seventeenth() {
     assert!(e.expansions.as_ref().is_some_and(|x| x.paras.contains_key(&p)));
 }
 
-/// A body's paragraphs as their style, mark, list label run and runs (text and formatting), tables by their cells',
-/// and its fields' codes and controls' tags and kinds. A label's number counts on across bodies sharing a list.
+/// `s` with each revision's id left out (a save gives an element a new one where the package saved over has it).
+fn unnumbered(s: String) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s.as_str();
+    while let Some(k) = rest.find("RevisionId(") {
+        let (head, tail) = rest.split_at(k + "RevisionId(".len());
+        out.push_str(head);
+        rest = tail.trim_start_matches(|c: char| c.is_ascii_digit() || c == '-');
+    }
+    out + rest
+}
+
+/// A body's paragraphs as their style, mark, list label run and runs (text and formatting, its revisions' ids aside),
+/// tables by their cells', and its fields' codes and controls' tags and kinds. A label's number counts on across bodies
+/// sharing a list.
 fn body_shape(e: &Editor, name: &str) -> (Vec<String>, Vec<(Option<String>, Option<String>)>) {
     let g = e.document().glossary.as_ref().expect("a glossary");
     let k = g.find(name, "Sub-templates", None).expect("the sub-template");
@@ -564,7 +577,7 @@ fn body_shape(e: &Editor, name: &str) -> (Vec<String>, Vec<(Option<String>, Opti
                             _ => None,
                         })
                         .collect();
-                    out.push(format!("{:?} {:?} {:?} {runs:?}", p.style, p.mark, p.list.as_ref().map(|l| &l.run)));
+                    out.push(unnumbered(format!("{:?} {:?} {:?} {runs:?}", p.style, p.mark, p.list.as_ref().map(|l| &l.run))));
                 }
                 Block::Table(t) => t.rows.iter().flat_map(|r| r.cells.iter()).for_each(|c| blocks(&c.blocks, out)),
             }
@@ -624,6 +637,10 @@ fn a_sub_template_exports_alone_and_copies_whole() {
     assert!(matches!(copy(&mut e, "X", "Nope"), Outcome::Refused(_)));
 
     let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
+    let part = &e.docx().source.as_ref().and_then(|s| s.glossary.as_ref()).expect("a glossary read").part;
+    let ids = super::authored::revision_element_ids(&saved, part);
+    assert!(!ids.is_empty(), "the copies' revisions");
+    assert_eq!(super::authored::repeated(&ids), Vec::<&str>::new(), "each revision element with an id of its own");
     let again = Editor::open(&saved, fonts()).expect("reopens");
     assert_eq!(body_shape(&again, "Violation copy"), violation, "saved and read back, its controls with it");
 }

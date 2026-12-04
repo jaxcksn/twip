@@ -109,10 +109,11 @@ pub enum Step {
         page: Box<crate::docx::SectionPage>,
         change: Option<Rc<crate::docx::review::SectionChange>>,
     },
-    /// A section's line grid, right-to-left gutter and the settings the model doesn't type.
+    /// A section's line and character grids, right-to-left gutter and the settings the model doesn't type.
     SectionKept {
         section: usize,
         line_grid: Option<i32>,
+        char_grid: crate::docx::model::CharGrid,
         rtl_gutter: bool,
         kept: Rc<[crate::docx::Foreign]>,
     },
@@ -1280,13 +1281,14 @@ impl Step {
                 docx.edited_sections.insert(section);
                 Ok(Applied { inverse: Step::SectionPage { section, page: old, change: old_change }, map: Map::Same, hint: None })
             }
-            Step::SectionKept { section, line_grid, rtl_gutter, kept } => {
+            Step::SectionKept { section, line_grid, char_grid, rtl_gutter, kept } => {
                 let s = doc.sections.get_mut(section).ok_or(StepError::Missing)?;
                 let line_grid = std::mem::replace(&mut s.line_grid, line_grid);
+                let char_grid = std::mem::replace(&mut s.char_grid, char_grid);
                 let rtl_gutter = std::mem::replace(&mut s.rtl_gutter, rtl_gutter);
                 let kept = std::mem::replace(&mut s.kept, kept);
                 docx.edited_sections.insert(section);
-                Ok(Applied { inverse: Step::SectionKept { section, line_grid, rtl_gutter, kept }, map: Map::Same, hint: None })
+                Ok(Applied { inverse: Step::SectionKept { section, line_grid, char_grid, rtl_gutter, kept }, map: Map::Same, hint: None })
             }
             Step::TableProps { table, props } => {
                 let t = idx.table_mut(doc, table).ok_or(StepError::Missing)?;

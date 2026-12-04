@@ -138,6 +138,7 @@ fn letter(blocks: Vec<Block>) -> Section {
         page_borders: None,
         page_borders_direct: Default::default(),
         line_grid: None,
+        char_grid: Default::default(),
         notes: [NoteProps::default(), NoteProps::default()],
         no_endnote: false,
         text_flow: 0,

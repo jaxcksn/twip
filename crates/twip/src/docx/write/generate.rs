@@ -122,7 +122,7 @@ fn generate_at(doc: &Document, depth: usize) -> Result<(Vec<u8>, Vec<(WarningCod
     let res = res.unanchored(new.styles.root().into(), new.numbering.root().to_string());
     let edited = |s: &Section| {
         s.read_page().is_some_and(|was| !super::super::page_borders::same_page(was, &s.page()))
-            || (s.line_grid, s.rtl_gutter) != (blank.sections[0].line_grid, blank.sections[0].rtl_gutter)
+            || (s.line_grid, s.char_grid, s.rtl_gutter) != (blank.sections[0].line_grid, blank.sections[0].char_grid, blank.sections[0].rtl_gutter)
             || s.change.is_some()
             || !s.kept.is_empty()
     };
@@ -412,7 +412,7 @@ fn reads_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
     let page = |s: &Section| super::super::SectionPage { headers: Default::default(), footers: Default::default(), ..s.page() };
     for (s, b) in out.sections.iter().zip(&back.sections) {
         // The page borders by their typed value: what is read back holds the element written too
-        if !page(b).authored_eq(&page(s)) || (b.line_grid, b.rtl_gutter) != (s.line_grid, s.rtl_gutter) {
+        if !page(b).authored_eq(&page(s)) || (b.line_grid, b.char_grid, b.rtl_gutter) != (s.line_grid, s.char_grid, s.rtl_gutter) {
             return Err(GenerateError::Unsupported("a page setup that reads back otherwise"));
         }
         if !same_tables(&s.blocks, &b.blocks) {
@@ -1885,7 +1885,8 @@ fn bare_picture(p: &Picture) -> Picture {
 
 /// A float but its identity, its image's id and its drawing's ids, its place in document order (which reading gives
 /// it), an offset its alignment places it without, its story's and its group's text boxes' content (compared as the
-/// body's) and images, and a VML float's markup as written; its wrap points as the package holds them.
+/// body's) and images, and a VML float's markup as written and effect extents (which reading derives from where its
+/// pixels fall); its wrap points as the package holds them.
 fn bare_float(f: &Float) -> Float {
     let off = |align: bool, v: f64| if align { 0.0 } else { v };
     let story = |tb: &super::super::model::TextBox| super::super::model::TextBox { blocks: Vec::new(), ..tb.clone() };
@@ -1905,6 +1906,7 @@ fn bare_float(f: &Float) -> Float {
             .map(|p| super::super::model::GroupPart { image: None, text_box: p.text_box.as_ref().map(story), ..p.clone() })
             .collect(),
         markup: None,
+        effect: if f.vml { [0.0; 4] } else { f.effect },
         ..f.clone()
     }
 }
@@ -2390,7 +2392,7 @@ enum Held {
     PTab(crate::docx::model::PTab, Look<Run>),
     /// A date block, by its element's name.
     Date(&'static str, Look<Run>),
-    /// A ruby: its base text and annotation in their runs, alignment, raise and annotation size.
+    /// A ruby: its base text and annotation in their runs, alignment, raise and annotation size ([`super::ruby_size`]).
     Ruby(Vec<(String, Look<Run>)>, Vec<(String, Look<Run>)>, u8, f64, Option<f64>, Look<Run>),
     /// Foreign content: its payload and the bindings it uses undeclared.
     Foreign(Rc<str>, Vec<(Rc<str>, Rc<str>)>),
@@ -2452,7 +2454,8 @@ fn held(p: &Paragraph, fields: &mut HashMap<crate::docx::model::FieldId, usize>,
             Inline::DateBlock(name, _, run) => out.push(Held::Date(name, look(run))),
             Inline::Ruby(r, run) => {
                 let runs = |v: &[(String, Run)]| v.iter().map(|(t, x)| (t.clone(), look(x))).collect();
-                out.push(Held::Ruby(runs(&r.base), runs(&r.text), r.align, r.raise, r.size, look(run)));
+                let size = super::ruby_size(r, super::ruby_base_size(r, run));
+                out.push(Held::Ruby(runs(&r.base), runs(&r.text), r.align, r.raise, size, look(run)));
             }
             Inline::Foreign(f) => out.push(Held::Foreign(f.payload.clone(), f.bindings.to_vec())),
             _ => {}
@@ -2519,10 +2522,10 @@ fn joins_read_back(out: &Document, back: &Document) -> Result<(), GenerateError>
 }
 
 /// `back`, the package written, reads back with `out`'s sections' settings kept, each section's and its tracked
-/// change's earlier ones, and the line grid and gutter before the change.
+/// change's earlier ones, and the line and character grids and gutter before the change.
 fn sections_read_back(out: &Document, back: &Document) -> Result<(), GenerateError> {
     let kept = |k: &[Foreign]| k.iter().map(|f| (f.payload.clone(), f.bindings.clone())).collect::<Vec<_>>();
-    let held = |s: &Section| (kept(&s.kept), s.change.as_deref().map(|c| (c.previous_grid, kept(&c.previous_kept))));
+    let held = |s: &Section| (kept(&s.kept), s.change.as_deref().map(|c| (c.previous_grid, c.previous_chars, kept(&c.previous_kept))));
     if out.sections.iter().map(held).ne(back.sections.iter().map(held)) {
         return Err(GenerateError::Unsupported("a section's settings that read back otherwise"));
     }

@@ -166,6 +166,34 @@ fn same_inline(a: &crate::docx::Inline, b: &crate::docx::Inline) -> bool {
     kind && run && a.units() == b.units()
 }
 
+/// Headers made in a package holding a part whose name differs from one of theirs in case alone are named apart from
+/// it: part names match whatever their case.
+#[test]
+fn headers_made_are_named_apart_from_parts_differing_in_case_alone() {
+    let src = crate::docx::write::repackage(
+        &super::blank_body("<w:p/>"),
+        &[("word/HEADER01.xml".to_string(), b"<x/>".to_vec())],
+        zip::CompressionMethod::Deflated,
+    )
+    .expect("repackages");
+    let (mut doc, session) = crate::docx::read_editable(&src).expect("reads");
+    let ids: Vec<crate::docx::HeaderFooterId> = (0..10).map(|_| crate::docx::HeaderFooterId::next()).collect();
+    let mut sections = Vec::new();
+    for three in ids.chunks(3) {
+        let mut s = doc.sections[0].clone();
+        s.headers = [three.first().copied(), three.get(1).copied(), three.get(2).copied()];
+        sections.push(s);
+    }
+    doc.sections = sections;
+    for id in &ids {
+        doc.stories.insert(*id, Vec::new());
+    }
+    let names = crate::docx::write::story_parts(&doc, &session);
+    let made: Vec<String> = ids.iter().map(|id| names[id].to_ascii_lowercase()).collect();
+    assert!(made.iter().all(|n| n != "word/header01.xml"), "{made:?}");
+    assert_eq!(made.iter().collect::<std::collections::HashSet<_>>().len(), made.len(), "each its own: {made:?}");
+}
+
 #[test]
 fn headers_and_footers_made_together_are_named_in_id_order() {
     let mut doc = crate::docx::Document::new();
