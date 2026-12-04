@@ -257,6 +257,26 @@ fn a_drawing_canvas_does_not_group() {
     assert_eq!(canvases(&e), [true, false], "not grouped");
 }
 
+/// A drawing canvas holding no shapes reads as a canvas with its background, and generates with it.
+#[test]
+fn an_empty_drawing_canvas_keeps_its_background() {
+    let canvas = r#"<wpc:wpc xmlns:wpc="http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas"><wpc:bg><a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill></wpc:bg></wpc:wpc>"#;
+    let e = editor(&format!("<w:p><w:r><w:t>Text</w:t></w:r>{}</w:p>", anchor(100, 300, 100, 100, 1, false, 5, canvas)));
+    let background = |d: &crate::docx::Document| {
+        let floats = d.sections[0].blocks.iter().filter_map(|b| if let Block::Para(p) = b { Some(p) } else { None });
+        let mut shapes = floats.flat_map(|p| &p.inlines).filter_map(|i| if let Inline::Float(f, _) = i { f.shape.as_deref() } else { None });
+        let g = shapes.next().and_then(|s| s.group()).expect("a group");
+        assert!(g.canvas && g.children.is_empty(), "an empty canvas");
+        g.fill.clone()
+    };
+    let fill = background(e.document());
+    assert!(fill.is_some(), "its background");
+    let bytes = crate::docx::write::generate(e.document()).expect("generates");
+    let xml = crate::docx::package::read(&bytes, &[], "word/document.xml").expect("reads").expect("a main part");
+    assert!(xml.contains("<wpc:bg><a:solidFill>") && xml.contains("FFFF00"), "{xml}");
+    assert_eq!(background(&crate::docx::read(&bytes).expect("reads back")), fill, "the background read back");
+}
+
 fn ungroup_keeps_the_drawing(deg: f64, flip: bool) {
     let mut e = two_shapes();
     select_both(&mut e);
@@ -1813,4 +1833,49 @@ fn floating_word_art_put_in_line_keeps_its_text_path() {
     assert_eq!(art(&saved), in_line, "saved");
     let generated = crate::docx::read(&crate::docx::write::generate(e.document()).expect("generates")).expect("reads back");
     assert_eq!(art(&generated), in_line, "generated");
+    // Floated again: saved and generated as VML floating as it now does
+    let Selection::Object(ObjectRef::Inline { .. }) = e.selection() else { panic!("the object in line: {:?}", e.selection()) };
+    assert!(changed(&e.execute(Command::SetObjectWrap(ObjectWrap::Square), fonts())), "floated");
+    word_art_floats_when_written(&e, crate::docx::FloatWrap::Square);
+}
+
+/// `e`'s WordArt floats wrapped `wrap`, saved and generated alike, with its text path.
+fn word_art_floats_when_written(e: &Editor, wrap: crate::docx::FloatWrap) {
+    let floats = |d: &crate::docx::Document| -> Vec<(String, crate::docx::FloatWrap)> {
+        let Some(Block::Para(p)) = d.sections[0].blocks.first() else { return Vec::new() };
+        p.inlines
+            .iter()
+            .filter_map(|i| match i {
+                Inline::Float(f, _) => {
+                    f.shape.as_deref().and_then(|s| s.sp()).and_then(|sp| sp.text_path.as_deref()).map(|t| (t.string.to_string(), f.wrap))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let want = vec![("Hello".to_string(), wrap)];
+    assert_eq!(floats(e.document()), want, "floating");
+    let saved = crate::docx::read(&crate::docx::write::save(e.document(), e.docx()).expect("saves")).expect("reads back");
+    assert_eq!(floats(&saved), want, "saved");
+    let generated = crate::docx::read(&crate::docx::write::generate(e.document()).expect("generates")).expect("reads back");
+    assert_eq!(floats(&generated), want, "generated");
+}
+
+/// WordArt read in line with text, floated, saves and generates as VML floating as it does.
+#[test]
+fn word_art_read_in_line_floated_saves_floating() {
+    let body = concat!(
+        r#"<w:p><w:r><w:t>Art: </w:t></w:r><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">"#,
+        r#"<v:shapetype id="_x0000_t136" coordsize="21600,21600" o:spt="136" adj="10800" path="m@7,l@8,m@5,21600l@6,21600e"><v:path textpathok="t"/><v:textpath on="t" fitshape="t"/></v:shapetype>"#,
+        r##"<v:shape id="WordArt" type="#_x0000_t136" style="width:144pt;height:36pt" fillcolor="#c00000" stroked="f"><v:textpath style="font-family:&quot;Arial Black&quot;;font-size:36pt" string="Hello"/></v:shape>"##,
+        r#"</w:pict></w:r><w:r><w:t> after.</w:t></w:r></w:p>"#
+    );
+    let mut e = Editor::open(&bytes(body).expect("a package"), fonts()).expect("opens");
+    e.complete(fonts());
+    let Some(Block::Para(p)) = e.document().sections[0].blocks.first() else { panic!("a paragraph") };
+    let (para, at) = (crate::layout::ParaId(p.id), p.inlines.iter().position(|i| matches!(i, Inline::Picture(..))).expect("in line"));
+    let offset = Unit(p.inlines[..at].iter().map(|i| i.units() as u32).sum());
+    e.selection = Selection::Object(ObjectRef::Inline { para, offset });
+    assert!(changed(&e.execute(Command::SetObjectWrap(ObjectWrap::TopAndBottom), fonts())), "floated");
+    word_art_floats_when_written(&e, crate::docx::FloatWrap::TopAndBottom);
 }
