@@ -45,6 +45,7 @@ pub use model::*;
 pub(crate) use origin::read_range;
 #[cfg(test)]
 pub(crate) use reader::MAX_CELL_HEADERS;
+pub(crate) use reader::alt_chunk_bytes;
 pub(crate) use reader::header_list;
 pub(crate) use reader::line_number_run;
 pub(crate) use reader::local_offset;

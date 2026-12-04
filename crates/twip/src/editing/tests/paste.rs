@@ -973,6 +973,61 @@ fn a_copied_child_of_an_aligned_group_is_placed_where_it_is_drawn() {
     assert!((pasted.v_offset - 300.0).abs() < 0.5, "{}", pasted.v_offset);
 }
 
+/// A group whose second shape is a text box holding content that refers to its package (a `w:subDoc`).
+fn group_with_a_bound_text_box() -> Vec<u8> {
+    use crate::layout::tests::shapes::{PT, anchor, bytes, sp};
+    let boxed = format!(
+        r#"<wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="{x}" y="0"/><a:ext cx="{s}" cy="{s}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent><w:p><w:r><w:t>Boxed</w:t></w:r><w:subDoc r:id="rId99"/></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp>"#,
+        x = 120 * PT,
+        s = 80 * PT,
+    );
+    let group = format!(
+        r#"<wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{w}" cy="{h}"/><a:chOff x="0" y="0"/><a:chExt cx="{w}" cy="{h}"/></a:xfrm></wpg:grpSpPr>{}{boxed}</wpg:wgp>"#,
+        sp(0, 0, 80, 80, "rect", "", "0000FF"),
+        w = 200 * PT,
+        h = 100 * PT,
+    );
+    bytes(&format!("<w:p><w:r><w:t>Text</w:t></w:r>{}</w:p>", anchor(72, 300, 200, 100, 1, false, 1, &group))).expect("a package")
+}
+
+/// How many inlines referring to their package the text boxes of the groups in `e`'s body hold.
+fn bound_in_groups(e: &Editor) -> usize {
+    let floats = e.document().sections[0].blocks.iter().filter_map(|b| if let Block::Para(p) = b { Some(p) } else { None }).flat_map(|p| &p.inlines);
+    let boxes = floats
+        .filter_map(|i| if let Inline::Float(f, _) = i { Some(f) } else { None })
+        .flat_map(|f| f.parts.iter().filter_map(|g| g.text_box.as_ref()));
+    let paras = boxes.flat_map(|tb| &tb.blocks).filter_map(|b| if let Block::Para(p) = b { Some(p) } else { None });
+    paras.flat_map(|p| &p.inlines).filter(|i| matches!(i, Inline::Foreign(f) if f.package_bound)).count()
+}
+
+/// A group pasted into another document leaves out what its shapes' text boxes hold that refers to the package it was
+/// read from, as it does elsewhere.
+#[test]
+fn a_group_pasted_into_another_document_leaves_out_its_text_boxes_package_references() {
+    let mut a = Editor::open(&group_with_a_bound_text_box(), fonts()).expect("opens");
+    a.complete(fonts());
+    assert_eq!(bound_in_groups(&a), 1, "read as package-bound foreign content in the group's text box");
+    let g = floats(&a)[0];
+    a.set_selection(Selection::Object(crate::editing::selection::ObjectRef::Floating(g)));
+    let frag = a.copy().expect("a fragment");
+    let mut b = Editor::open(&super::blank_with("Target"), fonts()).expect("opens");
+    let q = para_id(&b, 0);
+    b.select_range(q, Unit(6), Unit(6), fonts());
+    assert!(changed(&b.paste_fragment(&frag, fonts())), "pastes");
+    assert_eq!(floats(&b).len(), 1, "the group comes");
+    assert_eq!(bound_in_groups(&b), 0, "the reference doesn't");
+}
+
+/// What a group's shapes' text boxes hold that refers to the package it was read from is reported when generating
+/// leaves it out.
+#[test]
+fn a_groups_text_box_package_reference_is_reported_when_generated() {
+    let e = Editor::open(&group_with_a_bound_text_box(), fonts()).expect("opens");
+    assert_eq!(bound_in_groups(&e), 1, "read as package-bound foreign content in the group's text box");
+    let (_, dropped) = crate::docx::write::generate_reporting(e.document()).expect("generates");
+    assert!(dropped.iter().any(|(_, m)| m == "w:subDoc refers to the package it was read from: left out"), "{dropped:?}");
+}
+
 /// A document with `body`, whose `w:altChunk r:id="rIdChunk"` imports `part` (under `word/`) holding `data`.
 fn with_chunk(body: &str, part: &str, data: &[u8]) -> Vec<u8> {
     use std::io::{Read, Write};

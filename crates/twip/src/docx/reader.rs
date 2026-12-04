@@ -103,17 +103,49 @@ fn decode_text(data: &[u8]) -> String {
     }
 }
 
+/// The characters of Windows-1252's bytes 0x80 to 0x9F.
+const HIGH_1252: [char; 32] = [
+    '\u{20AC}', '\u{81}', '\u{201A}', '\u{192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{2C6}', '\u{2030}', '\u{160}', '\u{2039}',
+    '\u{152}', '\u{8D}', '\u{17D}', '\u{8F}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+    '\u{2DC}', '\u{2122}', '\u{161}', '\u{203A}', '\u{153}', '\u{9D}', '\u{17E}', '\u{178}',
+];
+
 /// A Windows-1252 byte as its character.
 fn windows_1252(b: u8) -> char {
-    const HIGH: [char; 32] = [
-        '\u{20AC}', '\u{81}', '\u{201A}', '\u{192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{2C6}', '\u{2030}', '\u{160}', '\u{2039}',
-        '\u{152}', '\u{8D}', '\u{17D}', '\u{8F}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
-        '\u{2DC}', '\u{2122}', '\u{161}', '\u{203A}', '\u{153}', '\u{9D}', '\u{17E}', '\u{178}',
-    ];
     match b {
-        0x80..=0x9F => HIGH[usize::from(b - 0x80)],
+        0x80..=0x9F => HIGH_1252[usize::from(b - 0x80)],
         _ => char::from(b),
     }
+}
+
+/// A character's Windows-1252 byte, when it has one.
+fn to_windows_1252(c: char) -> Option<u8> {
+    match u32::from(c) {
+        n @ (0..=0x7F | 0xA0..=0xFF) => u8::try_from(n).ok(),
+        _ => HIGH_1252.iter().position(|&h| h == c).and_then(|k| u8::try_from(0x80 + k).ok()),
+    }
+}
+
+/// The bytes of an imported part (`w:altChunk`) that reading reads back as `text`, HTML when `html` else plain text:
+/// UTF-8 (behind a byte order mark only when reading needs one), else Windows-1252, else UTF-16, the first that reading
+/// decodes as `text` within what it reads of one ([`MAX_ALT_CHUNK`]); `None` when none is, as text read in
+/// Windows-1252 and grown as UTF-8 can be.
+pub(crate) fn alt_chunk_bytes(text: &str, html: bool) -> Option<Vec<u8>> {
+    let decode = if html { decode_html } else { decode_text };
+    let fits = |b: &[u8]| b.len() <= MAX_ALT_CHUNK && decode(b) == text;
+    if fits(text.as_bytes()) {
+        return Some(text.as_bytes().to_vec());
+    }
+    let bom = [&[0xEF, 0xBB, 0xBF][..], text.as_bytes()].concat();
+    if fits(&bom) {
+        return Some(bom);
+    }
+    let latin: Option<Vec<u8>> = text.chars().map(to_windows_1252).collect();
+    if let Some(b) = latin.filter(|b| fits(b)) {
+        return Some(b);
+    }
+    let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    fits(&utf16).then_some(utf16)
 }
 
 /// What reading a package may decompress in all.
@@ -4464,6 +4496,30 @@ fn cell_ids(tc: Node, tc_pr: Option<Node>) -> Option<Rc<crate::docx::CellIds>> {
 
 #[cfg(test)]
 mod tests {
+    /// Imported text and HTML as large as reading reads are written within that, each reading back as it was: ASCII
+    /// with no byte order mark, text read in Windows-1252 in it again, HTML read in UTF-16 in it again; text starting
+    /// with a byte order mark's character, and HTML declaring a Latin-1 charset, behind one; too much, nothing.
+    #[test]
+    fn imported_parts_are_written_within_what_reading_reads_of_one() {
+        use super::{MAX_ALT_CHUNK, alt_chunk_bytes, decode_html, decode_text};
+        let ascii = "a".repeat(MAX_ALT_CHUNK);
+        assert_eq!(alt_chunk_bytes(&ascii, false).map(|b| b.len()), Some(MAX_ALT_CHUNK), "no byte order mark");
+        let latin = decode_text(&vec![0xE9; MAX_ALT_CHUNK]);
+        let b = alt_chunk_bytes(&latin, false).expect("fits");
+        assert!(b.len() <= MAX_ALT_CHUNK && decode_text(&b) == latin, "Windows-1252");
+        let wide: Vec<u8> =
+            [0xFF, 0xFE].into_iter().chain("\u{4E2D}".repeat((MAX_ALT_CHUNK - 2) / 2).encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        let html = decode_html(&wide);
+        let b = alt_chunk_bytes(&html, true).expect("fits");
+        assert!(b.len() <= MAX_ALT_CHUNK && decode_html(&b) == html, "UTF-16");
+        for (text, html) in [("\u{FEFF}text", false), ("<meta charset=\"iso-8859-1\"><p>caf\u{e9} \u{4E2D}</p>", true)] {
+            let b = alt_chunk_bytes(text, html).expect("fits");
+            assert!(b.starts_with(&[0xEF, 0xBB, 0xBF]), "{text}: a byte order mark");
+            assert_eq!((if html { decode_html } else { decode_text })(&b), text);
+        }
+        assert_eq!(alt_chunk_bytes(&"\u{4E2D}\u{10000}".repeat(MAX_ALT_CHUNK / 4), false), None, "too much");
+    }
+
     #[test]
     fn an_extensions_control_settings_are_kept_not_read() {
         use crate::docx::xml::{W, W15};
