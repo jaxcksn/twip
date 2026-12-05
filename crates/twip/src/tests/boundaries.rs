@@ -162,3 +162,74 @@ fn authored_formatting_names_no_xml() {
         }
     }
 }
+
+/// The keys of every dependency table in twip's manifest (`[dependencies]`, `[dev-dependencies]` and each target's),
+/// as code names them.
+fn dependency_names() -> Vec<String> {
+    let manifest = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap_or_default();
+    let mut names = Vec::new();
+    let mut in_table = false;
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_table = line.trim_end_matches(']').ends_with("dependencies");
+        } else if in_table && let Some((key, _)) = line.split_once('=') {
+            let key = key.trim();
+            if !key.is_empty() && !key.starts_with('#') {
+                names.push(key.replace('-', "_"));
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Whether `text` names the path `name::` at a path's start (not as the tail of another path).
+fn names_path(text: &str, name: &str) -> bool {
+    let pat = format!("{name}::");
+    text.match_indices(&pat).any(|(i, _)| !text[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == ':'))
+}
+
+#[test]
+fn the_document_model_names_no_other_module_and_no_dependency_but_serde() {
+    let v: Vec<_> = crate_paths("document")
+        .into_iter()
+        .filter(|(_, p)| p != "document" && !p.starts_with("document::"))
+        .map(|(f, p)| format!("{f}: crate::{p}"))
+        .collect();
+    assert!(v.is_empty(), "the document model names another engine module:\n{}", v.join("\n"));
+
+    let deps = dependency_names();
+    assert!(deps.iter().any(|d| d == "roxmltree"), "the manifest's dependencies: {deps:?}");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/document");
+    let mut files = Vec::new();
+    sources(&root, &mut files);
+    let mut found = Vec::new();
+    for f in files {
+        let rel = f.strip_prefix(&root).unwrap_or(&f);
+        if rel.file_name().is_some_and(|n| n == "tests.rs") {
+            continue;
+        }
+        let text = fs::read_to_string(&f).unwrap_or_default();
+        let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+        for d in deps.iter().filter(|d| *d != "serde") {
+            if names_path(code, d) {
+                found.push(format!("{}: {d}", rel.display()));
+            }
+        }
+        for word in ["#[path", "extern crate"] {
+            if code.contains(word) {
+                found.push(format!("{}: {word}", rel.display()));
+            }
+        }
+        // Module depth below `document`: `super` that many times is `document` itself
+        let depth = rel.components().count() - usize::from(rel.file_name().is_some_and(|n| n == "mod.rs"));
+        for (i, _) in code.match_indices("super::").filter(|(i, _)| !code[..*i].ends_with("super::")) {
+            let up = (code.len() - i - code[i..].trim_start_matches("super::").len()) / "super::".len();
+            if up > depth {
+                found.push(format!("{}: {}", rel.display(), "super::".repeat(up)));
+            }
+        }
+    }
+    assert!(found.is_empty(), "the document model reaches outside itself:\n{}", found.join("\n"));
+}

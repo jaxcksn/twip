@@ -1,5 +1,5 @@
 //! `twip presets <presetShapeDefinitions.xml> <out.rs>`: the engine's preset geometry table
-//! (`crates/twip-document/src/graphic/geom/presets.rs`) generated from the standard's definitions (ECMA-376 Part 1, the
+//! (`crates/twip/src/document/graphic/geom/presets.rs`) generated from the standard's definitions (ECMA-376 Part 1, the
 //! `OfficeOpenXML-DrawingMLGeometries.zip` insert). Each preset is compiled as a custom geometry is
 //! (`custom_geom`) and written as a static `GeomDef`.
 

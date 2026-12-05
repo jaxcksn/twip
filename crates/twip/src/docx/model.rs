@@ -1,4 +1,4 @@
-//! The layout engine's input: the document model (`twip_document::model`), and what the DOCX adapter keeps beside
+//! The layout engine's input: the document model (`crate::document::model`), and what the DOCX adapter keeps beside
 //! it
 
 use std::collections::HashMap;

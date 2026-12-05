@@ -1,28 +1,28 @@
 # relation	file	function	type	line (see audit.py for the relations)
-derive	crates/twip-document/src/graphic/mod.rs	-	GraphicData	#[derive(PartialEq)]
-derive	crates/twip-document/src/graphic/mod.rs	-	GroupShape	#[derive(PartialEq)]
-derive	crates/twip-document/src/graphic/mod.rs	-	PicShape	#[derive(PartialEq)]
-derive	crates/twip-document/src/graphic/mod.rs	-	RawGraphic	#[derive(PartialEq)]
-derive	crates/twip-document/src/graphic/mod.rs	-	Shape	#[derive(PartialEq)]
-derive	crates/twip-document/src/graphic/mod.rs	-	ShapeKind	#[derive(PartialEq)]
-derive	crates/twip-document/src/graphic/mod.rs	-	SpShape	#[derive(PartialEq)]
-derive	crates/twip-document/src/graphic/paint.rs	-	EffectList	#[derive(PartialEq)]
-derive	crates/twip-document/src/graphic/text.rs	-	BodyProps	#[derive(PartialEq)]
-derive	crates/twip-document/src/graphic/theme.rs	-	Theme	#[derive(PartialEq)]
-derive	crates/twip-document/src/model.rs	-	Edge	#[derive(PartialEq)]
-derive	crates/twip-document/src/model.rs	-	JoinedPart	#[derive(PartialEq)]
-derive	crates/twip-document/src/model.rs	-	SectionPage	#[derive(PartialEq)]
-A	crates/twip-document/src/model.rs	authored_eq	&Section	self == o
-A	crates/twip-document/src/model.rs	authored_eq	&SectionPage	self == o && self.page_borders_direct.authored_eq(&o.page_borders_direct)
-A	crates/twip-document/src/model.rs	authored_eq	(&Option<Rc<TableChange>>, &Option<Rc<GridChange>>)	&& (&self.change, &self.grid_change) == (&o.change, &o.grid_change)
-A	crates/twip-document/src/model.rs	authored_eq	CellRevisions	&& self.rev == o.rev
-A	crates/twip-document/src/model.rs	authored_eq	Option<Rc<Foreign>>	&& x.numbering_change == y.numbering_change
-A	crates/twip-document/src/model.rs	authored_eq	RowRevisions	&& self.rev == o.rev
-L	crates/twip-document/src/model.rs	layout_eq	Option<Rc<ParaChange>>	&& *change == o.change
-L	crates/twip-document/src/model.rs	layout_eq	RunRevisions	&& *rev == o.rev
-derive	crates/twip-document/src/policy.rs	-	LayoutPolicy	#[derive(PartialEq)]
-none	crates/twip-document/src/policy.rs	any_option	LayoutPolicy	*self != LayoutPolicy { mode: self.mode, ..LayoutPolicy::default() }
-A	crates/twip-document/src/review.rs	authored_eq	Rc<[Foreign]>	&& self.previous_kept == o.previous_kept
+derive	crates/twip/src/document/graphic/mod.rs	-	GraphicData	#[derive(PartialEq)]
+derive	crates/twip/src/document/graphic/mod.rs	-	GroupShape	#[derive(PartialEq)]
+derive	crates/twip/src/document/graphic/mod.rs	-	PicShape	#[derive(PartialEq)]
+derive	crates/twip/src/document/graphic/mod.rs	-	RawGraphic	#[derive(PartialEq)]
+derive	crates/twip/src/document/graphic/mod.rs	-	Shape	#[derive(PartialEq)]
+derive	crates/twip/src/document/graphic/mod.rs	-	ShapeKind	#[derive(PartialEq)]
+derive	crates/twip/src/document/graphic/mod.rs	-	SpShape	#[derive(PartialEq)]
+derive	crates/twip/src/document/graphic/paint.rs	-	EffectList	#[derive(PartialEq)]
+derive	crates/twip/src/document/graphic/text.rs	-	BodyProps	#[derive(PartialEq)]
+derive	crates/twip/src/document/graphic/theme.rs	-	Theme	#[derive(PartialEq)]
+derive	crates/twip/src/document/model.rs	-	Edge	#[derive(PartialEq)]
+derive	crates/twip/src/document/model.rs	-	JoinedPart	#[derive(PartialEq)]
+derive	crates/twip/src/document/model.rs	-	SectionPage	#[derive(PartialEq)]
+A	crates/twip/src/document/model.rs	authored_eq	&Section	self == o
+A	crates/twip/src/document/model.rs	authored_eq	&SectionPage	self == o && self.page_borders_direct.authored_eq(&o.page_borders_direct)
+A	crates/twip/src/document/model.rs	authored_eq	(&Option<Rc<TableChange>>, &Option<Rc<GridChange>>)	&& (&self.change, &self.grid_change) == (&o.change, &o.grid_change)
+A	crates/twip/src/document/model.rs	authored_eq	CellRevisions	&& self.rev == o.rev
+A	crates/twip/src/document/model.rs	authored_eq	Option<Rc<Foreign>>	&& x.numbering_change == y.numbering_change
+A	crates/twip/src/document/model.rs	authored_eq	RowRevisions	&& self.rev == o.rev
+L	crates/twip/src/document/model.rs	layout_eq	Option<Rc<ParaChange>>	&& *change == o.change
+L	crates/twip/src/document/model.rs	layout_eq	RunRevisions	&& *rev == o.rev
+derive	crates/twip/src/document/policy.rs	-	LayoutPolicy	#[derive(PartialEq)]
+none	crates/twip/src/document/policy.rs	any_option	LayoutPolicy	*self != LayoutPolicy { mode: self.mode, ..LayoutPolicy::default() }
+A	crates/twip/src/document/review.rs	authored_eq	Rc<[Foreign]>	&& self.previous_kept == o.previous_kept
 L	crates/twip/src/docx/drawing/mod.rs	same_kind	&ShapeKind<Origin>	a == b && same_child_spans(a, b)
 L	crates/twip/src/docx/drawing/mod.rs	same_shape	&Shape<Origin>	(Some(a), Some(b)) => a == b && same_spans(a, b),
 L	crates/twip/src/docx/drawing/theme.rs	the_default_theme_is_the_office_format_scheme_as_read	Theme	assert_eq!(read, Theme::default());
