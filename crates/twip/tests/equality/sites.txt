@@ -28,7 +28,7 @@ L	crates/twip/src/docx/drawing/mod.rs	same_shape	&Shape<Origin>	(Some(a), Some(b
 L	crates/twip/src/docx/drawing/theme.rs	the_default_theme_is_the_office_format_scheme_as_read	Theme	assert_eq!(read, Theme::default());
 none	crates/twip/src/docx/merge_tests.rs	controls_read_with_their_properties	Inline	assert!(p.iter().any(|p| p.inlines.contains(&Inline::ControlStart(name)) && p.inlines.contains(&Inline::ControlEnd(name))));
 none	crates/twip/src/docx/merge_tests.rs	controls_read_with_their_properties	Inline	assert!(p.iter().any(|p| p.inlines.contains(&Inline::ControlStart(name)) && p.inlines.contains(&Inline::ControlEnd(name)))); (2)
-A	crates/twip/src/docx/origin.rs	earlier_as_read	Rc<[Foreign]>	let same = r.previous.authored_eq(&c.previous) && r.previous_grid == c.previous_grid && r.previous_kept == c.previous_kept;
+A	crates/twip/src/docx/origin.rs	earlier_as_read	Rc<[Foreign]>	&& r.previous_kept == c.previous_kept;
 L	crates/twip/src/docx/origin.rs	same_but_story	Option<Rc<Foreign>>	&& *markup == o.markup
 L	crates/twip/src/docx/origin.rs	same_but_story	Option<Rc<Foreign>>	&& *markup == o.markup (2)
 L	crates/twip/src/docx/origin.rs	same_but_story	Vec<GroupPart>	&& *parts == o.parts
@@ -56,6 +56,9 @@ A	crates/twip/src/docx/write/mod.rs	separator_edits	Option<&Vec<Block>>	(now != 
 A	crates/twip/src/docx/write/mod.rs	table_xml	Option<Rc<TableChange>>	if a.change != t.change {
 A	crates/twip/src/docx/write/settings.rs	document_settings	LayoutPolicy	if read.policy != now.policy {
 A	crates/twip/src/docx/write/settings.rs	document_settings	Rc<[Foreign]>	let el = compat_xml(out, w, &now.policy, read.policy.other == now.policy.other)?;
+L	crates/twip/src/docx/write/theme.rs	a_theme_written_over_keeps_what_the_model_does_not_hold	EffectList	assert_ne!(t.effects[0], was.effects[0], "another effect");
+L	crates/twip/src/docx/write/theme.rs	a_theme_written_over_keeps_what_the_model_does_not_hold	Theme	assert_eq!(theme(Some(&out)), t, "the model's theme");
+A	crates/twip/src/docx/write/theme.rs	list	EffectList	list(fmt, "effectStyleLst", (&was.effects, &t.effects), effect, whole, &mut edits)?;
 A	crates/twip/src/docx/write/theme.rs	theme_part	Theme	if (Rc::ptr_eq(theme, &doc.theme) || **theme == *doc.theme) && *fonts == read {
 none	crates/twip/src/editing/elements.rs	para	Inline	let end = p.inlines[k..].iter().position(|x| *x == Inline::ControlEnd(*c)).map_or(p.inlines.len(), |e| k + e);
 L	crates/twip/src/editing/format.rs	reresolve_stale	TableProps	if props != TableProps::of(t) {
@@ -77,7 +80,7 @@ A	crates/twip/src/editing/revisions/record.rs	split	RunRevisions	if second.mark.
 A	crates/twip/src/editing/revisions/record.rs	text	Inline	Some(m) if m != mid => {
 A	crates/twip/src/editing/revisions/record.rs	undo_and_redo_restore_a_tracked_edit_whatever_tracking_is_now	Vec<Block>	assert_eq!(body(&e), after);
 A	crates/twip/src/editing/revisions/record.rs	undo_and_redo_restore_a_tracked_edit_whatever_tracking_is_now	Vec<Block>	assert_eq!(body(&e), before);
-A	crates/twip/src/editing/revisions/resolve.rs	apply_pick	Rc<[Foreign]>	let earlier = (!accept && (c.previous_grid != (s.line_grid, s.rtl_gutter) || c.previous_kept != s.kept)).then(|| {
+A	crates/twip/src/editing/revisions/resolve.rs	apply_pick	Rc<[Foreign]>	let differs = c.previous_grid != (s.line_grid, s.rtl_gutter) || c.previous_chars != s.char_grid || c.previous_kept != s.kept;
 A	crates/twip/src/editing/revisions/resolve.rs	apply_pick	Vec<Inline>	if inlines != p.inlines {
 A	crates/twip/src/editing/revisions/resolve.rs	table_plan	Vec<Row>	let changed = rows != t.rows;
 A	crates/twip/src/editing/shapes.rs	dragged_inline	Option<&Picture>	if d.picture.as_deref() != Some(p) {
@@ -91,6 +94,7 @@ L	crates/twip/src/editing/table_format.rs	table_format_blocks	TableProps	let pro
 A	crates/twip/src/editing/table_format.rs	table_format_blocks	Vec<Row>	let rows_changed = rows != t.rows || !same_authored || grid.is_some();
 none	crates/twip/src/editing/tables.rs	unmarked	RunRevisions	if r.rev == RunRevisions::default() { r.clone() } else { Rc::new(RunStyle { rev: RunRevisions::default(), ..(**r).clone() }) }
 L	crates/twip/src/editing/tests/authored.rs	a_built_table_and_page_setup_generate_a_package_that_reads_back_the_same	Table	assert_eq!(bare(first_table(back)), bare(first_table(e.document())), "the table reads back");
+L	crates/twip/src/editing/tests/authored.rs	a_theme_colour_edited_saves_over_the_theme_read	Theme	assert_eq!(*back.theme, *doc.theme, "the theme edited");
 L	crates/twip/src/editing/tests/authored.rs	built_content_controls_generate_a_package_that_reads_back_the_same	Vec<(Inline, Vec<u8>)>	assert_eq!(picture(back.document()), picture(e.document()), "its picture and image");
 L	crates/twip/src/editing/tests/authored.rs	built_pictures_generate_a_package_that_reads_back_the_same	Inline	assert_eq!(bare_object(a), bare_object(b), "the picture reads back");
 L	crates/twip/src/editing/tests/authored.rs	drawings_generate_with_what_they_keep	Vec<(Option<Shape<Origin>>, Vec<[f64; 4]>, String, Vec<Vec<u8>>)>	assert_eq!(drawings(back.document()), held, "the same drawings, but what names the package");
