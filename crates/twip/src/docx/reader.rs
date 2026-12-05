@@ -1,23 +1,40 @@
 //! DOCX package → [`Document`]: resolves styles (STYLE), numbering (LIST) and fields (FIELD) while reading.
 
+use crate::docx::definitions::DefinitionsXml;
+use crate::docx::definitions::TypedDefsXml;
+use crate::docx::origin::{FloatOrigin, FormFieldOrigin, ParagraphOrigin};
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 use std::rc::Rc;
 
 use roxmltree::Node;
 
+use super::char_props::{self, RunDirect};
+use super::definitions::Definitions;
 use super::diagnostics::{Diagnostics, WarningCode};
+use super::drawing::theme::theme_fonts;
 use super::model::*;
-use super::numbering::{Counters, Numbering};
+use super::origin::{ControlSrc, EdgeSource, ParaSrc, xml_origin};
+use super::para_props::{self, ParaDirect};
+use super::para_xml;
 use super::props::*;
-use super::resolve::{ParaResolved, Resolver, div_chain};
 use super::review::{
     AuthorId, CellMarkKind, CellRevisions, Comment, CommentId, FormatChange, GridChange, IdCounter, Identity, MarkKind, ParaChange, People,
-    PreviousProps, Protection, ProtectionKind, RangeKind, RangeMark, RevisionId, RevisionMark, RowRevisions, RunRevisions, SectionChange, ShowMarkup,
-    TableChange, Timestamp,
+    Permission, PreviousProps, Protection, ProtectionKind, RangeEditor, RangeKind, RangeMark, RevisionId, RevisionMark, RowRevisions, RunRevisions,
+    SectionChange, ShowMarkup, TableChange, Timestamp,
 };
-use super::styles::{Region, Styles, ThemeFonts};
+use super::run_xml;
+use super::session::Session;
+use super::table_props::{self, CellDirect, ExceptionsDirect, PreviousDirect, RowDirect, TableDirect};
 use super::xml::*;
+use crate::docx::char_props::RunXml;
+use crate::docx::page_borders::PageBordersXml;
+use crate::docx::para_props::ParaXml;
+use crate::docx::table_props::TableXml;
+use crate::format::CharProps;
+use crate::format::cascade::TableRegion;
+use crate::format::cascade::div_chain;
+use crate::format::counters::Counters;
 
 struct Package {
     zip: zip::ZipArchive<Cursor<Vec<u8>>>,
@@ -86,17 +103,49 @@ fn decode_text(data: &[u8]) -> String {
     }
 }
 
+/// The characters of Windows-1252's bytes 0x80 to 0x9F.
+const HIGH_1252: [char; 32] = [
+    '\u{20AC}', '\u{81}', '\u{201A}', '\u{192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{2C6}', '\u{2030}', '\u{160}', '\u{2039}',
+    '\u{152}', '\u{8D}', '\u{17D}', '\u{8F}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+    '\u{2DC}', '\u{2122}', '\u{161}', '\u{203A}', '\u{153}', '\u{9D}', '\u{17E}', '\u{178}',
+];
+
 /// A Windows-1252 byte as its character.
 fn windows_1252(b: u8) -> char {
-    const HIGH: [char; 32] = [
-        '\u{20AC}', '\u{81}', '\u{201A}', '\u{192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{2C6}', '\u{2030}', '\u{160}', '\u{2039}',
-        '\u{152}', '\u{8D}', '\u{17D}', '\u{8F}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
-        '\u{2DC}', '\u{2122}', '\u{161}', '\u{203A}', '\u{153}', '\u{9D}', '\u{17E}', '\u{178}',
-    ];
     match b {
-        0x80..=0x9F => HIGH[usize::from(b - 0x80)],
+        0x80..=0x9F => HIGH_1252[usize::from(b - 0x80)],
         _ => char::from(b),
     }
+}
+
+/// A character's Windows-1252 byte, when it has one.
+fn to_windows_1252(c: char) -> Option<u8> {
+    match u32::from(c) {
+        n @ (0..=0x7F | 0xA0..=0xFF) => u8::try_from(n).ok(),
+        _ => HIGH_1252.iter().position(|&h| h == c).and_then(|k| u8::try_from(0x80 + k).ok()),
+    }
+}
+
+/// The bytes of an imported part (`w:altChunk`) that reading reads back as `text`, HTML when `html` else plain text:
+/// UTF-8 (behind a byte order mark only when reading needs one), else Windows-1252, else UTF-16, the first that reading
+/// decodes as `text` within what it reads of one ([`MAX_ALT_CHUNK`]); `None` when none is, as text read in
+/// Windows-1252 and grown as UTF-8 can be.
+pub(crate) fn alt_chunk_bytes(text: &str, html: bool) -> Option<Vec<u8>> {
+    let decode = if html { decode_html } else { decode_text };
+    let fits = |b: &[u8]| b.len() <= MAX_ALT_CHUNK && decode(b) == text;
+    if fits(text.as_bytes()) {
+        return Some(text.as_bytes().to_vec());
+    }
+    let bom = [&[0xEF, 0xBB, 0xBF][..], text.as_bytes()].concat();
+    if fits(&bom) {
+        return Some(bom);
+    }
+    let latin: Option<Vec<u8>> = text.chars().map(to_windows_1252).collect();
+    if let Some(b) = latin.filter(|b| fits(b)) {
+        return Some(b);
+    }
+    let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    fits(&utf16).then_some(utf16)
 }
 
 /// What reading a package may decompress in all.
@@ -187,13 +236,18 @@ fn resolve_path(dir: &str, target: &str) -> String {
 }
 
 pub fn read(bytes: &[u8]) -> Result<Document, String> {
+    read_with(bytes, false, now_local()).map(|(doc, _)| doc)
+}
+
+/// As [`read`], with the session reading leaves: what it reported, without the package.
+pub fn read_reported(bytes: &[u8]) -> Result<(Document, Session), String> {
     read_with(bytes, false, now_local())
 }
 
 /// As [`read`], with `DATE`/`TIME` fields and date blocks computed at `now` (seconds since 1970, local time) instead
 /// of the system clock, so the layout is the same on every run.
 pub fn read_at(bytes: &[u8], now: i64) -> Result<Document, String> {
-    read_with(bytes, false, now)
+    read_with(bytes, false, now).map(|(doc, _)| doc)
 }
 
 /// Seconds since 1970, UTC, by the system clock.
@@ -260,10 +314,19 @@ fn native_offset(t: i64) -> i64 {
     days * 86_400 + i64::from(tm.hour) * 3600 + i64::from(tm.min) * 60 + i64::from(tm.sec) - t
 }
 
-/// As [`read`], keeping what saving needs: the package, the main part's XML, where each body paragraph and table came
-/// from ([`Paragraph::src`], [`Table::src`]) and each run's direct formatting ([`RunStyle::direct`]).
-pub fn read_editable(bytes: &[u8]) -> Result<Document, String> {
+/// As [`read`], keeping what saving needs: the package and the main part's XML in the session's source, where each
+/// body paragraph and table came from ([`Paragraph::src`], [`Table::src`]) and each run's direct formatting
+/// ([`RunStyle::direct`]).
+pub fn read_editable(bytes: &[u8]) -> Result<(Document, Session), String> {
     read_with(bytes, true, now_local())
+}
+
+/// Whether `n`'s names mean what they mean at its part's root: it declares and inherits no binding of its own, so
+/// property XML written alike reads alike wherever it is in the part.
+fn binds_as_root(n: Node) -> bool {
+    let root = n.document().root_element();
+    n.namespaces().len() == root.namespaces().len()
+        && n.namespaces().zip(root.namespaces()).all(|(a, b)| std::ptr::eq(a, b) || (a.name() == b.name() && a.uri() == b.uri()))
 }
 
 /// The XML text of an element as written, with the namespaces declared between it and the root declared on it (so it
@@ -271,29 +334,93 @@ pub fn read_editable(bytes: &[u8]) -> Result<Document, String> {
 fn raw(n: Node) -> Rc<str> {
     let text = &n.document().input_text()[n.range()];
     let root = n.document().root_element();
-    if n.namespaces().len() <= root.namespaces().len() {
+    if binds_as_root(n) {
         return text.into();
     }
-    let own = |p: &str| text.split('>').next().is_some_and(|tag| tag.contains(&format!("xmlns:{p}=")));
+    let own = declared_prefixes(text);
     let extra: String = n
         .namespaces()
         .filter(|ns| !root.namespaces().any(|r| r.name() == ns.name() && r.uri() == ns.uri()))
-        .filter_map(|ns| ns.name().filter(|p| !own(p)).map(|p| format!(" xmlns:{p}=\"{}\"", ns.uri().replace('&', "&amp;").replace('"', "&quot;"))))
+        .filter(|ns| !own.contains(&ns.name()))
+        .map(|ns| match ns.name() {
+            Some(p) => format!(" xmlns:{p}=\"{}\"", esc_attr(ns.uri())),
+            // The default namespace, which an ancestor below the root declares.
+            None => format!(" xmlns=\"{}\"", esc_attr(ns.uri())),
+        })
         .collect();
     let at = text.find(|c: char| c.is_whitespace() || c == '>' || c == '/').unwrap_or(text.len());
     format!("{}{extra}{}", &text[..at], &text[at..]).into()
 }
 
-/// The run line numbers draw with: the document defaults and the LineNumber character style.
-pub(crate) fn line_number_run(res: &Resolver) -> super::model::Run {
-    let mut rp = res.styles.doc_rpr.clone();
-    if res.styles.get("LineNumber").is_some() {
-        rp.merge_level(&res.styles.chain_rpr(Some("LineNumber")));
+/// The namespace prefixes an element's start tag declares (`None` for the default namespace), read past quoted values
+/// and the whitespace XML allows around `=`.
+fn declared_prefixes(text: &str) -> Vec<Option<&str>> {
+    let mut out = Vec::new();
+    let mut rest = text.trim_start_matches('<');
+    rest = rest.trim_start_matches(|c: char| !(c.is_whitespace() || c == '>' || c == '/'));
+    loop {
+        rest = rest.trim_start();
+        let name_end = rest.find(|c: char| c.is_whitespace() || c == '=').unwrap_or(rest.len());
+        let (name, after) = rest.split_at(name_end);
+        if name.is_empty() || name.starts_with(['>', '/']) {
+            return out;
+        }
+        let Some(value) = after.trim_start().strip_prefix('=').map(str::trim_start) else {
+            return out;
+        };
+        let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+            return out;
+        };
+        let Some(close) = value[1..].find(quote) else {
+            return out;
+        };
+        if name == "xmlns" {
+            out.push(None);
+        } else if let Some(p) = name.strip_prefix("xmlns:") {
+            out.push(Some(p));
+        }
+        rest = &value[close + 2..];
     }
-    res.run_style(&rp)
 }
 
-fn read_with(bytes: &[u8], editable: bool, now: i64) -> Result<Document, String> {
+fn esc_attr(v: &str) -> String {
+    v.replace('&', "&amp;").replace('"', "&quot;")
+}
+
+/// The break `w:br@type` and `@clear` give.
+fn break_kind(kind: Option<&str>, clear: Option<&str>) -> BreakKind {
+    match (kind, clear) {
+        (Some("page"), _) => BreakKind::Page,
+        (Some("column"), _) => BreakKind::Column,
+        (_, Some("left")) => BreakKind::ClearLeft,
+        (_, Some("right")) => BreakKind::ClearRight,
+        (_, Some("all")) => BreakKind::ClearAll,
+        _ => BreakKind::Line,
+    }
+}
+
+/// The run line numbers draw with: the document defaults and the LineNumber character style.
+pub(crate) fn line_number_run(res: &Definitions) -> super::model::Run {
+    let c = res.cascade();
+    let mut p = c.doc_char().clone();
+    if c.styles.styles.contains_key("LineNumber") {
+        p.merge_level(&run_xml::character_style(res, "LineNumber"));
+    }
+    Rc::new(crate::format::resolve::run_style(&c.env(), &p))
+}
+
+/// A paragraph's run base, typed.
+struct Base {
+    typed: CharProps,
+}
+
+impl Base {
+    fn new(typed: CharProps) -> Base {
+        Base { typed }
+    }
+}
+
+fn read_with(bytes: &[u8], editable: bool, now: i64) -> Result<(Document, Session), String> {
     read_nested(bytes, editable, now, &mut PACKAGE_BUDGET.clone(), 0)
 }
 
@@ -311,13 +438,13 @@ fn read_alt_doc(pkg: &mut Package, target: &str, left: u64, now: i64, depth: u8)
     pkg.budget += rest;
     match doc {
         _ if cost > left => Err("too much to import"),
-        Some(doc) => Ok((Rc::new(doc), cost)),
+        Some((doc, _)) => Ok((Rc::new(doc), cost)),
         None => Err("missing or not a readable document"),
     }
 }
 
 /// [`read_with`] for a package `depth` documents in (a `w:altChunk`'s), its reads taken from `budget`.
-fn read_nested(bytes: &[u8], editable: bool, now: i64, budget: &mut u64, depth: u8) -> Result<Document, String> {
+fn read_nested(bytes: &[u8], editable: bool, now: i64, budget: &mut u64, depth: u8) -> Result<(Document, Session), String> {
     let zip = zip::ZipArchive::new(Cursor::new(bytes.to_vec())).map_err(|e| e.to_string())?;
     let mut pkg = Package { zip, budget: *budget };
     let doc = read_package(bytes, &mut pkg, editable, now, depth);
@@ -325,37 +452,33 @@ fn read_nested(bytes: &[u8], editable: bool, now: i64, budget: &mut u64, depth: 
     doc
 }
 
-fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth: u8) -> Result<Document, String> {
+fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth: u8) -> Result<(Document, Session), String> {
     let root_rels = pkg.rels("");
     let main = root_rels.values().find(|(k, _)| k == "officeDocument").map(|(_, t)| t.clone()).unwrap_or_else(|| "word/document.xml".into());
     let rels = pkg.rels(&main);
     let part_of = |kind: &str| rels.values().find(|(k, _)| k == kind).map(|(_, t)| t.clone());
 
     let theme_xml = part_of("theme").and_then(|p| pkg.read_str(&p));
-    let theme = ThemeFonts::parse(theme_xml.as_deref());
-    let drawing_theme = Rc::new(crate::drawing::theme::Theme::parse(theme_xml.as_deref()));
+    let theme = theme_fonts(theme_xml.as_deref());
+    let drawing_theme = Rc::new(crate::docx::drawing::theme::theme(theme_xml.as_deref()));
+    let read_theme = (drawing_theme.clone(), theme.clone());
     let settings_xml = part_of("settings").and_then(|p| pkg.read_str(&p));
     let settings = read_settings(settings_xml.as_deref());
     let settings_tree = settings_xml.as_deref().and_then(|x| roxmltree::Document::parse(x).ok());
     let settings_root = settings_tree.as_ref().map(|d| d.root_element());
-    let colour_map = crate::drawing::theme::ColourMap::parse(settings_root);
+    let colour_map = crate::docx::drawing::theme::colour_map(settings_root);
     let opening = settings_root.map(opening_view);
     let colours = ThemeColours::new(&drawing_theme, &colour_map);
-    let mut styles = Styles::parse(part_of("styles").and_then(|p| pkg.read_str(&p)).as_deref(), colours);
-    let mut numbering = Numbering::parse(part_of("numbering").and_then(|p| pkg.read_str(&p)).as_deref(), &colours);
-    // The glossary's styles and lists join the document's tables before anything resolves with them.
+    let styles_xml = part_of("styles").and_then(|p| pkg.read_str(&p));
+    let numbering_xml = part_of("numbering").and_then(|p| pkg.read_str(&p));
+    // The glossary's styles and lists join the document's before anything resolves with them.
     let glossary_part = part_of("glossaryDocument");
-    let glossary_map = glossary_part.as_deref().map(|path| {
+    let glossary_xml = glossary_part.as_deref().map(|path| {
         let grels = pkg.rels(path);
         let mut gpart = |kind: &str| grels.values().find(|(k, _)| k == kind).and_then(|(_, t)| pkg.read_str(t));
-        let gstyles = gpart("styles").map_or_else(Styles::default, |x| Styles::parse(Some(&x), colours));
-        let gnumbering = Numbering::parse(gpart("numbering").as_deref(), &colours);
-        super::glossary::merge_tables(&mut styles, &mut numbering, gstyles, gnumbering)
+        (gpart("styles"), gpart("numbering"))
     });
-    styles.compat = settings.compat();
-    styles.word2002_rules = styles.compat == Compat::Legacy && settings.has("useWord2002TableStyleRules");
-    styles.open_type = styles.compat == Compat::Generic || settings.has("enableOpenTypeFeatures");
-    styles.cell_size_rules = styles.compat == Compat::Legacy && !settings.has("overrideTableStyleFontSizeAndJustification");
+    let rules = settings.rules();
     let xml = pkg.read_str(&main).ok_or("no main document part, or one too large or nested too deeply")?;
 
     // New revision, comment and paragraph ids go past every id in the parts read, so ids are seeded before reading.
@@ -378,15 +501,22 @@ fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth
     let people_part = super::comments::people(people_xml.as_deref());
 
     let font_descriptions = part_of("fontTable").and_then(|p| pkg.read_str(&p)).map(|x| super::font_table::parse(&x)).unwrap_or_default();
-    let mut res = Resolver::new(styles, numbering, theme);
-    res.categories = Rc::new(super::font_table::categories(&font_descriptions));
-    res.divisions = Rc::new(read_divs(part_of("webSettings").and_then(|p| pkg.read_str(&p)).as_deref(), &colours));
+    let env = super::definitions::Surroundings {
+        theme,
+        colours,
+        rules,
+        categories: Rc::new(super::font_table::categories(&font_descriptions)),
+        divisions: Rc::new(read_divs(part_of("webSettings").and_then(|p| pkg.read_str(&p)).as_deref(), &colours)),
+    };
+    let glossary = glossary_xml.as_ref().map(|(s, n)| (s.as_deref(), n.as_deref()));
+    let (typed, glossary_map) = super::definitions::TypedDefs::read(styles_xml.as_deref(), numbering_xml.as_deref(), glossary, env);
+    let res = super::definitions::Definitions::new(typed);
     let numbering_part = part_of("numbering");
     let mut r = Reader {
         res,
         settings,
         counters: Counters::default(),
-        images: Vec::new(),
+        images: Resources::default(),
         image_index: HashMap::new(),
         bookmarks: HashMap::new(),
         fields: Vec::new(),
@@ -394,6 +524,7 @@ fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth
         para_count: 0,
         float_order: 0,
         pending_hidden: None,
+        pending_joins: Vec::new(),
         pending_spec: None,
         uncounted: false,
         part: main.clone(),
@@ -401,6 +532,11 @@ fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth
         note_id: 0,
         in_endnotes: false,
         record: false,
+        ruby_runs: false,
+        interned: HashMap::new(),
+        interned_ppr: HashMap::new(),
+        interned_tr: HashMap::new(),
+        interned_tc: HashMap::new(),
         segs: Vec::new(),
         simple: Vec::new(),
         lossy: false,
@@ -424,14 +560,17 @@ fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth
         alt_docs: Vec::new(),
         alt_depth: depth,
         theme: drawing_theme.clone(),
+        story_ids: HashMap::new(),
     };
     // The picture bullets' images, from the numbering part's relationships.
     if let Some(part) = &numbering_part {
         let rels = pkg.rels(part);
-        let wanted: Vec<(i64, String)> = r.res.numbering.pic_bullets.iter().filter_map(|(id, p)| Some((*id, p.rel.clone()?))).collect();
+        let wanted: Vec<(i64, String)> =
+            r.res.cascade().lists.pictures.iter().filter_map(|(id, p)| Some((*id, p.rel.as_deref()?.to_string()))).collect();
+        let mut found = Vec::new();
         for (id, rel) in wanted {
             let Some((_, target)) = rels.get(&rel).cloned() else { continue };
-            let index = match r.image_index.get(&target) {
+            let image = match r.image_index.get(&target) {
                 Some(&i) => i,
                 None => {
                     let Some(data) = pkg.read(&target) else { continue };
@@ -439,15 +578,14 @@ fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth
                         r.diagnostics
                             .warn(WarningCode::PictureBulletUndecodable, Some(part), || format!("{target} isn't an image format the engine draws"));
                     }
-                    r.images.push(data);
-                    r.image_index.insert(target, r.images.len() - 1);
-                    r.images.len() - 1
+                    let image = r.images.add(data);
+                    r.image_index.insert(target, image);
+                    image
                 }
             };
-            if let Some(p) = r.res.numbering.pic_bullets.get_mut(&id) {
-                p.image = Some(index);
-            }
+            found.push((id, image));
         }
+        r.res.set_picture_images(&found);
     }
     for (name, identity) in &people_part {
         if let Some(i) = identity {
@@ -460,38 +598,51 @@ fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth
         let dom = roxmltree::Document::parse(&xml).map_err(|e| e.to_string())?;
         let body = child(dom.root_element(), "body").ok_or("no body")?;
         if let Some(b) = child(dom.root_element(), "background") {
-            doc.page_colour = colours.colour(b, "color", "themeColor", "themeTint", "themeShade");
+            doc.page_colour = colour(&colours, b, "color", "themeColor", "themeTint", "themeShade");
             doc.page_colour_theme = crate::docx::props::theme_ref(b, "themeColor", "themeTint", "themeShade");
             let mut src = DrawingSource { reader: &mut r, pkg: &mut *pkg };
-            doc.page_fill = crate::drawing::vml::background_fill(b, doc.page_colour, &mut |rid| crate::drawing::read::Source::image(&mut src, rid));
+            doc.page_fill =
+                crate::docx::drawing::vml::background_fill(b, doc.page_colour, &mut |rid| crate::docx::drawing::read::Source::image(&mut src, rid));
         }
+        // Header and footer ids in part name order
+        let mut names: Vec<String> = body
+            .descendants()
+            .filter(|n| n.tag_name().namespace() == Some(W) && matches!(n.tag_name().name(), "headerReference" | "footerReference"))
+            .filter_map(|n| r.rels.get(n.attribute((R, "id"))?).map(|(_, t)| t.clone()))
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        r.story_ids.extend(names.into_iter().map(|n| (n, HeaderFooterId::next())));
         r.record = editable;
         doc.sections = r.read_body(body, &mut *pkg);
         shift_connector_text(&mut doc.sections);
         r.record = false;
     }
 
-    // Headers and footers are keyed by part path.
-    let mut wanted: Vec<String> = Vec::new();
+    // Headers and footers, by the part each id names.
+    let named: HashMap<HeaderFooterId, String> = r.story_ids.iter().map(|(n, id)| (*id, n.clone())).collect();
+    let mut wanted: Vec<HeaderFooterId> = Vec::new();
     for s in &doc.sections {
         for p in s.headers.iter().chain(s.footers.iter()).flatten() {
             if !wanted.contains(p) {
-                wanted.push(p.clone());
+                wanted.push(*p);
             }
         }
     }
     // Editable reads keep each header's and footer's XML and where its paragraphs came from, as the body's.
     let mut story_xml = HashMap::new();
-    for path in wanted {
+    for id in &wanted {
+        let Some(path) = named.get(id) else { continue };
         r.record = editable;
-        if let Some(blocks) = r.read_story(&path, &mut *pkg, |root| Some(root)) {
+        if let Some(blocks) = r.read_story(path, &mut *pkg, |root| Some(root)) {
             if editable {
-                story_xml.insert(path.clone(), pkg.read_str(&path).unwrap_or_default());
+                story_xml.insert(*id, pkg.read_str(path).unwrap_or_default());
             }
-            doc.stories.insert(path, blocks);
+            doc.stories.insert(*id, blocks);
         }
         r.record = false;
     }
+    let story_parts: HashMap<HeaderFooterId, String> = wanted.iter().filter_map(|id| Some((*id, named.get(id)?.clone()))).collect();
     let mut note_parts = Vec::new();
     for (kind, tag, map) in [("footnotes", "footnote", &mut doc.footnotes), ("endnotes", "endnote", &mut doc.endnotes)] {
         let Some(path) = part_of(kind) else { continue };
@@ -575,7 +726,7 @@ fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth
     if let (Some(path), Some(map)) = (&glossary_part, glossary_map) {
         // The bodies are read from the part with their style and list ids as the document's tables hold them, and
         // saving maps them back: the model has one set of ids.
-        let xml = pkg.read_str(path).map(|x| map.to_view_xml(&x).into_owned());
+        let xml = pkg.read_str(path).map(|x| super::glossary::to_view_xml(&map, &x).into_owned());
         match xml.as_deref().map(roxmltree::Document::parse) {
             Some(Ok(dom)) => {
                 r.enter_part(path, &mut *pkg);
@@ -584,14 +735,14 @@ fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth
                 r.glossary_comments =
                     Some(ids.iter().flat_map(|d| children(d.root_element(), "comment")).filter_map(|c| int(attr(c, "id"))).collect());
                 r.record = editable;
-                let read = r.read_glossary(dom.root_element(), &mut *pkg);
+                let (read, unread) = r.read_glossary(dom.root_element(), &mut *pkg);
                 r.record = false;
                 r.glossary_comments = None;
                 if editable {
                     let parts = read.iter().map(|(b, range)| (range.clone(), b.body.clone())).collect();
                     glossary_src = Some(GlossarySource { part: path.clone(), xml: xml.clone().unwrap_or_default(), parts });
                 }
-                doc.glossary = Some(Glossary { parts: read.into_iter().map(|(b, _)| b).collect(), map });
+                doc.glossary = Some(Glossary { parts: read.into_iter().map(|(b, _)| b).collect(), map, unread });
             }
             _ => r.diagnostics.warn(WarningCode::GlossaryUnreadable, Some(path), || "the glossary part isn't well-formed XML".into()),
         }
@@ -613,10 +764,7 @@ fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth
         r.record = false;
     }
     doc.line_number_run = Some(line_number_run(&r.res));
-    let mut image_parts = vec![String::new(); r.images.len()];
-    for (part, &i) in &r.image_index {
-        image_parts[i] = part.clone();
-    }
+    let image_parts = r.image_index.iter().map(|(part, &i)| (i, part.clone())).collect();
     doc.images = r.images;
     doc.alt_chunks = std::mem::take(&mut r.alt_chunks);
     doc.controls = std::mem::take(&mut r.controls);
@@ -639,37 +787,40 @@ fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth
     doc.theme = drawing_theme;
     doc.colour_map = colour_map;
     doc.settings = r.settings;
-    if let Some((show, hides_white_space)) = opening {
-        doc.review.markup = Rc::new(super::review::Markup { show, ..Default::default() });
-        doc.hides_white_space = hides_white_space;
+    if let Some((show, hides)) = opening {
+        (doc.settings.revision_view, doc.settings.hides_page_boundaries) = (show, hides);
     }
     doc.people = r.people;
     doc.review_ids = r.ids;
-    doc.diagnostics = r.diagnostics;
-    doc.resolver = Some(Rc::new(r.res));
+    let mut session = Session { diagnostics: r.diagnostics, ..Session::default() };
+    if cfg!(debug_assertions) {
+        r.res.typed();
+    }
+    doc.definitions = Some(Rc::new(r.res));
     doc.font_descriptions = font_descriptions;
     let mut prop = |kind: &str| root_rels.values().find(|(k, _)| k == kind).and_then(|(_, t)| pkg.read_str(t));
     doc.properties =
         super::properties::read(prop("core-properties").as_deref(), prop("extended-properties").as_deref(), prop("custom-properties").as_deref());
-    super::fields::evaluate(&mut doc, now);
+    super::fields::evaluate(&mut doc, None, now);
     super::frames::convert(&mut doc);
     doc.derive_image_sets();
-    let divs = doc.resolver.as_ref().map(|r| r.divisions.clone()).unwrap_or_default();
+    let divs = doc.definitions.as_ref().map(|r| r.cascade().divisions.clone()).unwrap_or_default();
     if !divs.is_empty() {
         doc.sections.iter_mut().for_each(|s| fold_divs(&mut s.blocks, &divs, false));
         doc.stories.values_mut().chain(doc.footnotes.values_mut()).chain(doc.endnotes.values_mut()).for_each(|b| fold_divs(b, &divs, false));
     }
     if editable {
         let blocks = doc.sections.iter().map(|s| s.blocks.clone()).collect();
-        let stories = story_xml.into_iter().map(|(name, x)| (name.clone(), (x, doc.stories[&name].clone()))).collect();
+        let stories = story_xml.into_iter().map(|(id, x)| (id, (x, doc.stories[&id].clone()))).collect();
         let (footnotes, endnotes) = (doc.footnotes.clone(), doc.endnotes.clone());
         let controls = doc.controls.clone();
-        doc.source = Some(Rc::new(Source {
+        session.source = Some(Rc::new(Source {
             package: bytes.to_vec(),
             main,
             xml,
             blocks,
             stories,
+            story_parts,
             image_parts,
             notes: note_parts,
             footnotes,
@@ -678,11 +829,13 @@ fn read_package(bytes: &[u8], pkg: &mut Package, editable: bool, now: i64, depth
             glossary: glossary_src,
             page_background: (doc.page_colour, doc.page_fill.clone()),
             page_theme: doc.page_colour_theme,
+            theme: read_theme,
             separators: doc.separators.clone(),
             separator_defaults,
+            revision_ids: doc.review_ids.read_revisions().to_vec(),
         }));
     }
-    Ok(doc)
+    Ok((doc, session))
 }
 
 fn has_content(p: Node) -> bool {
@@ -764,7 +917,7 @@ fn read_divs(xml: Option<&str>, colours: &ThemeColours) -> HashMap<i64, Division
             let Some(id) = int(attr(d, "id")) else { continue };
             let m = |name: &str| child(d, name).and_then(|e| twips(val(e))).unwrap_or(0.0);
             let bdr = child(d, "divBdr");
-            let b = |name: &str| bdr.and_then(|x| child(x, name)).map(|e| Border::parse(e, colours)).filter(|b| b.visible());
+            let b = |name: &str| bdr.and_then(|x| child(x, name)).map(|e| border(e, colours)).filter(|b| b.visible());
             out.insert(
                 id,
                 Division {
@@ -883,7 +1036,8 @@ fn fold_divs(blocks: &mut [Block], divs: &HashMap<i64, Division>, in_cell: bool)
         reopened.clone()
     };
     let most = |ids: &mut dyn Iterator<Item = &i64>, i: usize| ids.map(|id| divs[id].margins[i]).fold(0.0, f64::max);
-    let width = |b: &Option<Border>| b.as_ref().map_or(0.0, |b| b.width * if &*b.style == "double" { 3.0 } else { 1.0 } + b.space);
+    let width =
+        |b: &Option<Border>| b.as_ref().map_or(0.0, |b| b.width * if b.style == super::props::BorderStyle::Double { 3.0 } else { 1.0 } + b.space);
     let boxes = |chain: &[i64], prev: &[i64], next: &[i64], again: &[i64]| -> Vec<DivBox> {
         (0..chain.len())
             .rev()
@@ -957,7 +1111,7 @@ fn fold_divs(blocks: &mut [Block], divs: &HashMap<i64, Division>, in_cell: bool)
 
 /// What the document shows when it opens: its Show Markup (`w:revisionView`) and whether the white space between
 /// pages is hidden (`w:doNotDisplayPageBoundaries`).
-fn opening_view(root: Node) -> (ShowMarkup, bool) {
+pub(crate) fn opening_view(root: Node) -> (ShowMarkup, bool) {
     let mut show = ShowMarkup::default();
     if let Some(v) = child(root, "revisionView") {
         let on = |name| on_off_str(attr(v, name));
@@ -966,8 +1120,82 @@ fn opening_view(root: Node) -> (ShowMarkup, bool) {
     (show, flag(root, "doNotDisplayPageBoundaries").unwrap_or(false))
 }
 
+/// Turns on the compatibility option `name` (a `w:compat` child, an on/off `w:compatSetting`, or
+/// `useWord2013TrackBottomHyphenation=0` for that setting off); nothing for one no field names.
+pub(crate) fn set_option(p: &mut LayoutPolicy, name: &str) {
+    match name {
+        "adjustLineHeightInTable" => p.adjust_line_height_in_table = true,
+        "alignTablesRowByRow" => p.align_tables_row_by_row = true,
+        "allowHyphenationAtTrackBottom" => p.allow_hyphenation_at_track_bottom = true,
+        "allowSpaceOfSameStyleInTable" => p.allow_space_of_same_style_in_table = true,
+        "allowTextAfterFloatingTableBreak" => p.allow_text_after_floating_table_break = true,
+        "applyBreakingRules" => p.apply_breaking_rules = true,
+        "balanceSingleByteDoubleByteWidth" => p.balance_single_byte_double_byte_width = true,
+        "doNotAutofitConstrainedTables" => p.do_not_autofit_constrained_tables = true,
+        "doNotBreakWrappedTables" => p.do_not_break_wrapped_tables = true,
+        "doNotExpandShiftReturn" => p.do_not_expand_shift_return = true,
+        "doNotSuppressIndentation" => p.do_not_suppress_indentation = true,
+        "doNotUseHTMLParagraphAutoSpacing" => p.do_not_use_html_paragraph_auto_spacing = true,
+        "doNotUseIndentAsNumberingTabStop" => p.do_not_use_indent_as_numbering_tab_stop = true,
+        "doNotVertAlignCellWithSp" => p.do_not_vert_align_cell_with_sp = true,
+        "enableOpenTypeFeatures" => p.enable_open_type_features = true,
+        "footnoteLayoutLikeWW8" => p.footnote_layout_like_ww8 = true,
+        "growAutofit" => p.grow_autofit = true,
+        "layoutRawTableWidth" => p.layout_raw_table_width = true,
+        "mwSmallCaps" => p.mw_small_caps = true,
+        "noColumnBalance" => p.no_column_balance = true,
+        "noExtraLineSpacing" => p.no_extra_line_spacing = true,
+        "noLeading" => p.no_leading = true,
+        "noSpaceRaiseLower" => p.no_space_raise_lower = true,
+        "noTabHangInd" => p.no_tab_hang_ind = true,
+        "overrideTableStyleFontSizeAndJustification" => p.override_table_style_font_size_and_justification = true,
+        "showBreaksInFrames" => p.show_breaks_in_frames = true,
+        "spacingInWholePoints" => p.spacing_in_whole_points = true,
+        "splitPgBreakAndParaMark" => p.split_pg_break_and_para_mark = true,
+        "suppressBottomSpacing" => p.suppress_bottom_spacing = true,
+        "suppressSpBfAfterPgBrk" => p.suppress_sp_bf_after_pg_brk = true,
+        "suppressSpacingAtTopOfPage" => p.suppress_spacing_at_top_of_page = true,
+        "suppressTopSpacing" => p.suppress_top_spacing = true,
+        "suppressTopSpacingWP" => p.suppress_top_spacing_wp = true,
+        "ulTrailSpace" => p.ul_trail_space = true,
+        "useSingleBorderforContiguousCells" => p.use_single_border_for_contiguous_cells = true,
+        "useWord2002TableStyleRules" => p.use_word2002_table_style_rules = true,
+        "useWord97LineBreakRules" => p.use_word97_line_break_rules = true,
+        "wpJustification" => p.wp_justification = true,
+        "useWord2013TrackBottomHyphenation=0" => p.word2013_track_bottom_hyphenation_off = true,
+        _ => {}
+    }
+}
+
+/// A `w:documentProtection`: what it allows, whether it is enforced, its password, and the element as read.
+pub(crate) fn protection(n: Node) -> Protection {
+    Protection {
+        edit: match attr(n, "edit") {
+            Some("readOnly") => ProtectionKind::ReadOnly,
+            Some("comments") => ProtectionKind::Comments,
+            Some("trackedChanges") => ProtectionKind::TrackedChanges,
+            Some("forms") => ProtectionKind::Forms,
+            _ => ProtectionKind::None,
+        },
+        enforced: matches!(attr(n, "enforcement"), Some("1" | "true" | "on")),
+        formatting: matches!(attr(n, "formatting"), Some("1" | "true" | "on")),
+        password: {
+            let a = |k: &str| attr(n, k).map(str::to_string);
+            let algorithm = a("algorithmName").or_else(|| a("cryptAlgorithmSid").map(|s| super::review::algorithm_name(&s).to_string()));
+            let hash = a("hashValue").or_else(|| a("hash"));
+            let salt = a("saltValue").or_else(|| a("salt"));
+            let spin = a("spinCount").or_else(|| a("cryptSpinCount")).and_then(|s| s.parse().ok()).unwrap_or(0);
+            match (algorithm, hash, salt) {
+                (Some(algorithm), Some(hash), Some(salt)) => Some(super::review::Password { algorithm, hash, salt, spin }),
+                _ => None,
+            }
+        },
+        kept: Some(super::foreign::read(n.document().input_text()[n.range()].into(), n.descendants(), false)),
+    }
+}
+
 pub(crate) fn read_settings(xml: Option<&str>) -> Settings {
-    let mut s = Settings { compat_mode: 12, default_tab: 36.0, hyphenation_zone: 18.0, ..Default::default() };
+    let mut s = Settings::built_in();
     let Some(doc) = xml.and_then(|x| roxmltree::Document::parse(x).ok()) else { return s };
     let root = doc.root_element();
     if let Some(t) = child(root, "defaultTabStop").and_then(|n| twips(val(n)))
@@ -1012,37 +1240,27 @@ pub(crate) fn read_settings(xml: Option<&str>) -> Settings {
             s.listed_notes.push(format!("{tag}:{}", attr(n, "id").unwrap_or_default()));
         }
     }
-    s.protection = child(root, "documentProtection").map(|n| Protection {
-        edit: match attr(n, "edit") {
-            Some("readOnly") => ProtectionKind::ReadOnly,
-            Some("comments") => ProtectionKind::Comments,
-            Some("trackedChanges") => ProtectionKind::TrackedChanges,
-            Some("forms") => ProtectionKind::Forms,
-            _ => ProtectionKind::None,
-        },
-        enforced: matches!(attr(n, "enforcement"), Some("1" | "true" | "on")),
-        formatting: matches!(attr(n, "formatting"), Some("1" | "true" | "on")),
-        password: {
-            let a = |k: &str| attr(n, k).map(str::to_string);
-            let algorithm = a("algorithmName").or_else(|| a("cryptAlgorithmSid").map(|s| super::review::algorithm_name(&s).to_string()));
-            let hash = a("hashValue").or_else(|| a("hash"));
-            let salt = a("saltValue").or_else(|| a("salt"));
-            let spin = a("spinCount").or_else(|| a("cryptSpinCount")).and_then(|s| s.parse().ok()).unwrap_or(0);
-            match (algorithm, hash, salt) {
-                (Some(algorithm), Some(hash), Some(salt)) => Some(super::review::Password { algorithm, hash, salt, spin }),
-                _ => None,
-            }
-        },
-        raw: Raw(Some(raw(n))),
-    });
-    s.revision_view_raw = Raw(child(root, "revisionView").map(raw));
+    s.protection = child(root, "documentProtection").map(protection);
+    if let Some(v) = child(root, "revisionView") {
+        (s.hides_markup_area, s.hides_ink) = (!on_off_str(attr(v, "markup")), !on_off_str(attr(v, "inkAnnotations")));
+    }
     if let Some(c) = child(root, "compat") {
+        let mut other = Vec::new();
         for e in c.children().filter(|e| e.is_element()) {
+            // An option no field names, kept as read
+            let held = match attr(e, "name") {
+                _ if !is_w(e, "compatSetting") => is_w(e, e.tag_name().name()) && super::write::held_option(e.tag_name().name()),
+                name => super::write::held_setting(name.unwrap_or("")),
+            };
+            if !held {
+                other.push(super::foreign::read(xml.unwrap_or_default()[e.range()].into(), e.descendants(), false));
+                continue;
+            }
             if is_w(e, "compatSetting") {
                 if attr(e, "name") == Some("compatibilityMode")
                     && let Some(m) = int(attr(e, "val"))
                 {
-                    s.compat_mode = m.min(15);
+                    s.policy.mode = m.min(15);
                 } else if let Some(
                     name @ ("enableOpenTypeFeatures"
                     | "overrideTableStyleFontSizeAndJustification"
@@ -1051,21 +1269,22 @@ pub(crate) fn read_settings(xml: Option<&str>) -> Settings {
                 ) = attr(e, "name")
                     && on_off_str(attr(e, "val"))
                 {
-                    s.compat.insert(name.to_string());
+                    set_option(&mut s.policy, name);
                 } else if attr(e, "name") == Some("useWord2013TrackBottomHyphenation") && !on_off_str(attr(e, "val")) {
-                    s.compat.insert("useWord2013TrackBottomHyphenation=0".to_string());
+                    set_option(&mut s.policy, "useWord2013TrackBottomHyphenation=0");
                 }
             } else if on_off(e) {
-                s.compat.insert(e.tag_name().name().to_string());
+                set_option(&mut s.policy, e.tag_name().name());
             }
         }
+        s.policy.other = other.into();
     }
     s
 }
 
 #[derive(Clone)]
 struct TableCtx {
-    region: Rc<Region>,
+    region: Rc<TableRegion>,
 }
 
 /// An open complex field.
@@ -1089,11 +1308,6 @@ struct OpenField {
     edge: bool,
     /// A legacy form field's data (`w:ffData`): the kind it lays out as, and a drop-down's shown entry.
     form: Option<(FieldKind, Option<String>)>,
-}
-
-/// The main namespace's prefix where `n` is (`w:`, or empty when it is the default namespace).
-fn prefix_of(n: Node) -> String {
-    n.lookup_prefix(W).filter(|p| !p.is_empty()).map_or_else(String::new, |p| format!("{p}:"))
 }
 
 /// The part's bytes from the run holding `from` (where a field's first marker starts) to the end of run `r` (holding
@@ -1139,21 +1353,23 @@ fn form_data(ff: Node) -> Option<(FieldKind, Option<String>)> {
 }
 
 struct Reader {
-    res: Resolver,
+    res: super::definitions::Definitions,
     /// The theme, for the outline widths text boxes take from their style.
     theme: Rc<crate::drawing::theme::Theme>,
     settings: Settings,
     counters: Counters,
-    images: Vec<Vec<u8>>,
-    image_index: HashMap<String, usize>,
+    images: Resources,
+    image_index: HashMap<String, ResourceId>,
     /// Bookmark names by `w:id`, for their ends.
-    bookmarks: HashMap<String, String>,
+    bookmarks: HashMap<String, Rc<str>>,
     fields: Vec<OpenField>,
     /// The paragraph being read (a number unique in the read), and the last number given.
     para_no: u64,
     para_count: u64,
     float_order: usize,
     pending_hidden: Option<Paragraph>,
+    /// The paragraphs the pending join holds so far, as its paragraph's [`Paragraph::joined`] takes them once it ends.
+    pending_joins: Vec<JoinedPart>,
     /// Compat 15: the empty paragraph whose `w:specVanish` mark started the pending join; its alignment and indents
     /// go to the joined paragraph.
     pending_spec: Option<Rc<ParaStyle>>,
@@ -1166,6 +1382,15 @@ struct Reader {
     in_endnotes: bool,
     /// Reading the main body for editing: paragraphs and tables get their sources, runs their direct formatting.
     record: bool,
+    /// Reading a ruby's runs for editing: not mapped, but with their direct formatting.
+    ruby_runs: bool,
+    /// The authored run properties read so far, by the `w:rPr` written: runs written alike share them.
+    interned: HashMap<Rc<str>, RunDirect>,
+    /// The authored paragraph properties read so far, by the `w:pPr` written, likewise.
+    interned_ppr: HashMap<Rc<str>, ParaDirect>,
+    /// Rows' and cells' authored properties by the `w:trPr` and `w:tcPr` they were read from, for elements written alike.
+    interned_tr: HashMap<Rc<str>, RowDirect>,
+    interned_tc: HashMap<Rc<str>, CellDirect>,
     /// The paragraph being read: elements that produced units ([`ParaSrc::segs`]), and whether any can't be mapped.
     segs: Vec<(std::ops::Range<usize>, usize)>,
     /// [`ParaSrc::simple`].
@@ -1204,6 +1429,8 @@ struct Reader {
     alt_docs: Vec<(u64, String, bool)>,
     /// How many `w:altChunk` documents in this package is.
     alt_depth: u8,
+    /// The header and footer parts the sections refer to, by name, with their ids.
+    story_ids: HashMap<String, HeaderFooterId>,
 }
 
 /// Units added to `out` since `before` (its length and last inline's units then): text may grow the last inline.
@@ -1217,14 +1444,17 @@ fn units_mark(out: &[Inline]) -> (usize, usize) {
 }
 
 impl Reader {
-    /// The glossary's building blocks, each with its `w:docPart`'s byte range and its body as read. A part without a
-    /// name or a body is left out (and kept as written), with a warning.
-    fn read_glossary(&mut self, root: Node, pkg: &mut Package) -> Vec<(BuildingBlock, std::ops::Range<usize>)> {
+    /// The glossary's building blocks, each with its `w:docPart`'s byte range and its body as read, and how many it
+    /// leaves out: a part without a name or a body (kept as written), with a warning. A body's `w:sectPr` is kept as
+    /// foreign content.
+    fn read_glossary(&mut self, root: Node, pkg: &mut Package) -> (Vec<(BuildingBlock, std::ops::Range<usize>)>, usize) {
         let mut out: Vec<(BuildingBlock, std::ops::Range<usize>)> = Vec::new();
+        let mut unread = 0;
         for part in child(root, "docParts").into_iter().flat_map(|d| children(d, "docPart")) {
             let (Some((name, category, gallery, guid)), Some(body)) = (super::glossary::part_props(part), child(part, "docPartBody")) else {
                 let at = self.part.clone();
                 self.diagnostics.warn(WarningCode::GlossaryUnreadable, Some(&at), || "a building block without a name or a body".into());
+                unread += 1;
                 continue;
             };
             let mut blocks = self.read_blocks(body, pkg, None);
@@ -1233,27 +1463,44 @@ impl Reader {
                 let at = self.part.clone();
                 self.diagnostics.warn(WarningCode::DuplicateBuildingBlock, Some(&at), || format!("two building blocks named {name}"));
             }
-            let editable = child(body, "sectPr").is_none();
-            out.push((BuildingBlock { name, category, gallery, guid, body: blocks, state: PartState::AsRead, editable }, part.range()));
+            let section =
+                child(body, "sectPr").map(|s| Rc::new(super::foreign::read(s.document().input_text()[s.range()].into(), s.descendants(), false)));
+            let editable = section.is_none();
+            out.push((BuildingBlock { name, category, gallery, guid, body: blocks, state: PartState::AsRead, editable, section }, part.range()));
         }
-        out
+        (out, unread)
     }
 
+    /// Reads `part` from here on. Properties shared by the XML they were written as are shared within a part: another
+    /// part's root may bind the same prefixes to other namespaces.
     fn enter_part(&mut self, part: &str, pkg: &mut Package) {
         self.part = part.to_string();
         self.rels = pkg.rels(part);
+        self.interned.clear();
+        self.interned_ppr.clear();
+        self.interned_tr.clear();
+        self.interned_tc.clear();
     }
 
     fn read_story(&mut self, path: &str, pkg: &mut Package, pick: impl for<'a, 'i> Fn(Node<'a, 'i>) -> Option<Node<'a, 'i>>) -> Option<Vec<Block>> {
         let xml = pkg.read_str(path)?;
         let dom = roxmltree::Document::parse(&xml).ok()?;
         let saved = (self.part.clone(), self.rels.clone());
+        let interned = (
+            std::mem::take(&mut self.interned),
+            std::mem::take(&mut self.interned_ppr),
+            std::mem::take(&mut self.interned_tr),
+            std::mem::take(&mut self.interned_tc),
+        );
         self.enter_part(path, pkg);
-        let root = pick(dom.root_element())?;
-        let mut blocks = self.read_story_blocks(root, pkg);
-        self.close_ranges(&mut blocks);
+        let blocks = pick(dom.root_element()).map(|root| {
+            let mut blocks = self.read_story_blocks(root, pkg);
+            self.close_ranges(&mut blocks);
+            blocks
+        });
         (self.part, self.rels) = saved;
-        Some(blocks)
+        (self.interned, self.interned_ppr, self.interned_tr, self.interned_tc) = interned;
+        blocks
     }
 
     /// The comments part's comments, each body read as blocks, with its author, date and last paragraph's
@@ -1284,7 +1531,7 @@ impl Reader {
                 durable_id: None,
                 parent: None,
                 done: false,
-                extensible: Raw::default(),
+                extensible: None,
             });
         }
         out
@@ -1350,8 +1597,15 @@ impl Reader {
     ) -> Option<Rc<TableChange>> {
         let c = child(e?, name)?;
         let before = c.children().find(|n| n.is_element());
-        let (previous_raw, previous) = (Raw(before.map(raw)), previous(self, before));
-        Some(Rc::new(TableChange { mark: self.mark(c, MarkKind::Format), previous_raw, previous }))
+        let previous_direct = match name {
+            "tblPrChange" => PreviousDirect::Table(before.map_or_else(TableDirect::default, |n| TableDirect::read(TableDirect::parse(n), raw(n)))),
+            "tblPrExChange" => PreviousDirect::Exceptions(
+                before.map_or_else(ExceptionsDirect::default, |n| ExceptionsDirect::read(ExceptionsDirect::parse(n), raw(n))),
+            ),
+            "trPrChange" => PreviousDirect::Row(before.map_or_else(RowDirect::default, |n| RowDirect::read(RowDirect::parse(n), raw(n)))),
+            _ => PreviousDirect::Cell(before.map_or_else(CellDirect::default, |n| CellDirect::read(CellDirect::parse(n), raw(n)))),
+        };
+        Some(Rc::new(TableChange { mark: self.mark(c, MarkKind::Format), previous_direct, previous: previous(self, before) }))
     }
 
     /// A move mark with no move yet, named by the move range of its kind open now; `None` for any other mark.
@@ -1367,30 +1621,27 @@ impl Reader {
     }
 
     /// A run's revisions: the wrappers it is in and its `w:rPrChange` (the previous formatting resolved over `base`).
-    fn run_revisions(&mut self, base: &RunProps, rpr: Option<Node>) -> RunRevisions {
+    fn run_revisions(&mut self, base: &Base, rpr: Option<Node>) -> RunRevisions {
         RunRevisions { ins: self.wrap.ins.clone(), del: self.wrap.del.clone(), fmt: self.format_change(base, rpr) }
     }
 
     /// A paragraph mark's revisions: inserted, deleted or moved (`w:ins`, ... in the mark's `w:rPr`), and its
     /// formatting change.
-    fn mark_revisions(&mut self, base: &RunProps, rpr: Option<Node>) -> RunRevisions {
+    fn mark_revisions(&mut self, base: &Base, rpr: Option<Node>) -> RunRevisions {
         let ins = self.mark_at(rpr, "ins", MarkKind::Insert).or_else(|| self.mark_at(rpr, "moveTo", MarkKind::MoveTo));
         let del = self.mark_at(rpr, "del", MarkKind::Delete).or_else(|| self.mark_at(rpr, "moveFrom", MarkKind::MoveFrom));
         RunRevisions { ins, del, fmt: self.format_change(base, rpr) }
     }
 
-    fn format_change(&mut self, base: &RunProps, rpr: Option<Node>) -> Option<Rc<FormatChange>> {
+    fn format_change(&mut self, base: &Base, rpr: Option<Node>) -> Option<Rc<FormatChange>> {
         let c = child(rpr?, "rPrChange")?;
-        let before = child(c, "rPr");
-        let mut previous = self.run_style(&self.run_props(base, before));
-        if self.record {
-            Rc::make_mut(&mut previous).direct = Raw(before.map(raw));
-        }
-        Some(Rc::new(FormatChange { mark: self.mark(c, MarkKind::Format), previous, previous_raw: Raw(before.map(raw)) }))
+        let direct = self.direct(child(c, "rPr"));
+        let previous = self.typed_run(base, direct, false);
+        Some(Rc::new(FormatChange { mark: self.mark(c, MarkKind::Format), previous }))
     }
 
     /// `run` with the revisions it is read in.
-    fn tracked(&mut self, mut run: Run, base: &RunProps, rpr: Option<Node>) -> Run {
+    fn tracked(&mut self, mut run: Run, base: &Base, rpr: Option<Node>) -> Run {
         let rev = self.run_revisions(base, rpr);
         if !rev.is_empty() {
             Rc::make_mut(&mut run).rev = rev;
@@ -1401,7 +1652,7 @@ impl Reader {
     /// A paragraph's property change (`w:pPrChange`, the previous properties resolved as the paragraph is), and its
     /// list's numbering change (`w:numberingChange`, kept as written). A numbering change alone keeps the
     /// paragraph's properties as the previous ones.
-    fn para_change(&mut self, ppr: Option<Node>, region: Option<&Region>, current: &ParaStyle) -> Option<Rc<ParaChange>> {
+    fn para_change(&mut self, ppr: Option<Node>, region: Option<&TableRegion>, current: &ParaStyle) -> Option<Rc<ParaChange>> {
         let ppr = ppr?;
         let numbering = child(ppr, "numPr").and_then(|n| child(n, "numberingChange"));
         let change = child(ppr, "pPrChange");
@@ -1413,15 +1664,17 @@ impl Reader {
         let before = change.and_then(|c| child(c, "pPr"));
         let previous = match change {
             Some(_) => {
-                let mut s = self.res.paragraph(&ParaProps::parse(before, &self.res.styles.colours), region).style;
-                if self.record {
-                    s.direct = Raw(before.map(raw));
+                let typed = before.map(para_props::parse).unwrap_or_default();
+                let mut s = para_xml::resolve(&self.res, &typed, before.and_then(para_xml::mark_size), region).style;
+                if let Some(b) = before {
+                    s.direct = if self.record { ParaDirect::read(typed, raw(b)) } else { ParaDirect::typed(Rc::new(typed)) };
                 }
                 s
             }
             None => current.clone(),
         };
-        Some(Rc::new(ParaChange { mark, previous: Rc::new(previous), previous_raw: Raw(before.map(raw)), numbering_change: Raw(numbering.map(raw)) }))
+        let numbering_change = numbering.map(|n| Rc::new(super::foreign::read(raw(n), n.descendants(), false)));
+        Some(Rc::new(ParaChange { mark, previous: Rc::new(previous), properties: change.is_some(), numbering_change }))
     }
 
     /// Whether comment `id` exists; a missing one is reported once.
@@ -1452,13 +1705,33 @@ impl Reader {
         }
         let id = attr(e, "id");
         if e.tag_name().name() == "bookmarkEnd" {
-            return id.and_then(|id| self.bookmarks.get(id)).map(|name| Inline::Bookmark(format!("/{name}")));
+            return id.and_then(|id| self.bookmarks.get(id)).map(|name| Inline::Range(RangeMark::bookmark_end(name.clone())));
         }
-        let name = attr(e, "name").filter(|n| !n.is_empty() && !n.starts_with('/'))?;
+        let name: Rc<str> = attr(e, "name").filter(|n| !n.is_empty() && !n.starts_with('/'))?.into();
         if let Some(id) = id {
-            self.bookmarks.insert(id.to_string(), name.to_string());
+            self.bookmarks.insert(id.to_string(), name.clone());
         }
-        Some(Inline::Bookmark(name.to_string()))
+        Some(Inline::Range(RangeMark::bookmark_start(name)))
+    }
+
+    /// A `w:permStart`'s or `w:permEnd`'s marker (editable reads); one whose id isn't a number is kept as read.
+    fn permission(&mut self, e: Node, out: &mut Vec<Inline>) {
+        if !self.record {
+            return;
+        }
+        let Some(id) = attr(e, "id").and_then(|v| v.trim().parse::<i64>().ok()) else { return self.foreign(e, out) };
+        let start = e.tag_name().name() == "permStart";
+        let editor = match (attr(e, "edGrp"), attr(e, "ed")) {
+            _ if !start => None,
+            (Some(g), _) => Some(RangeEditor::Group(g.to_string())),
+            (None, Some(u)) => Some(RangeEditor::User(u.to_string())),
+            (None, None) => None,
+        };
+        let col = |n| attr(e, n).and_then(|v| v.trim().parse::<u32>().ok());
+        let columns = if start { (col("colFirst"), col("colLast")) } else { (None, None) };
+        let permission = Some(Rc::new(Permission { editor, columns, origin: xml_origin(raw(e)) }));
+        let kind = if start { RangeKind::PermissionStart } else { RangeKind::PermissionEnd };
+        out.push(Inline::Range(RangeMark { kind, id, name: None, permission }));
     }
 
     fn range(&mut self, e: Node) -> Option<RangeMark> {
@@ -1497,7 +1770,7 @@ impl Reader {
                 self.moves.push((kind, n.clone(), id));
             }
             self.open_ranges.push((kind, id));
-            return Some(RangeMark { kind, id, name });
+            return Some(RangeMark { kind, id, name, permission: None });
         }
         // The end of a range whose start was left out goes with it (an orphan's, or a glossary comment's).
         if kind == RangeKind::CommentEnd && (self.orphans.contains(&id) || self.glossary_comments.as_ref().is_some_and(|g| g.contains(&id))) {
@@ -1509,7 +1782,7 @@ impl Reader {
         };
         self.open_ranges.remove(k);
         self.moves.retain(|m| (m.0, m.2) != (start, id));
-        Some(RangeMark { kind, id, name: None })
+        Some(RangeMark { kind, id, name: None, permission: None })
     }
 
     /// The end of a story: range starts it never ended are reported and taken out of its blocks.
@@ -1549,7 +1822,7 @@ impl Reader {
             Some(s) => self.read_sect(s),
             None => self.default_sect(),
         };
-        if let Some(p) = self.pending_hidden.take() {
+        if let Some(p) = self.take_hidden() {
             blocks.push(Block::Para(p));
         }
         let at = last.map_or_else(|| story_end(body), |s| s.range().start..s.range().start);
@@ -1564,26 +1837,39 @@ impl Reader {
         sections
     }
 
+    /// The paragraph whose vanished mark is pending with nothing after it to join: its own mark the last of its joins.
+    fn take_hidden(&mut self) -> Option<Paragraph> {
+        let mut p = self.pending_hidden.take()?;
+        if let Some(last) = self.pending_joins.last_mut() {
+            last.own = true;
+        }
+        p.joined = crate::docx::joins(std::mem::take(&mut self.pending_joins));
+        Some(p)
+    }
+
     /// A story that doesn't end with a paragraph (empty, or ending with a table) ends with an empty one, its source
     /// `at` ([`ParaSrc::closing`]).
     fn close_story(&mut self, blocks: &mut Vec<Block>, at: std::ops::Range<usize>) {
         if matches!(blocks.last(), Some(Block::Para(_))) {
             return;
         }
-        let r = self.res.paragraph(&ParaProps::default(), None);
-        let mark = self.run_style(&self.run_props(&r.base, None));
-        let src = self
-            .record
-            .then(|| Rc::new(ParaSrc { ranges: vec![at], segs: Vec::new(), simple: Vec::new(), lossy: false, closing: true, joined: Vec::new() }));
+        let r = para_xml::resolve(&self.res, &Default::default(), None, None);
+        let mark = self.typed_run(&Base::new(r.base), RunDirect::default(), false);
+        let origin = if self.record {
+            Origin::new(ParaSrc { ranges: vec![at], segs: Vec::new(), simple: Vec::new(), lossy: false, closing: true })
+        } else {
+            Origin::NONE
+        };
         blocks.push(Block::Para(Paragraph {
             style: Rc::new(r.style),
             mark,
             list: None,
             inlines: Vec::new(),
-            src,
+            origin,
             id: next_para_id(),
             div: None,
             controls: Vec::new(),
+            joined: crate::docx::no_joins(),
         }));
     }
 
@@ -1591,7 +1877,7 @@ impl Reader {
     /// without a final paragraph closed again where the last went ([`Reader::close_story`]).
     fn drop_paras(&mut self, blocks: &mut Vec<Block>, ids: &HashSet<u64>, story: bool) {
         let end = match blocks.last() {
-            Some(Block::Para(p)) if ids.contains(&p.id) => Some(p.src.as_ref().and_then(|s| s.ranges.first()).map_or(0..0, |r| r.end..r.end)),
+            Some(Block::Para(p)) if ids.contains(&p.id) => Some(p.src().and_then(|s| s.ranges.first()).map_or(0..0, |r| r.end..r.end)),
             _ => None,
         };
         blocks.retain(|b| !matches!(b, Block::Para(p) if ids.contains(&p.id)));
@@ -1627,7 +1913,7 @@ impl Reader {
 
     fn read_blocks(&mut self, container: Node, pkg: &mut Package, table: Option<&TableCtx>) -> Vec<Block> {
         let mut out: Vec<Block> = self.walk_blocks(container, pkg, table).into_iter().filter_map(|(b, _)| b).collect();
-        if let Some(p) = self.pending_hidden.take() {
+        if let Some(p) = self.take_hidden() {
             out.push(Block::Para(p));
         }
         out
@@ -1652,7 +1938,7 @@ impl Reader {
                 self.uncounted = false;
                 out.push((para.map(Block::Para), sect));
             } else if is_w(n, "tbl") {
-                if let Some(p) = self.pending_hidden.take() {
+                if let Some(p) = self.take_hidden() {
                     out.push((Some(Block::Para(p)), None));
                 }
                 // Tables with nothing between them are one table.
@@ -1720,7 +2006,7 @@ impl Reader {
     #[inline(never)]
     fn alt_chunk<'a, 'i>(&mut self, n: Node<'a, 'i>, pkg: &mut Package, out: &mut Vec<(Option<Block>, Option<Node<'a, 'i>>)>) {
         if let Some(p) = self.alt_chunk_para(n, pkg) {
-            if let Some(h) = self.pending_hidden.take() {
+            if let Some(h) = self.take_hidden() {
                 out.push((Some(Block::Para(h)), None));
             }
             out.push((Some(Block::Para(p)), None));
@@ -1777,13 +2063,25 @@ impl Reader {
             let content = if html { AltContent::Html(text) } else { AltContent::Text(text) };
             self.alt_chunks.push(AltChunk { para: id, content });
         }
-        let r = self.res.paragraph(&ParaProps::default(), None);
-        let mark = self.run_style(&self.run_props(&r.base, None));
+        let r = para_xml::resolve(&self.res, &Default::default(), None, None);
+        let mark = self.typed_run(&Base::new(r.base), RunDirect::default(), false);
         // Written from the model in its place once it holds the content; kept as read while it doesn't.
-        let src = self.record.then(|| {
-            Rc::new(ParaSrc { ranges: vec![n.range()], segs: Vec::new(), simple: Vec::new(), lossy: true, closing: false, joined: Vec::new() })
-        });
-        Some(Paragraph { style: Rc::new(r.style), mark, list: None, inlines: Vec::new(), src, id, div: None, controls: Vec::new() })
+        let origin = if self.record {
+            Origin::new(ParaSrc { ranges: vec![n.range()], segs: Vec::new(), simple: Vec::new(), lossy: true, closing: false })
+        } else {
+            Origin::NONE
+        };
+        Some(Paragraph {
+            style: Rc::new(r.style),
+            mark,
+            list: None,
+            inlines: Vec::new(),
+            origin,
+            id,
+            div: None,
+            controls: Vec::new(),
+            joined: crate::docx::no_joins(),
+        })
     }
 
     /// The documents `w:altChunk`s import ([`Reader::alt_docs`]): each part read once, from this package's budget,
@@ -1844,19 +2142,21 @@ impl Reader {
             pg_fmt: None,
             chapter: None,
             line_numbers: None,
-            v_align: "top".into(),
+            v_align: VerticalAlignment::Top,
             page_borders: None,
-            page_borders_xml: None,
+            page_borders_direct: Default::default(),
             line_grid: None,
+            char_grid: Default::default(),
             notes: Default::default(),
             no_endnote: false,
             text_flow: 0,
             rtl_gutter: false,
             footnote_columns: 0,
             form_protected: true,
+            kept: Default::default(),
             blocks: Vec::new(),
             change: None,
-            read: None,
+            origin: Origin::NONE,
         }
     }
 
@@ -1917,6 +2217,7 @@ impl Reader {
                     _ => 0,
                 };
                 let target = r.attribute((R, "id")).and_then(|id| self.rels.get(id)).map(|(_, t)| t.clone());
+                let target = target.map(|t| *self.story_ids.entry(t).or_insert_with(HeaderFooterId::next));
                 if slot == 0 {
                     sec.headers[idx] = target;
                 } else {
@@ -1941,7 +2242,7 @@ impl Reader {
                 count_by: int(attr(l, "countBy")).unwrap_or(1).max(1),
                 start: int(attr(l, "start")).unwrap_or(0),
                 distance: attr_twips(l, "distance").unwrap_or(0.0),
-                restart: attr(l, "restart").unwrap_or("newPage").to_string(),
+                restart: attr(l, "restart").map_or(LineNumberingRestart::NewPage, super::section::line_numbering_restart),
             });
         }
         for (k, name) in [(0, "footnotePr"), (1, "endnotePr")] {
@@ -1958,61 +2259,157 @@ impl Reader {
         }
         sec.no_endnote = flag(s, "noEndnote").unwrap_or(false);
         if let Some(v) = child(s, "vAlign").and_then(val) {
-            sec.v_align = v.to_string();
+            sec.v_align = super::section::section_v_align(v);
         }
-        if let Some(g) = child(s, "docGrid").filter(|g| matches!(attr(*g, "type"), Some("lines" | "linesAndChars" | "snapToChars"))) {
-            sec.line_grid = Some((int(attr(g, "linePitch")).unwrap_or(0).max(1) * 2048 / 10) as i32);
+        if let Some(g) = child(s, "docGrid") {
+            sec.char_grid = super::section::char_grid(attr(g, "type"), attr(g, "charSpace"));
+            if matches!(attr(g, "type"), Some("lines" | "linesAndChars" | "snapToChars")) {
+                sec.line_grid = Some((int(attr(g, "linePitch")).unwrap_or(0).max(1) * 2048 / 10) as i32);
+            }
         }
         sec.text_flow = child(s, "textDirection").and_then(val).map_or(0, |v| if v == "tbLrV" { 5 } else { crate::docx::model::text_flow(v) });
         if let Some(b) = child(s, "pgBorders") {
-            sec.page_borders_xml = Some(raw(b).to_string());
-            let side = |n| child(b, n).map(|n| Border::parse(n, &self.res.styles.colours));
-            sec.page_borders = Some(Rc::new(PageBorders {
-                top: side("top"),
-                left: side("left"),
-                bottom: side("bottom"),
-                right: side("right"),
-                offset_from_page: attr(b, "offsetFrom") == Some("page"),
-                display: attr(b, "display").unwrap_or("allPages").to_string(),
-                surround_header: !self.settings.borders_do_not_surround_header,
-                surround_footer: !self.settings.borders_do_not_surround_footer,
-                behind_text: attr(b, "zOrder") == Some("back"),
-            }));
+            sec.page_borders_direct = super::page_borders::PageBordersDirect::read(super::page_borders::parse(b), raw(b));
+            let (header, footer) = (!self.settings.borders_do_not_surround_header, !self.settings.borders_do_not_surround_footer);
+            sec.page_borders = Some(Rc::new(super::page_borders::effective(b, &self.res.cascade().colours, header, footer)));
         }
+        let kept: Vec<_> = s
+            .children()
+            .filter(|c| c.is_element() && !super::section::typed(*c))
+            .map(|c| super::foreign::read(raw(c), c.descendants(), false))
+            .collect();
+        sec.kept = kept.into();
+        let mut before = None;
         if let Some(c) = child(s, "sectPrChange") {
             let mark = self.mark(c, MarkKind::Format);
-            let before = child(c, "sectPr");
-            let previous = match before {
-                Some(b) => self.read_sect(b).page(),
-                None => self.default_sect().page(),
+            before = child(c, "sectPr");
+            let earlier = match before {
+                Some(b) => self.read_sect(b),
+                None => self.default_sect(),
             };
-            sec.change = Some(Rc::new(SectionChange { mark, previous, previous_raw: Raw(before.map(raw)) }));
+            sec.change = Some(Rc::new(SectionChange {
+                mark,
+                previous: earlier.page(),
+                previous_grid: (earlier.line_grid, earlier.rtl_gutter),
+                previous_chars: earlier.char_grid,
+                previous_kept: earlier.kept.clone(),
+            }));
         }
         if self.record {
-            sec.read = Some(Rc::new(sec.page()));
+            let change = sec.change.clone().zip(before.map(raw));
+            sec.origin = Origin::new(super::origin::SectionSrc { page: sec.page(), change });
         }
         sec
     }
 
-    /// `run` carrying the `w:rPr` it was read from (editable reads), without change tracking marks: what new runs in
-    /// this formatting are written with.
-    fn with_direct(&self, run: Run, rpr: Option<Node>) -> Run {
-        if !self.record {
-            return run;
-        }
+    /// The authored properties of `rpr` (`props`, read from it), with (editable reads) the `w:rPr` they were read
+    /// from without change tracking marks: what new runs in this formatting are written with.
+    fn direct_of(&mut self, rpr: Option<Node>, props: Option<CharProps>) -> RunDirect {
+        let Some(props) = props else { return RunDirect::default() };
+        let Some(n) = rpr.filter(|_| self.record) else { return RunDirect::typed(Some(Rc::new(props))) };
         let tracked = |c: &Node| c.is_element() && matches!(c.tag_name().name(), "ins" | "del" | "moveFrom" | "moveTo" | "rPrChange");
-        let direct = rpr.map(|n| {
-            if !n.children().any(|c| tracked(&c)) {
-                return raw(n);
+        if !n.children().any(|c| tracked(&c)) {
+            // Written alike and reading alike: shared
+            let plain = binds_as_root(n);
+            let text = &n.document().input_text()[n.range()];
+            if let Some(d) = self.interned.get(text).filter(|d| plain && d.props().is_some_and(|p| **p == props)) {
+                return d.clone();
             }
-            let text = n.document().input_text();
-            let open = &text[n.range().start..n.first_child().map_or(n.range().end, |c| c.range().start)];
-            let name = open[1..].split(|c: char| c.is_whitespace() || c == '>' || c == '/').next().unwrap_or("w:rPr");
-            let kept: String = n.children().filter(|c| !tracked(c)).map(|c| &text[c.range()]).collect();
-            format!("{}>{kept}</{name}>", open.trim_end_matches('>').trim_end_matches('/')).into()
-        });
-        let mut s = (*run).clone();
-        s.direct = Raw(direct);
+            let x = raw(n);
+            let d = RunDirect::read(props, x.clone());
+            if plain {
+                self.interned.insert(x, d.clone());
+            }
+            return d;
+        }
+        let text = n.document().input_text();
+        let open = &text[n.range().start..n.first_child().map_or(n.range().end, |c| c.range().start)];
+        let name = open[1..].split(|c: char| c.is_whitespace() || c == '>' || c == '/').next().unwrap_or("w:rPr");
+        let kept: String = n.children().filter(|c| !tracked(c)).map(|c| &text[c.range()]).collect();
+        RunDirect::read(props, format!("{}>{kept}</{name}>", open.trim_end_matches('>').trim_end_matches('/')).into())
+    }
+
+    /// The authored properties `ppr` holds, with (editable reads) the `w:pPr` they were read from: paragraphs whose
+    /// `w:pPr` is written alike share them.
+    fn para_direct(&mut self, ppr: Option<Node>) -> ParaDirect {
+        let Some(n) = ppr else { return ParaDirect::default() };
+        let plain = binds_as_root(n);
+        let text = &n.document().input_text()[n.range()];
+        if let Some(d) = self.interned_ppr.get(text).filter(|_| plain && self.record) {
+            return d.clone();
+        }
+        let props = Rc::new(para_props::parse(n));
+        if !self.record {
+            return ParaDirect::typed(props);
+        }
+        let x = raw(n);
+        let d = ParaDirect::shared(props, x.clone());
+        if plain {
+            self.interned_ppr.insert(x, d.clone());
+        }
+        d
+    }
+
+    /// A table's authored properties from its `w:tblPr`, with the element they were read from.
+    fn table_direct(&self, n: Option<Node>) -> TableDirect {
+        n.map_or_else(TableDirect::default, |n| TableDirect::read(TableDirect::parse(n), raw(n)))
+    }
+
+    /// A row's exceptions to its table's properties from its `w:tblPrEx`, with (editable reads) the element they were
+    /// read from.
+    fn exceptions_direct(&self, n: Option<Node>) -> ExceptionsDirect {
+        let Some(n) = n else { return ExceptionsDirect::default() };
+        let props = ExceptionsDirect::parse(n);
+        if self.record { ExceptionsDirect::read(props, raw(n)) } else { ExceptionsDirect::typed(Rc::new(props)) }
+    }
+
+    /// A row's authored properties from its `w:trPr`, with (editable reads) the element they were read from: rows
+    /// whose `w:trPr` is written alike share them.
+    fn row_direct(&mut self, n: Option<Node>) -> RowDirect {
+        let Some(n) = n else { return RowDirect::default() };
+        let plain = binds_as_root(n);
+        let text = &n.document().input_text()[n.range()];
+        if let Some(d) = self.interned_tr.get(text).filter(|_| plain) {
+            return d.clone();
+        }
+        let props = Rc::new(RowDirect::parse(n));
+        let x = raw(n);
+        let d = if self.record { RowDirect::shared(props, x.clone()) } else { RowDirect::typed(props) };
+        if plain {
+            self.interned_tr.insert(x, d.clone());
+        }
+        d
+    }
+
+    /// A cell's authored properties from its `w:tcPr`, with the element they were read from: cells whose `w:tcPr` is
+    /// written alike share them.
+    fn cell_direct(&mut self, n: Option<Node>) -> CellDirect {
+        let Some(n) = n else { return CellDirect::default() };
+        let plain = binds_as_root(n);
+        let text = &n.document().input_text()[n.range()];
+        if let Some(d) = self.interned_tc.get(text).filter(|_| plain) {
+            return d.clone();
+        }
+        let x = raw(n);
+        let d = CellDirect::shared(Rc::new(CellDirect::parse(n)), x.clone());
+        if plain {
+            self.interned_tc.insert(x, d.clone());
+        }
+        d
+    }
+
+    /// The authored properties `rpr` holds.
+    fn direct(&mut self, rpr: Option<Node>) -> RunDirect {
+        self.direct_of(rpr, rpr.map(|n| char_props::parse(n).0))
+    }
+
+    /// A run with authored properties `direct` over `base` (in a table of contents' result when `toc`), without
+    /// revisions; its authored properties kept for editable reads.
+    fn typed_run(&self, base: &Base, direct: RunDirect, toc: bool) -> Run {
+        let mut s = run_xml::resolve(&self.res, &base.typed, direct, toc);
+        if !self.record && !self.ruby_runs {
+            s.direct = RunDirect::default();
+        }
         Rc::new(s)
     }
 
@@ -2020,18 +2417,21 @@ impl Reader {
 
     fn read_paragraph(&mut self, n: Node, pkg: &mut Package, table: Option<&TableCtx>) -> Option<Paragraph> {
         let ppr_node = child(n, "pPr");
-        let direct = ParaProps::parse(ppr_node, &self.res.styles.colours);
-        let ParaResolved { style: mut para_style, base, level, num_id, ilvl, from_style, style_id } =
-            self.res.paragraph(&direct, table.map(|t| &*t.region));
+        let mark_rpr_node = ppr_node.and_then(|p| child(p, "rPr"));
+        let mark_direct = self.direct(mark_rpr_node);
+        let mark_own = mark_direct.props().cloned();
+        let ppr = self.para_direct(ppr_node);
+        let para_xml::Resolved { style: mut para_style, base, level, num_id, ilvl, from_style, style_id } =
+            para_xml::resolve(&self.res, ppr.get(), mark_own.as_ref().and_then(|m| m.size), table.map(|t| &*t.region));
+        let base = Base::new(base);
         if self.record {
-            para_style.direct = Raw(ppr_node.map(raw));
+            para_style.direct = ppr;
         }
         para_style.change = self.para_change(ppr_node, table.map(|t| &*t.region), &para_style);
         let para_style = Rc::new(para_style);
 
-        let mark_rpr_node = ppr_node.and_then(|p| child(p, "rPr"));
-        let mark_props = self.run_props(&base, mark_rpr_node);
-        let mut mark = self.with_direct(self.run_style(&mark_props), mark_rpr_node);
+        let direct = mark_direct;
+        let mut mark = self.typed_run(&base, direct, false);
         let mark_rev = self.mark_revisions(&base, mark_rpr_node);
         if !mark_rev.is_empty() {
             Rc::make_mut(&mut mark).rev = mark_rev;
@@ -2040,12 +2440,11 @@ impl Reader {
         // List label
         let list = match (&level, num_id) {
             (Some(l), Some(id)) => {
-                if !self.uncounted && self.res.label_shows(id, ilvl, from_style, style_id.as_deref()) {
-                    self.counters.next(&self.res.numbering, &self.res.styles, id, ilvl).map(|text| {
-                        let mut lp = mark_props.clone();
-                        lp.merge(&l.rpr);
-                        let picture = self.res.numbering.bullet_image(l);
-                        ListLabel { text, run: self.res.run_style(&lp), jc: l.jc.clone(), suff: l.suff.clone(), picture, legacy: l.legacy }
+                let c = self.res.cascade();
+                if !self.uncounted && c.label_shows(ListId(id), ilvl, from_style, style_id.as_deref()) {
+                    self.counters.next(&c, ListId(id), ilvl).map(|text| {
+                        let under = run_xml::folded(&self.res, &base.typed, mark_own.as_deref(), false);
+                        para_xml::label(&self.res, text, &under, l)
                     })
                 } else {
                     None
@@ -2072,8 +2471,18 @@ impl Reader {
         self.para_no = outer_para;
         let (segs, lossy, simple) =
             (std::mem::replace(&mut self.segs, outer.0), std::mem::replace(&mut self.lossy, outer.1), std::mem::replace(&mut self.simple, outer.2));
-        let src = self.record.then(|| Rc::new(ParaSrc { ranges: vec![n.range()], segs, simple, lossy, closing: false, joined: Vec::new() }));
-        let para = Paragraph { style: para_style, mark: mark.clone(), list, inlines, src, id: next_para_id(), div: None, controls: Vec::new() };
+        let origin = if self.record { Origin::new(ParaSrc { ranges: vec![n.range()], segs, simple, lossy, closing: false }) } else { Origin::NONE };
+        let para = Paragraph {
+            style: para_style,
+            mark: mark.clone(),
+            list,
+            inlines,
+            origin,
+            id: next_para_id(),
+            div: None,
+            controls: Vec::new(),
+            joined: crate::docx::no_joins(),
+        };
 
         let spec = self.pending_spec.take();
         let mut para = match self.pending_hidden.take() {
@@ -2084,28 +2493,35 @@ impl Reader {
             // character (a line starting at a vanished mark is the mark's).
             Some(mut prev) => {
                 let at = prev.inlines.iter().map(Inline::units).sum::<usize>() as u32;
-                let style = super::resolve::joined_style(&prev.style, &para.style, at, spec.as_deref(), self.res.styles.compat == Compat::Legacy);
-                prev.inlines.extend(para.inlines);
-                let src = match (prev.src, para.src) {
-                    (Some(a), Some(b)) => Some(Rc::new(ParaSrc {
+                let style = crate::format::resolve::joined_style(
+                    &prev.style,
+                    &para.style,
+                    at,
+                    spec.as_deref(),
+                    self.res.cascade().rules.compat == Compat::Legacy,
+                );
+                let origin = match (prev.src(), para.src()) {
+                    (Some(a), Some(b)) => Origin::new(ParaSrc {
                         ranges: [a.ranges.clone(), b.ranges.clone()].concat(),
                         segs: [a.segs.clone(), b.segs.clone()].concat(),
                         simple: [a.simple.clone(), b.simple.clone()].concat(),
                         lossy: a.lossy || b.lossy,
                         closing: false,
-                        joined: [a.joined.clone(), b.joined.clone()].concat(),
-                    })),
-                    (a, b) => a.or(b),
+                    }),
+                    _ if prev.origin.is_some() => prev.origin,
+                    _ => para.origin,
                 };
+                prev.inlines.extend(para.inlines);
                 Paragraph {
                     style: Rc::new(style),
                     mark: para.mark,
                     list: prev.list.or(para.list),
                     inlines: prev.inlines,
-                    src,
+                    origin,
                     id: prev.id,
                     div: None,
                     controls: para.controls,
+                    joined: crate::docx::no_joins(),
                 }
             }
             None => para,
@@ -2113,37 +2529,32 @@ impl Reader {
         if mark.hidden {
             let spec_vanish = mark_rpr_node.and_then(|r| child(r, "specVanish")).is_some_and(on_off);
             let empty = para.inlines.iter().map(Inline::units).sum::<usize>() == 0;
-            if spec_vanish && empty && self.res.styles.compat == Compat::Generic {
+            if spec_vanish && empty && self.res.cascade().rules.compat == Compat::Generic {
                 self.pending_spec = Some(spec.unwrap_or_else(|| para.style.clone()));
             }
             let end = para.inlines.iter().map(Inline::units).sum::<usize>() as u32;
-            if let Some(src) = para.src.as_mut().and_then(Rc::get_mut) {
-                src.joined.push(JoinedPart { end, ppr: para.style.direct.clone(), spec_vanish });
+            if self.record {
+                self.pending_joins.push(JoinedPart { end, ppr: para.style.direct.clone(), spec_vanish, own: false });
             }
             para.mark = mark;
             self.pending_hidden = Some(para);
             return None;
         }
+        if !self.pending_joins.is_empty() {
+            para.joined = crate::docx::joins(std::mem::take(&mut self.pending_joins));
+        }
         Some(para)
     }
 
     /// A run's properties over a base: its character style chain (a toggle level), then direct formatting.
-    fn run_props(&self, base: &RunProps, rpr: Option<Node>) -> RunProps {
-        self.res.run_props(base, &RunProps::parse(rpr, &self.res.styles.colours))
-    }
-
-    fn run_style(&self, p: &RunProps) -> Run {
-        self.res.run_style(p)
-    }
-
-    fn read_inlines(&mut self, container: Node, base: &RunProps, pkg: &mut Package, out: &mut Vec<Inline>) {
+    fn read_inlines(&mut self, container: Node, base: &Base, pkg: &mut Package, out: &mut Vec<Inline>) {
         for e in container.children().filter(|c| c.is_element()) {
             if e.tag_name().namespace() == Some(W) {
                 match e.tag_name().name() {
                     "r" => self.read_run(e, base, pkg, out),
                     "br" | "cr" => {
-                        let run = self.direct_run(e, base, &mut RunProps::default());
-                        let kind = if e.tag_name().name() == "br" { BreakKind::of(attr(e, "type"), attr(e, "clear")) } else { BreakKind::Line };
+                        let run = self.direct_run(e, base, None, false);
+                        let kind = if e.tag_name().name() == "br" { break_kind(attr(e, "type"), attr(e, "clear")) } else { BreakKind::Line };
                         out.push(Inline::Break(kind, run));
                     }
                     // In a code too: a field nested in another's code (an `IF`'s operand).
@@ -2191,17 +2602,18 @@ impl Reader {
                     "sdt" => {
                         let Some(c) = child(e, "sdtContent") else { continue };
                         let pr = child(e, "sdtPr");
-                        if pr.is_some_and(|p| p.children().any(|x| is(x, W14, "checkbox"))) {
-                            self.read_checkbox(e, c, pr, base, out);
+                        let id = self.control(e);
+                        if self.controls.get(&id).is_some_and(|k| matches!(k.props.kind, ControlKind::Checkbox { .. })) {
+                            self.read_checkbox(e, id, c, base, out);
                             continue;
                         }
                         let (mark, segs) = (units_mark(out), self.segs.len());
                         // An inline control's content between its markers.
-                        let id = self.control(e);
                         if self.controls.get(&id).is_some_and(|k| k.props.binding.is_some())
                             && let Some(rpr) = pr.and_then(|p| child(p, "rPr"))
                         {
-                            let run = self.with_direct(self.run_style(&self.run_props(base, Some(rpr))), Some(rpr));
+                            let direct = self.direct(Some(rpr));
+                            let run = self.typed_run(base, direct, false);
                             self.bound_runs.insert(id, run);
                         }
                         out.push(Inline::ControlStart(id));
@@ -2218,8 +2630,7 @@ impl Reader {
                     "bookmarkStart" | "bookmarkEnd" => out.extend(self.bookmark(e)),
                     // Properties, read with their element; Word's spelling state, rebuilt by Word.
                     "pPr" | "rPr" | "customXmlPr" | "smartTagPr" | "sdtPr" | "sdtEndPr" | "proofErr" => {}
-                    // Editing permissions: kept until protection reads them.
-                    "permStart" | "permEnd" => self.opaque(e, out),
+                    "permStart" | "permEnd" => self.permission(e, out),
                     _ => self.unsupported(e, out),
                 }
             } else if is(e, MC, "AlternateContent")
@@ -2237,47 +2648,55 @@ impl Reader {
         if self.record {
             for i in added {
                 if let Inline::Picture(p, _) = i {
-                    p.src = Raw(Some(raw(c)));
+                    p.origin = xml_origin(raw(c));
                 }
             }
         }
     }
 
     /// An element between runs the engine doesn't model, kept as read (editable reads).
-    fn opaque(&mut self, e: Node, out: &mut Vec<Inline>) {
+    fn foreign(&mut self, e: Node, out: &mut Vec<Inline>) {
         if self.record {
-            out.push(Inline::Opaque(Rc::new(Opaque { xml: Raw(Some(raw(e))), field: None, src: None, run: None })));
+            let equation = matches!(e.tag_name().name(), "oMath" | "oMathPara");
+            out.push(Inline::Foreign(Rc::new(super::foreign::read(raw(e), e.descendants(), equation))));
         }
     }
 
     /// A run child the engine doesn't model (`w:movie`, an element it doesn't know), kept as a run of its own with the
     /// run's start tag and properties as read: it is written back, moved and pasted with its text (editable reads).
-    fn run_opaque(&mut self, r: Node, c: Node, out: &mut Vec<Inline>) {
+    fn run_foreign(&mut self, r: Node, c: Node, out: &mut Vec<Inline>) {
         if !self.record {
             return;
         }
         let whole = raw(r);
-        let open = &whole[..whole.find('>').map_or(0, |k| k + 1)];
+        let open = &whole[..super::binding::tag_end(&whole).map_or(0, |k| k + 1)];
         let name = &open[1..open.find(|ch: char| ch.is_whitespace() || ch == '>' || ch == '/').unwrap_or(1)];
         let rpr = child(r, "rPr").map_or_else(String::new, |p| raw(p).to_string());
         let xml = format!("{open}{rpr}{}</{name}>", raw(c));
-        out.push(Inline::Opaque(Rc::new(Opaque { xml: Raw(Some(xml.into())), field: None, src: None, run: None })));
+        let nodes = std::iter::once(r).chain(child(r, "rPr").into_iter().flat_map(|p| p.descendants())).chain(c.descendants());
+        out.push(Inline::Foreign(Rc::new(super::foreign::read(xml.into(), nodes, false))));
     }
 
-    /// [`Reader::opaque`], reported as content that isn't drawn.
+    /// [`Reader::foreign`], reported as content that isn't drawn.
     fn unsupported(&mut self, e: Node, out: &mut Vec<Inline>) {
         let name = e.tag_name();
         let prefix = e.lookup_prefix(name.namespace().unwrap_or("")).unwrap_or("");
         self.warn(WarningCode::UnsupportedElement, || format!("{prefix}:{} isn't drawn; it is kept as read", name.name()));
-        self.opaque(e, out);
+        self.foreign(e, out);
     }
 
-    fn read_run(&mut self, r: Node, base: &RunProps, pkg: &mut Package, out: &mut Vec<Inline>) {
-        let mut direct = RunProps::default();
-        for c in r.children().filter(|c| c.is_element()).take_while(|c| is_w(*c, "rPr")) {
-            direct.merge(&RunProps::parse(Some(c), &self.res.styles.colours));
+    fn read_run(&mut self, r: Node, base: &Base, pkg: &mut Package, out: &mut Vec<Inline>) {
+        let mut direct: Option<CharProps> = None;
+        let more = |direct: &mut Option<CharProps>, c: Node| match direct {
+            Some(d) => d.merge(&char_props::parse(c).0),
+            None => *direct = Some(char_props::parse(c).0),
+        };
+        let mut merged = false;
+        for (k, c) in r.children().filter(|c| c.is_element()).take_while(|c| is_w(*c, "rPr")).enumerate() {
+            more(&mut direct, c);
+            merged = k > 0;
         }
-        let mut run = self.direct_run(r, base, &mut direct);
+        let mut run = self.direct_run(r, base, direct.clone(), merged);
         let mut content = false;
         // The child being read and the units before it: what it added becomes a seg when the next one starts.
         let mut prev: Option<(std::ops::Range<usize>, (usize, usize))> = None;
@@ -2291,8 +2710,8 @@ impl Reader {
         for (c, seg) in kids {
             if is_w(c, "rPr") {
                 if content {
-                    direct.merge(&RunProps::parse(Some(c), &self.res.styles.colours));
-                    run = self.direct_run(r, base, &mut direct);
+                    more(&mut direct, c);
+                    run = self.direct_run(r, base, direct.clone(), true);
                 }
                 continue;
             }
@@ -2315,7 +2734,7 @@ impl Reader {
                 continue;
             }
             if c.tag_name().namespace() != Some(W) {
-                self.run_opaque(r, c, out);
+                self.run_foreign(r, c, out);
                 continue;
             }
             let name = c.tag_name().name();
@@ -2341,8 +2760,8 @@ impl Reader {
                         });
                         let (lock, dirty) = (flag("fldLock"), flag("dirty"));
                         let form = child(c, "ffData").filter(|_| self.record).map(|f| {
-                            let data = super::forms::FormData::parse(f);
-                            Rc::new(FormField { xml: Raw(Some(raw(f))), read: data.clone(), data })
+                            let data = super::forms::parse(f);
+                            Rc::new(FormField::read(raw(f), data))
                         });
                         out.push(Inline::FieldBegin {
                             id,
@@ -2374,23 +2793,14 @@ impl Reader {
                         if let (Some(id), Some(f)) = (id, self.fields.pop()) {
                             if !f.spanning {
                                 out.push(Inline::FieldEnd { id, run: run.clone() });
-                                let style = self.run_style(&self.run_props(base, None));
+                                let style = self.typed_run(base, RunDirect::default(), false);
                                 self.close_field(out, f, &run, &style);
                             } else if f.edge && self.record {
-                                let at = marker_runs(r, c, c.range().start);
-                                let xml = match &at {
-                                    Some(at) => Rc::from(&r.document().input_text()[at.clone()]),
-                                    None => {
-                                        self.lossy = true;
-                                        Rc::from(FieldEdge::End.xml(&prefix_of(r)).as_str())
-                                    }
-                                };
-                                out.push(Inline::Opaque(Rc::new(Opaque {
-                                    xml: Raw(Some(xml)),
-                                    field: Some(FieldEdge::End),
-                                    src: at,
-                                    run: Some(run.clone()),
-                                })));
+                                let src = marker_runs(r, c, c.range().start)
+                                    .map(|at| EdgeSource { xml: Rc::from(&r.document().input_text()[at.clone()]), at });
+                                self.lossy |= src.is_none();
+                                let origin = src.map_or(Origin::NONE, Origin::new);
+                                out.push(Inline::FieldEdge { edge: Rc::new(Edge { kind: FieldEdge::End, origin }), run: run.clone() });
                             }
                         }
                     }
@@ -2460,7 +2870,7 @@ impl Reader {
                     out.push(Inline::PTab(PTab { align, margin: attr(c, "relativeTo") != Some("indent"), leader }, run.clone()));
                 }
                 "br" => {
-                    out.push(Inline::Break(BreakKind::of(attr(c, "type"), attr(c, "clear")), run.clone()));
+                    out.push(Inline::Break(break_kind(attr(c, "type"), attr(c, "clear")), run.clone()));
                 }
                 "cr" => out.push(Inline::Break(BreakKind::Line, run.clone())),
                 "noBreakHyphen" => push_text(out, "\u{2011}", &run),
@@ -2518,7 +2928,7 @@ impl Reader {
                 "continuationSeparator" => out.push(Inline::Separator { continuation: true, full: self.in_endnotes, run: run.clone() }),
                 // Word's layout cache and a comment's own mark: never kept.
                 "lastRenderedPageBreak" | "annotationRef" | "instrText" | "delInstrText" => {}
-                _ => self.run_opaque(r, c, out),
+                _ => self.run_foreign(r, c, out),
             }
         }
         if self.record {
@@ -2527,8 +2937,9 @@ impl Reader {
     }
 
     /// A ruby's base and annotation text with their runs, its alignment and raise.
-    fn read_ruby(&mut self, ruby: Node, base: &RunProps, pkg: &mut Package) -> Ruby {
+    fn read_ruby(&mut self, ruby: Node, base: &Base, pkg: &mut Package) -> Ruby {
         let record = std::mem::replace(&mut self.record, false);
+        self.ruby_runs = record;
         let mut text = |name: &str| {
             let mut tmp = Vec::new();
             if let Some(n) = child(ruby, name) {
@@ -2537,7 +2948,7 @@ impl Reader {
             tmp.into_iter().filter_map(|i| if let Inline::Text(t, r) = i { Some((t, r)) } else { None }).collect()
         };
         let (base_text, annotation) = (text("rubyBase"), text("rt"));
-        self.record = record;
+        (self.record, self.ruby_runs) = (record, false);
         let pr = child(ruby, "rubyPr");
         let align = match pr.and_then(|p| child(p, "rubyAlign")).and_then(val) {
             Some("distributeLetter") => 1,
@@ -2549,28 +2960,21 @@ impl Reader {
         };
         let raise = pr.and_then(|p| child(p, "hpsRaise")).and_then(|h| half_points(val(h))).unwrap_or(0.0);
         let size = pr.and_then(|p| child(p, "hps")).and_then(|h| half_points(val(h)));
-        Ruby { base: base_text, text: annotation, align, raise, size, xml: Raw(Some(raw(ruby))) }
+        Ruby { base: base_text, text: annotation, align, raise, size, origin: xml_origin(raw(ruby)) }
     }
 
     /// A checkbox content control (`w14:checkbox`) as one symbol: the character it
     /// shows, in its run's font. The symbol's run is the control's formatting without that font: text typed next to
     /// the checkbox takes it.
-    fn read_checkbox(&mut self, sdt: Node, content: Node, pr: Option<Node>, base: &RunProps, out: &mut Vec<Inline>) {
+    fn read_checkbox(&mut self, sdt: Node, id: ControlId, content: Node, base: &Base, out: &mut Vec<Inline>) {
         let rpr = content.descendants().find(|x| is_w(*x, "r")).and_then(|r| child(r, "rPr"));
-        let props = self.run_props(base, rpr);
-        let shown = self.run_style(&props);
-        let checked = pr
-            .and_then(|p| p.descendants().find(|x| is(*x, W14, "checked")))
-            .and_then(|x| x.attribute((W14, "val")))
-            .is_some_and(|v| v == "1" || v == "true");
-        let state = |name: &str, dflt: char| {
-            pr.and_then(|p| p.descendants().find(|x| is(*x, W14, name)))
-                .and_then(|x| x.attribute((W14, "val")))
-                .and_then(|v| u32::from_str_radix(v, 16).ok())
-                .and_then(char::from_u32)
-                .unwrap_or(dflt)
+        let own = rpr.map(|n| char_props::parse(n).0);
+        let props = run_xml::folded(&self.res, &base.typed, own.as_ref(), false);
+        let shown = crate::format::resolve::run_style(&self.res.cascade().env(), &props);
+        let (on, off, checked) = match self.controls.get(&id).map(|c| &c.props.kind) {
+            Some(&ControlKind::Checkbox { checked, unchecked, value, .. }) => (checked, unchecked, value == Some(true)),
+            _ => ('\u{2612}', '\u{2610}', false),
         };
-        let (on, off) = (state("checkedState", '\u{2612}'), state("uncheckedState", '\u{2610}'));
         // Its face: the text it shows, else its `w:sym` (character and font), else the state it is in.
         let text: String = content.descendants().filter(|d| is_w(*d, "t")).filter_map(|t| t.text()).collect();
         let sym = content.descendants().find(|d| is_w(*d, "sym"));
@@ -2582,28 +2986,24 @@ impl Reader {
             None => shown.h_ansi.clone(),
         };
         let mut plain = props;
-        (plain.ascii, plain.h_ansi, plain.east_asia, plain.cs, plain.hint) =
-            (base.ascii.clone(), base.h_ansi.clone(), base.east_asia.clone(), base.cs.clone(), base.hint.clone());
-        let mut run = (*self.run_style(&plain)).clone();
+        (plain.fonts, plain.hint) = (base.typed.fonts.clone(), base.typed.hint);
+        let mut run = crate::format::resolve::run_style(&self.res.cascade().env(), &plain);
         run.hint_east_asia = shown.hint_east_asia && sym_ch.is_none_or(|_| !text.is_empty());
         if self.record {
             // What new runs in this formatting are written with: the control's `w:rPr` without its `w:rFonts`.
             let other = |n: &Node| n.children().any(|c| c.is_element() && !is_w(c, "rFonts"));
-            run.direct = Raw(rpr.filter(other).map(|n| {
-                let at = n.range().start;
-                let mut s = n.document().input_text()[n.range()].to_string();
-                if let Some(f) = child(n, "rFonts") {
-                    s.replace_range(f.range().start - at..f.range().end - at, "");
+            run.direct = match (rpr.filter(other), own) {
+                (Some(n), Some(own)) => {
+                    let at = n.range().start;
+                    let mut s = n.document().input_text()[n.range()].to_string();
+                    if let Some(f) = child(n, "rFonts") {
+                        s.replace_range(f.range().start - at..f.range().end - at, "");
+                    }
+                    RunDirect::read(char_props::without_fonts(own), s.into())
                 }
-                s.into()
-            }));
+                _ => RunDirect::default(),
+            };
             self.segs.push((sdt.range(), 1));
-        }
-        let id = self.control(sdt);
-        if let Some(c) = self.controls.get_mut(&id) {
-            // The checkbox's face is its `Sym`; written as it was read, or as a new checkbox control.
-            c.props.kind = ControlKind::Checkbox { checked: on, unchecked: off };
-            c.read = Some(c.props.clone());
         }
         let run = self.tracked(Rc::new(run), base, rpr);
         out.push(Inline::Sym { ch, font, run, control: Some(id) });
@@ -2613,8 +3013,11 @@ impl Reader {
     /// the markup around its content.
     fn control(&mut self, n: Node) -> ControlId {
         let xml = n.document().input_text();
-        let (content, props) =
-            if is_w(n, "sdt") { (child(n, "sdtContent"), control_props(child(n, "sdtPr"), xml)) } else { (Some(n), ControlProps::default()) };
+        let (content, props) = if is_w(n, "sdt") {
+            (child(n, "sdtContent"), control_props(child(n, "sdtPr"), xml))
+        } else {
+            (Some(n), ControlProps { custom_xml: Some(Box::new(custom_xml(n))), ..ControlProps::default() })
+        };
         let r = n.range();
         // Everything before the content's children, and everything after them.
         let (open, close, end) = match content {
@@ -2633,7 +3036,8 @@ impl Reader {
             }
         };
         let id = ControlId::next();
-        self.controls.insert(id, Control { read: Some(props.clone()), props, open, close, at: Some((r.start, end)) });
+        let origin = Origin::new(ControlSrc { open, close, read: props.clone(), at: (r.start, end) });
+        self.controls.insert(id, Control { props, origin });
         id
     }
 
@@ -2706,12 +3110,15 @@ impl Reader {
         (address.is_some() || anchor.is_some()).then_some(code)
     }
 
-    fn read_simple_field(&mut self, e: Node, code: String, base: &RunProps, pkg: &mut Package, out: &mut Vec<Inline>) {
+    fn read_simple_field(&mut self, e: Node, code: String, base: &Base, pkg: &mut Package, out: &mut Vec<Inline>) {
         let first = e.children().find(|c| is_w(*c, "r"));
         let rpr = first.and_then(|r| child(r, "rPr"));
-        let run = self.with_direct(self.run_style(&self.run_props(base, rpr)), rpr);
+        let direct = self.direct(rpr);
+        // In a table of contents' result its markers and code are formatted as the result's runs are
+        let toc = self.fields.iter().any(|f| f.toc && f.in_result);
+        let run = self.typed_run(base, direct, toc);
         let run = self.tracked(run, base, rpr);
-        let style = self.run_style(&self.run_props(base, None));
+        let style = self.typed_run(base, RunDirect::default(), toc);
         let (mark, segs) = (units_mark(out), self.segs.len());
         let id = FieldId::next();
         let flag = |a: &str| attr(e, a).is_some_and(|v| v == "1" || v == "true" || v == "on");
@@ -2730,7 +3137,7 @@ impl Reader {
         if !code.is_empty() {
             out.push(Inline::Text(code, run.clone()));
         }
-        out.push(Inline::FieldSep { id, run: self.run_style(&self.run_props(base, None)) });
+        out.push(Inline::FieldSep { id, run: self.typed_run(base, RunDirect::default(), toc) });
         self.fields.push(OpenField {
             id,
             in_result: true,
@@ -2778,16 +3185,11 @@ impl Reader {
         };
         let begin_run = out[begin].run().cloned();
         out.drain(begin..stop);
-        if let Some(edge) = edge {
-            let at = self.fields[first].marker_runs.clone();
-            let xml = match &at {
-                Some(at) => Rc::from(&n.document().input_text()[at.clone()]),
-                None => {
-                    self.lossy = true;
-                    Rc::from(edge.xml(&prefix_of(n)).as_str())
-                }
-            };
-            out.insert(begin, Inline::Opaque(Rc::new(Opaque { xml: Raw(Some(xml)), field: Some(edge), src: at, run: begin_run })));
+        if let (Some(kind), Some(run)) = (edge, begin_run) {
+            let src = self.fields[first].marker_runs.clone().map(|at| EdgeSource { xml: Rc::from(&n.document().input_text()[at.clone()]), at });
+            self.lossy |= src.is_none();
+            let origin = src.map_or(Origin::NONE, Origin::new);
+            out.insert(begin, Inline::FieldEdge { edge: Rc::new(Edge { kind, origin }), run });
             self.fields[first].edge = true;
         }
         for f in &mut self.fields[first..] {
@@ -2808,7 +3210,7 @@ impl Reader {
 
     // ---------------- drawings ----------------
 
-    fn image(&mut self, rid: &str, pkg: &mut Package) -> Option<usize> {
+    fn image(&mut self, rid: &str, pkg: &mut Package) -> Option<ResourceId> {
         let (_, target) = self.rels.get(rid)?.clone();
         if let Some(&i) = self.image_index.get(&target) {
             return Some(i);
@@ -2817,9 +3219,9 @@ impl Reader {
         if super::image::image_type(&data).is_none() {
             self.warn(WarningCode::ImageUndecodable, || format!("{target} isn't an image format the engine draws"));
         }
-        self.images.push(data);
-        self.image_index.insert(target, self.images.len() - 1);
-        Some(self.images.len() - 1)
+        let image = self.images.add(data);
+        self.image_index.insert(target, image);
+        Some(image)
     }
 
     /// A table's rows with the controls wrapping each (outermost first): row-level `w:sdt` and `w:customXml` are
@@ -2862,8 +3264,8 @@ impl Reader {
 
     fn read_pict(&mut self, pict: Node, run: &Run, pkg: &mut Package, out: &mut Vec<Inline>) {
         let mut src = DrawingSource { reader: self, pkg };
-        let mut ctx = crate::drawing::read::Ctx { source: &mut src, unknown_presets: Vec::new() };
-        let Some(v) = crate::drawing::vml::read(pict, &mut ctx) else { return };
+        let mut ctx = crate::docx::drawing::read::Ctx { source: &mut src, unknown_presets: Vec::new() };
+        let Some(v) = crate::docx::drawing::vml::read(pict, &mut ctx) else { return };
         let st = &v.style;
         let mut shape = v.shape;
         shape.xfrm.ext = [crate::drawing::units::Emu((st.w * 12700.0).round() as i64), crate::drawing::units::Emu((st.h * 12700.0).round() as i64)];
@@ -2893,55 +3295,32 @@ impl Reader {
                     effect: [0.0; 4],
                     shape: Some(Box::new(shape)),
                     text,
-                    src: Default::default(),
+                    markup: Some(Rc::new(super::foreign::read(pict.document().input_text()[pict.range()].into(), pict.descendants(), false))),
+                    origin: Origin::NONE,
                 },
                 run.clone(),
             ));
             return;
         }
-        let h_relative = match st.h_relative.as_deref() {
-            Some("margin") => "margin",
-            Some("page") => "page",
-            Some("char") => "character",
-            Some("left-margin-area") => "leftMargin",
-            Some("right-margin-area") => "rightMargin",
-            Some("inner-margin-area") => "insideMargin",
-            Some("outer-margin-area") => "outsideMargin",
-            _ => "column",
-        };
-        let v_relative = match st.v_relative.as_deref() {
-            Some("margin") => "margin",
-            Some("page") => "page",
-            Some("line") => "line",
-            Some("top-margin-area") => "topMargin",
-            Some("bottom-margin-area") => "bottomMargin",
-            Some("inner-margin-area") => "insideMargin",
-            Some("outer-margin-area") => "outsideMargin",
-            _ => "paragraph",
-        };
-        let align = |a: &Option<String>| a.as_deref().filter(|a| *a != "absolute").map(str::to_string);
+        let h_relative = super::anchor::vml_h_relative(st.h_relative.as_deref());
+        let v_relative = super::anchor::vml_v_relative(st.v_relative.as_deref());
         let (wrap, side) = v.wrap.unwrap_or_default();
-        let wrap = match wrap.as_str() {
-            "square" | "tight" | "through" | "topAndBottom" => wrap,
-            _ => "none".into(),
-        };
-        let wrap_text = match side.as_str() {
-            "left" => "left",
-            "right" => "right",
-            "largest" => "largest",
-            _ => "bothSides",
-        };
+        let wrap = super::anchor::wrap(&wrap);
+        let wrap_text = super::anchor::wrap_text(&side);
         // A style length goes to the nearest twip, halves up (the products of decimal points land just below).
         let tw = |v: f64| (v * 20.0 + 0.5 + 1e-7).floor();
         let twips = |v: f64| tw(v) / 20.0;
         let dflt = [0.0, 0.0, 9.0, 9.0];
         let dist = std::array::from_fn(|i| (st.wrap_dist[i].unwrap_or(dflt[i]) * 20.0).round() / 20.0);
         // Compat 15: a VML float is behind the text only without wrapping.
-        let behind = st.z < 0 && (self.res.styles.compat != Compat::Generic || wrap == "none");
-        let poly = v.wrap_coords.filter(|_| matches!(wrap.as_str(), "tight" | "through")).map(|p| Rc::from(super::bounded_polygon(p)));
+        let behind = st.z < 0 && (self.res.cascade().rules.compat != Compat::Generic || wrap == FloatWrap::None);
+        let poly = v.wrap_coords.filter(|_| matches!(wrap, FloatWrap::Tight | FloatWrap::Through)).map(|p| Rc::from(super::bounded_polygon(p)));
         let line = shape.sp().and_then(|s| s.line.as_ref()).or_else(|| shape.pic().and_then(|p| p.line.as_ref()));
         let pen = line.filter(|l| !matches!(l.fill, Some(crate::drawing::paint::Fill::None))).map(|l| l.width.map_or(15.0, |w| w.0 as f64 / 635.0));
-        let (h_align, v_align) = (align(&st.h_align), align(&st.v_align));
+        let (h_align, v_align) = (
+            st.h_align.as_deref().filter(|a| *a != "absolute").map(super::anchor::h_align),
+            st.v_align.as_deref().filter(|a| *a != "absolute").map(super::anchor::v_align),
+        );
         // A line grows the stored box to its pixel bounds, aligned or not. Without one, a shape aligned on one axis
         // grows only at its right and bottom, one aligned on both not at all.
         let aligned = (h_align.is_some(), v_align.is_some());
@@ -2951,8 +3330,10 @@ impl Reader {
         };
         let effect = if pen.is_none() && (aligned.0 || aligned.1) { [0.0, 0.0, effect[2], effect[3]] } else { effect };
         self.float_order += 1;
+        let markup = super::foreign::read(pict.document().input_text()[pict.range()].into(), pict.descendants(), false);
         out.push(Inline::Float(
             Box::new(Float {
+                markup: Some(Rc::new(markup)),
                 id: next_para_id(),
                 w: twips(st.w),
                 auto_w: false,
@@ -2961,14 +3342,14 @@ impl Reader {
                 alt,
                 lock_aspect: false,
                 text_box,
-                h_relative: h_relative.into(),
+                h_relative,
                 h_align,
                 h_offset: twips(st.x),
-                v_relative: v_relative.into(),
+                v_relative,
                 v_align,
                 v_offset: twips(st.y),
                 wrap,
-                wrap_text: wrap_text.into(),
+                wrap_text,
                 dist,
                 effect,
                 poly,
@@ -2979,9 +3360,8 @@ impl Reader {
                 layout_in_cell: v.allow_in_cell,
                 order: self.float_order,
                 z: st.z.unsigned_abs().min(u64::from(u32::MAX)) as u32,
-                src: Some(pict.range()),
+                origin: Float::origin_at(Some(pict.range()), None),
                 locked: false,
-                frame_src: None,
                 in_note: false,
                 parts: Vec::new(),
                 rot_swap: false,
@@ -3017,7 +3397,7 @@ impl Reader {
         let w = extent.and_then(|e| emu(e.attribute("cx"))).unwrap_or(0.0);
         let h = extent.and_then(|e| emu(e.attribute("cy"))).unwrap_or(0.0);
         let blip = item.descendants().find(|n| is(*n, A, "blip"));
-        let image = blip.and_then(crate::drawing::paint::blip_embed).map(str::to_string).and_then(|rid| self.image(&rid, pkg));
+        let image = blip.and_then(crate::docx::drawing::paint::blip_embed).map(str::to_string).and_then(|rid| self.image(&rid, pkg));
         let txbx = item.descendants().find(|n| is_w(*n, "txbxContent"));
         let shape = self.drawing_shape(item, pkg);
         let alt: Rc<str> = item
@@ -3026,7 +3406,7 @@ impl Reader {
             .and_then(|p| p.attribute("descr").filter(|s| !s.is_empty()).or(p.attribute("title")))
             .unwrap_or("")
             .into();
-        let lock_aspect = crate::drawing::read::aspect_locked(item);
+        let lock_aspect = crate::docx::drawing::read::aspect_locked(item);
         if is(item, WP, "inline") {
             let ee = item.children().find(|c| is(*c, WP, "effectExtent"));
             // Negative where a turned picture's bounds are narrower than its box (Word writes a quarter-turned
@@ -3037,22 +3417,26 @@ impl Reader {
             let group = item.descendants().any(|n| n.tag_name().name() == "wgp");
             let text = txbx.filter(|_| !group).map(|t| Box::new(InlineText { id: next_para_id(), text_box: self.text_box(item, t, pkg) }));
             out.push(Inline::Picture(
-                Picture { w, h, image, alt, lock_aspect, effect, shape: Some(Box::new(shape)), text, src: Default::default() },
+                Picture { w, h, image, alt, lock_aspect, effect, shape: Some(Box::new(shape)), text, markup: None, origin: Origin::NONE },
                 run.clone(),
             ));
             return;
         }
         let pos = |name: &str| item.children().find(|c| is(*c, WP, name));
-        let (mut h_rel, h_align, mut h_off) = position(pos("positionH"));
-        let (mut v_rel, v_align, mut v_off) = position(pos("positionV"));
+        let (h_rel, h_align, mut h_off) = position(pos("positionH"));
+        let (v_rel, v_align, mut v_off) = position(pos("positionV"));
+        let mut h_rel = h_rel.map_or(HorizontalRelation::Column, super::anchor::h_relative);
+        // No vertical `relativeFrom` is as an unrecognised one.
+        let mut v_rel = v_rel.map_or(VerticalRelation::Unrecognised, super::anchor::v_relative);
+        let (h_align, v_align) = (h_align.map(super::anchor::h_align), v_align.map(super::anchor::v_align));
         if item.attribute("simplePos").is_some_and(|v| on_off_str(Some(v))) {
             let sp = pos("simplePos");
             let at = |n: &str| sp.and_then(|p| emu(p.attribute(n))).unwrap_or(0.0);
             if h_align.is_none() {
-                (h_rel, h_off) = ("page".into(), at("x"));
+                (h_rel, h_off) = (HorizontalRelation::Page, at("x"));
             }
             if v_align.is_none() {
-                (v_rel, v_off) = ("page".into(), at("y"));
+                (v_rel, v_off) = (VerticalRelation::Page, at("y"));
             }
         }
         let wrap_el = item.children().find(|c| {
@@ -3060,13 +3444,13 @@ impl Reader {
                 && matches!(c.tag_name().name(), "wrapSquare" | "wrapTight" | "wrapThrough" | "wrapTopAndBottom" | "wrapNone")
         });
         let wrap = match wrap_el.map(|w| w.tag_name().name()) {
-            Some("wrapSquare") => "square",
-            Some("wrapTight") => "tight",
-            Some("wrapThrough") => "through",
-            Some("wrapTopAndBottom") => "topAndBottom",
-            _ => "none",
+            Some("wrapSquare") => FloatWrap::Square,
+            Some("wrapTight") => FloatWrap::Tight,
+            Some("wrapThrough") => FloatWrap::Through,
+            Some("wrapTopAndBottom") => FloatWrap::TopAndBottom,
+            _ => FloatWrap::None,
         };
-        let wrap_text = wrap_el.and_then(|w| w.attribute("wrapText")).unwrap_or("bothSides").to_string();
+        let wrap_text = wrap_el.and_then(|w| w.attribute("wrapText")).map_or(WrapText::BothSides, super::anchor::wrap_text);
         let dist = |n: &str| emu(item.attribute(n)).unwrap_or(0.0);
         // Group shape
         let group = item.descendants().find(|n| n.tag_name().name() == "wgp");
@@ -3080,6 +3464,7 @@ impl Reader {
         self.float_order += 1;
         out.push(Inline::Float(
             Box::new(Float {
+                markup: None,
                 id: next_para_id(),
                 w,
                 auto_w: false,
@@ -3094,7 +3479,7 @@ impl Reader {
                 v_relative: v_rel,
                 v_align,
                 v_offset: v_off,
-                wrap: wrap.into(),
+                wrap,
                 wrap_text,
                 dist: [dist("distT"), dist("distB"), dist("distL"), dist("distR")],
                 effect: {
@@ -3105,7 +3490,7 @@ impl Reader {
                 poly_edited: wrap_el
                     .and_then(|w| w.children().find(|c| is(*c, WP, "wrapPolygon")))
                     .is_some_and(|p| p.attribute("edited").is_some_and(|v| on_off_str(Some(v)))),
-                poly: wrap_el.filter(|_| matches!(wrap, "tight" | "through")).and_then(|w| {
+                poly: wrap_el.filter(|_| matches!(wrap, FloatWrap::Tight | FloatWrap::Through)).and_then(|w| {
                     let pts: Vec<(f64, f64)> = w
                         .children()
                         .filter(|c| is(*c, WP, "wrapPolygon"))
@@ -3120,9 +3505,8 @@ impl Reader {
                 layout_in_cell: item.attribute("layoutInCell").map(|v| on_off_str(Some(v))).unwrap_or(true),
                 order: self.float_order,
                 z: item.attribute("relativeHeight").and_then(|v| v.parse().ok()).unwrap_or(0),
-                src: Some(d.range()),
+                origin: Float::origin_at(Some(d.range()), None),
                 locked: item.attribute("locked").is_some_and(|v| on_off_str(Some(v))),
-                frame_src: None,
                 in_note: false,
                 parts,
                 rot_swap: false,
@@ -3146,7 +3530,7 @@ impl Reader {
         ));
         if let Some(Inline::Float(f, _)) = out.last_mut() {
             let deg = f.shape.as_ref().map_or(0.0, |s| s.xfrm.rot.normalized().degrees()) % 180.0;
-            if (45.0..135.0).contains(&deg) && self.settings.compat_mode != 12 {
+            if (45.0..135.0).contains(&deg) && self.settings.policy.mode != 12 {
                 let (w0, h0) = (f.w, f.h);
                 (f.w, f.h) = (h0, w0);
                 if f.h_align.is_none() {
@@ -3162,8 +3546,8 @@ impl Reader {
 
     fn drawing_shape(&mut self, item: Node, pkg: &mut Package) -> crate::drawing::Shape {
         let mut src = DrawingSource { reader: self, pkg };
-        let mut ctx = crate::drawing::read::Ctx { source: &mut src, unknown_presets: Vec::new() };
-        let shape = crate::drawing::read::read(item, &mut ctx);
+        let mut ctx = crate::docx::drawing::read::Ctx { source: &mut src, unknown_presets: Vec::new() };
+        let shape = crate::docx::drawing::read::read(item, &mut ctx);
         for name in ctx.unknown_presets {
             self.warn(WarningCode::UnknownPreset, || format!("preset geometry {name} isn't one the engine draws; it is drawn as a rectangle"));
         }
@@ -3171,19 +3555,13 @@ impl Reader {
     }
 
     /// A run's formatting from its direct properties `direct` over `base` (its first `w:rPr` kept for saving and
-    /// revisions).
-    fn direct_run(&mut self, r: Node, base: &RunProps, direct: &mut RunProps) -> Run {
+    /// revisions; for saving, only when `direct` is not `merged` from several).
+    fn direct_run(&mut self, r: Node, base: &Base, direct: Option<CharProps>, merged: bool) -> Run {
         let toc = self.fields.iter().any(|f| f.toc && f.in_result);
-        if toc && direct.style.as_deref() == Some("Hyperlink") {
-            direct.style = None;
-        }
-        let props = self.res.run_props(base, direct);
-        let run = self.with_direct(self.run_style(&props), child(r, "rPr"));
-        let mut run = self.tracked(run, base, child(r, "rPr"));
-        if toc {
-            Rc::make_mut(&mut run).toc = true;
-        }
-        run
+        let rpr = child(r, "rPr");
+        let direct = if merged { RunDirect::typed(direct.map(Rc::new)) } else { self.direct_of(rpr, direct) };
+        let run = self.typed_run(base, direct, toc);
+        self.tracked(run, base, rpr)
     }
 
     /// A text box's content and box settings: `shape` holds its `bodyPr` and outline, `t` its `w:txbxContent`.
@@ -3213,7 +3591,7 @@ impl Reader {
     }
 
     fn group_parts(&mut self, g: Node, map: &Map, path: &mut crate::drawing::ChildPath, pkg: &mut Package, out: &mut Vec<GroupPart>) {
-        // The children the shape tree keeps, in its order (drawing/read.rs `child`).
+        // The children the shape tree keeps, in its order (docx/drawing/read.rs `child`).
         let kept = |c: &Node| matches!(c.tag_name().name(), "wsp" | "sp" | "cxnSp" | "pic" | "grpSp" | "graphicFrame");
         for (i, c) in g.children().filter(|c| c.is_element()).filter(kept).enumerate() {
             path.push(i as u16);
@@ -3232,7 +3610,7 @@ impl Reader {
                 }
                 "pic" => {
                     if let Some(f) = child_xfrm(c, "spPr") {
-                        let rid = c.descendants().find(|n| is(*n, A, "blip")).and_then(crate::drawing::paint::blip_embed).map(str::to_string);
+                        let rid = c.descendants().find(|n| is(*n, A, "blip")).and_then(crate::docx::drawing::paint::blip_embed).map(str::to_string);
                         let image = rid.and_then(|r| self.image(&r, pkg));
                         out.push(GroupPart { rect: map.rect(&f), image, text_box: None, path: path.clone() });
                     }
@@ -3250,10 +3628,10 @@ impl Reader {
     /// merge).
     fn joins(&self, run: &[Node], m: Node) -> bool {
         let kind = |t: Node| {
-            let direct = TblProps::parse(child(t, "tblPr"), &self.res.styles.colours);
-            let style = self.res.styles.table_style(direct.style.as_deref()).map(str::to_string);
-            let mut tbl = self.res.styles.table_region(style.as_deref(), &[]).tbl.clone();
-            tbl.merge(&direct);
+            let direct = child(t, "tblPr").map(TableDirect::parse).unwrap_or_default();
+            let style = self.res.cascade().table_style(direct.style.as_deref()).map(str::to_string);
+            let tbl =
+                table_props::table_on(&self.res.cascade().table_region(style.as_deref(), &[]).format.table, &direct, &self.res.cascade().colours);
             (tbl.floating, style, tbl.bidi_visual.unwrap_or(false))
         };
         let grids: Vec<Vec<f64>> = run.iter().copied().chain([m]).map(table_grid).collect();
@@ -3265,13 +3643,14 @@ impl Reader {
     /// rows in order.
     fn read_table(&mut self, ts: &[Node], pkg: &mut Package) -> Table {
         let t = ts[0];
-        let direct = TblProps::parse(child(t, "tblPr"), &self.res.styles.colours);
-        let style_id = self.res.styles.table_style(direct.style.as_deref()).map(str::to_string);
-        let style_region = self.res.styles.table_region(style_id.as_deref(), &[]);
-        let mut tbl = style_region.tbl.clone();
-        tbl.merge(&direct);
+        let colours = self.res.cascade().colours;
+        let held = self.table_direct(child(t, "tblPr"));
+        let direct = held.get().clone();
+        let style_id = self.res.cascade().table_style(direct.style.as_deref()).map(str::to_string);
+        let style_region = self.res.cascade().table_region(style_id.as_deref(), &[]);
+        let mut tbl = table_props::table_on(&style_region.format.table, &direct, &colours);
         // Compat ≤ 14: a floating table at vertical position 0 stands in the flow, whatever it is anchored to.
-        if self.res.styles.compat == Compat::Legacy
+        if self.res.cascade().rules.compat == Compat::Legacy
             && let Some(fp) = tbl.floating.as_mut()
             && fp.y == 0.0
             && fp.y_spec.is_none()
@@ -3285,10 +3664,9 @@ impl Reader {
         // properties without borders leave the table's borders as they are (FX-REVIEW-TABLES and its rejected twin).
         let now = &tbl.borders;
         let change = self.table_change(child(t, "tblPr"), "tblPrChange", |r, before| {
-            let prev = TblProps::parse(before, &r.res.styles.colours);
-            let style_id = r.res.styles.table_style(prev.style.as_deref()).map(str::to_string);
-            let mut tbl = r.res.styles.table_region(style_id.as_deref(), &[]).tbl.clone();
-            tbl.merge(&prev);
+            let prev = before.map(TableDirect::parse).unwrap_or_default();
+            let style_id = r.res.cascade().table_style(prev.style.as_deref()).map(str::to_string);
+            let tbl = table_props::table_on(&r.res.cascade().table_region(style_id.as_deref(), &[]).format.table, &prev, &colours);
             let b = if before.and_then(|n| child(n, "tblBorders")).is_some() { &tbl.borders } else { now };
             Some(PreviousProps::Table {
                 style_id,
@@ -3316,15 +3694,15 @@ impl Reader {
             row_nodes.extend(rows);
         }
         let nrows = row_nodes.len();
+        let mut row_props = Vec::with_capacity(nrows);
+        for (rn, _) in &row_nodes {
+            row_props.push((self.row_direct(child(*rn, "trPr")), self.exceptions_direct(child(*rn, "tblPrEx"))));
+        }
         let row_band = tbl.row_band.unwrap_or(0);
-        let headers = row_nodes
+        let headers = row_props
             .iter()
             .enumerate()
-            .take_while(|(i, (rn, _))| {
-                let mut trp = style_region.tr.clone();
-                trp.merge(&TrProps::parse(child(*rn, "trPr")));
-                trp.header == Some(true) || *i == 0 && look.first_row
-            })
+            .take_while(|(i, (tr, _))| table_props::row_on(&style_region.format.row, tr.get()).header == Some(true) || *i == 0 && look.first_row)
             .count();
         let col_band = tbl.col_band.unwrap_or(0);
         let mut rows = Vec::new();
@@ -3333,16 +3711,16 @@ impl Reader {
         let mut first_row_width: Option<Width> = None;
         let mut first_row_ind: Option<Width> = None;
         let mut left_margins: Vec<i64> = Vec::new();
-        for (ri, (rn, row_controls)) in row_nodes.iter().enumerate() {
-            let mut trp = style_region.tr.clone();
-            trp.merge(&TrProps::parse(child(*rn, "trPr")));
-            let mut ex = TblProps::parse(child(*rn, "tblPrEx"), &self.res.styles.colours);
+        for (ri, ((rn, row_controls), (row_direct, row_ex))) in row_nodes.iter().zip(row_props).enumerate() {
+            let mut trp = table_props::row_on(&style_region.format.row, row_direct.get());
+            let mut ex = table_props::tbl_props(row_ex.get(), &colours);
             // A later table's rows keep its own alignment and cell margins as their exceptions.
             let mut table_shading = None;
             if row_table[ri] > 0 {
-                let own = TblProps::parse(child(ts[row_table[ri]], "tblPr"), &self.res.styles.colours);
+                let own = table_props::tbl_props(&child(ts[row_table[ri]], "tblPr").map(TableDirect::parse).unwrap_or_default(), &colours);
                 // Its own shading over its style's, which joined tables share (Word shows the style's under one without).
-                let shd = own.shd.as_ref().or(style_region.tbl.shd.as_ref());
+                let style_shd = style_region.format.table.shading.as_ref().map(|s| table_props::xml_shd(s, &colours));
+                let shd = own.shd.as_ref().or(style_shd.as_ref());
                 table_shading = Some((shd.and_then(Shd::flat), shd.and_then(Shd::hatch)));
                 let mut later = TblProps { jc: own.jc, margins: own.margins, ..Default::default() };
                 later.merge(&ex);
@@ -3371,14 +3749,16 @@ impl Reader {
             let ncols = cell_nodes.len();
             let mut cells = Vec::new();
             for (ci, (cn, cell_controls)) in cell_nodes.iter().enumerate() {
-                let region = Rc::new(self.res.cell_region(style_id.as_deref(), look, (row_band, col_band), (ri, ci), (nrows, ncols), headers));
+                let region =
+                    Rc::new(self.res.cascade().cell_region(style_id.as_deref(), look, (row_band, col_band), (ri, ci), (nrows, ncols), headers));
                 let tm = &row_tbl.margins;
-                let rev = self.cell_revisions(child(*cn, "tcPr"), &region.tc, tm, unset);
+                let rev = self.cell_revisions(child(*cn, "tcPr"), &region.format.cell, tm, unset);
                 let ctx = TableCtx { region: region.clone() };
+                let direct = self.cell_direct(child(*cn, "tcPr"));
                 let blocks = self.read_blocks(*cn, pkg, Some(&ctx));
-                cells.push(self.cell(*cn, &region.tc, tm, unset, blocks, cell_controls.clone(), rev));
+                cells.push(self.cell(*cn, direct, &region.format.cell, tm, unset, blocks, cell_controls.clone(), rev));
             }
-            rows.push(self.row(*rn, &trp, &ex, &tbl, &row_tbl, &style_region, cells, row_controls.clone()));
+            rows.push(self.row(*rn, (row_direct, row_ex), &trp, &ex, &tbl, &row_tbl, &style_region, cells, row_controls.clone()));
             if let Some(r) = rows.last_mut() {
                 r.table_shading = table_shading;
                 bound_spans(r);
@@ -3397,7 +3777,7 @@ impl Reader {
             let first_of = |k: usize| row_table.iter().position(|&t| t == k);
             let moves: Vec<i64> = (0..ts.len())
                 .map(|k| match (k, first_of(0), first_of(k)) {
-                    (1.., Some(a), Some(b)) if self.res.styles.compat == Compat::Legacy => pull(a) - pull(b) + 5,
+                    (1.., Some(a), Some(b)) if self.res.cascade().rules.compat == Compat::Legacy => pull(a) - pull(b) + 5,
                     _ => 0,
                 })
                 .collect();
@@ -3406,7 +3786,7 @@ impl Reader {
         // Compat ≤ 14: a joined table whose rows' left cell margins differ from the first row's by more than 5 twips
         // has every column edge 5 twips right, but the left edge of the rows with the largest margin.
         let widest = left_margins.iter().copied().max().unwrap_or(0);
-        if ts.len() > 1 && self.res.styles.compat == Compat::Legacy && left_margins.iter().any(|m| (m - left_margins[0]).abs() > 5) {
+        if ts.len() > 1 && self.res.cascade().rules.compat == Compat::Legacy && left_margins.iter().any(|m| (m - left_margins[0]).abs() > 5) {
             for (r, m) in rows.iter_mut().zip(&left_margins) {
                 r.nudge = Some(*m == widest);
             }
@@ -3416,7 +3796,7 @@ impl Reader {
             style_id,
             width: first_row_width.or(tbl.width).unwrap_or(Width::Auto),
             jc: first_row_jc
-                .filter(|_| self.res.styles.compat == Compat::Generic && tbl.floating.is_none())
+                .filter(|_| self.res.cascade().rules.compat == Compat::Generic && tbl.floating.is_none())
                 .or(tbl.jc)
                 .or(row_jc.flatten())
                 .unwrap_or(Jc::Left),
@@ -3440,9 +3820,9 @@ impl Reader {
             bidi_visual: tbl.bidi_visual.unwrap_or(false),
             grid,
             rows,
-            src: self.record.then(|| Rc::new(t.range().start..ts[ts.len() - 1].range().end)),
+            origin: if self.record { Origin::new(t.range().start..ts[ts.len() - 1].range().end) } else { Origin::NONE },
             id: next_para_id(),
-            direct: Raw(child(t, "tblPr").map(|n| Rc::from(&n.document().input_text()[n.range()]))),
+            direct: held,
             controls: Vec::new(),
             change,
             grid_change,
@@ -3452,10 +3832,19 @@ impl Reader {
     /// A table cell: its properties over its style region's `base`, the table's cell margins `tm`, and its content.
     #[allow(clippy::too_many_arguments, reason = "the cell, its properties' context and the content read before it")]
     #[inline(never)]
-    fn cell(&self, cn: Node, base: &TcProps, tm: &Margins, unset: f64, blocks: Vec<Block>, controls: Vec<ControlId>, rev: CellRevisions) -> Cell {
+    fn cell(
+        &self,
+        cn: Node,
+        direct: CellDirect,
+        base: &crate::format::CellProps,
+        tm: &Margins,
+        unset: f64,
+        blocks: Vec<Block>,
+        controls: Vec<ControlId>,
+        rev: CellRevisions,
+    ) -> Cell {
         let tc_pr = child(cn, "tcPr");
-        let mut tcp = base.clone();
-        tcp.merge(&TcProps::parse(tc_pr, &self.res.styles.colours));
+        let tcp = table_props::cell_on(base, direct.get(), &self.res.cascade().colours);
         let mut c = Cell {
             width: tcp.width,
             span: tcp.grid_span.unwrap_or(1).max(1) as usize,
@@ -3471,13 +3860,13 @@ impl Reader {
             shading: None,
             hatch: None,
             margins: [0.0; 4],
-            v_align: String::new(),
+            v_align: VerticalAlignment::Top,
             text_direction: String::new(),
             no_wrap: false,
             fit_text: false,
             hide_mark: tc_pr.and_then(|p| child(p, "hideMark")).is_some_and(|n| !matches!(attr(n, "val"), Some("0" | "false" | "off"))),
             diagonals: None,
-            direct: Raw(tc_pr.map(|n| Rc::from(&n.document().input_text()[n.range()]))),
+            direct,
             blocks,
             controls,
             rev,
@@ -3487,18 +3876,19 @@ impl Reader {
         c
     }
 
-    /// A table row: its properties `trp` and exceptions `ex` over the table's `tbl` (`row_tbl` with the exceptions),
-    /// and its cells.
+    /// A table row: its authored properties and exceptions (`direct`), resolved as `trp` and `ex` over the table's
+    /// `tbl` (`row_tbl` with the exceptions), and its cells.
     #[allow(clippy::too_many_arguments, reason = "the row, the table properties it resolves over and its cells")]
     #[inline(never)]
     fn row(
         &mut self,
         rn: Node,
+        (direct, exceptions): (RowDirect, ExceptionsDirect),
         trp: &TrProps,
         ex: &TblProps,
         tbl: &TblProps,
         row_tbl: &TblProps,
-        style_region: &Region,
+        style_region: &TableRegion,
         cells: Vec<Cell>,
         controls: Vec<ControlId>,
     ) -> Row {
@@ -3507,14 +3897,13 @@ impl Reader {
             ins: self.mark_at(tr_pr, "ins", MarkKind::Insert),
             del: self.mark_at(tr_pr, "del", MarkKind::Delete),
             change: self.table_change(tr_pr, "trPrChange", |_, before| {
-                let mut tr = style_region.tr.clone();
-                tr.merge(&TrProps::parse(before));
+                let tr = table_props::row_on(&style_region.format.row, &before.map(RowDirect::parse).unwrap_or_default());
                 Some(PreviousProps::Row { height: tr.height, cant_split: tr.cant_split.unwrap_or(false), header: tr.header.unwrap_or(false) })
             }),
             ex_change: self.table_change(child(rn, "tblPrEx"), "tblPrExChange", |_, _| None),
         };
         Row {
-            height: trp.height.clone(),
+            height: trp.height,
             cant_split: trp.cant_split.unwrap_or(false),
             header: trp.header.unwrap_or(false),
             grid_before: trp.grid_before.unwrap_or(0).max(0) as usize,
@@ -3547,16 +3936,16 @@ impl Reader {
             }),
             cells,
             controls,
-            direct: Raw(tr_pr.filter(|_| self.record).map(raw)),
-            exceptions: Raw(child(rn, "tblPrEx").filter(|_| self.record).map(raw)),
-            src: self.record.then(|| Rc::new(rn.range())),
+            direct,
+            exceptions,
+            origin: if self.record { Origin::new(rn.range()) } else { Origin::NONE },
             rev,
         }
     }
 
     /// A cell's tracked insertion, deletion or merge (`w:cellIns`, `w:cellDel`, `w:cellMerge`), and its property
     /// change, its earlier properties resolved over `base` (the cell's style region) and the table's cell margins `tm`.
-    fn cell_revisions(&mut self, tc_pr: Option<Node>, base: &TcProps, tm: &Margins, unset: f64) -> CellRevisions {
+    fn cell_revisions(&mut self, tc_pr: Option<Node>, base: &crate::format::CellProps, tm: &Margins, unset: f64) -> CellRevisions {
         let merge = |v: Option<&str>| match v {
             Some("rest") => Some(VMerge::Restart),
             Some("cont") => Some(VMerge::Continue),
@@ -3580,15 +3969,14 @@ impl Reader {
             (self.mark(e, mark_kind), kind)
         });
         let change = self.table_change(tc_pr, "tcPrChange", |r, before| {
-            let mut tcp = base.clone();
-            tcp.merge(&TcProps::parse(before, &r.res.styles.colours));
+            let tcp = table_props::cell_on(base, &before.map(CellDirect::parse).unwrap_or_default(), &r.res.cascade().colours);
             let b = &tcp.borders;
             Some(PreviousProps::Cell {
                 width: tcp.width,
                 borders: [b.top.clone(), b.left.clone(), b.bottom.clone(), b.right.clone()],
                 shading: tcp.shading.flatten(),
                 margins: cell_margins(&tcp, tm, unset),
-                v_align: tcp.v_align.clone().unwrap_or_else(|| "top".into()),
+                v_align: tcp.v_align.unwrap_or(VerticalAlignment::Top),
                 text_direction: tcp.text_direction.clone().unwrap_or_else(|| "lrTb".into()),
                 no_wrap: tcp.no_wrap.unwrap_or(false),
             })
@@ -3690,7 +4078,7 @@ pub(crate) fn style_cell(c: &mut Cell, tcp: &TcProps, tm: &Margins, unset: f64) 
     c.shading = tcp.shading.flatten();
     c.hatch = tcp.shd.as_ref().and_then(Shd::hatch);
     c.margins = cell_margins(tcp, tm, unset);
-    c.v_align = tcp.v_align.clone().unwrap_or_else(|| "top".into());
+    c.v_align = tcp.v_align.unwrap_or(VerticalAlignment::Top);
     c.text_direction = tcp.text_direction.clone().unwrap_or_else(|| "lrTb".into());
     c.no_wrap = tcp.no_wrap.unwrap_or(false);
     c.fit_text = tcp.fit_text.unwrap_or(false);
@@ -3703,10 +4091,10 @@ fn cell_margins(tcp: &TcProps, tm: &Margins, unset: f64) -> [f64; 4] {
     [m(tcp.margins.top, tm.top), side(tcp.margins.left, tm.left), m(tcp.margins.bottom, tm.bottom), side(tcp.margins.right, tm.right)]
 }
 
-fn position(p: Option<Node>) -> (String, Option<String>, f64) {
-    let Some(p) = p else { return ("column".into(), None, 0.0) };
-    let rel = p.attribute("relativeFrom").unwrap_or("column").to_string();
-    let align = p.children().find(|c| is(*c, WP, "align")).and_then(|a| a.text()).map(|s| s.trim().to_string());
+fn position<'a>(p: Option<Node<'a, '_>>) -> (Option<&'a str>, Option<&'a str>, f64) {
+    let Some(p) = p else { return (None, None, 0.0) };
+    let rel = p.attribute("relativeFrom");
+    let align = p.children().find(|c| is(*c, WP, "align")).and_then(|a| a.text()).map(str::trim);
     // F6: offsets are truncated to whole twips.
     let off = p
         .children()
@@ -3733,12 +4121,19 @@ fn sym_ex(ac: Node) -> Option<(char, String)> {
 
 fn push_text(out: &mut Vec<Inline>, t: &str, run: &Run) {
     if let Some(Inline::Text(s, r)) = out.last_mut()
-        && (Rc::ptr_eq(r, run) || (**r == **run && r.direct.0 == run.direct.0))
+        && (Rc::ptr_eq(r, run) || r.same_run(run) && same_context(r, run))
     {
         s.push_str(t);
         return;
     }
     out.push(Inline::Text(t.to_string(), run.clone()));
+}
+
+/// Whether runs `a` and `b` that type alike were read alike: what they keep unmodelled may name namespaces in
+/// attribute values (`xsi:type="p:T"`), which the typed values don't bind.
+fn same_context(a: &Run, b: &Run) -> bool {
+    let foreign = |r: &Run| r.direct.props().is_some_and(|p| p.foreign.is_some());
+    !(foreign(a) || foreign(b)) || a.direct.as_read() == b.direct.as_read()
 }
 
 /// Takes the range markers `gone` names out of `blocks`, text boxes and table cells included.
@@ -3795,6 +4190,53 @@ pub fn is_symbol_font(f: &str) -> bool {
     matches!(f, "Symbol" | "Wingdings" | "Wingdings 2" | "Wingdings 3" | "Webdings")
 }
 
+/// A checkbox control's kind from the first of each of its `w14:` elements under `n`: its states' characters (Word's
+/// boxes when not given) and fonts, and its `w14:checked`.
+fn checkbox_kind(n: Node) -> ControlKind {
+    let el = |name: &str| n.descendants().find(|x| is(*x, W14, name));
+    let state = |name: &str, d: char| {
+        el(name).and_then(|s| s.attribute((W14, "val"))).and_then(|v| u32::from_str_radix(v, 16).ok()).and_then(char::from_u32).unwrap_or(d)
+    };
+    let font = |name: &str| el(name).and_then(|s| s.attribute((W14, "font"))).map(str::to_string);
+    ControlKind::Checkbox {
+        checked: state("checkedState", '\u{2612}'),
+        unchecked: state("uncheckedState", '\u{2610}'),
+        checked_font: font("checkedState"),
+        unchecked_font: font("uncheckedState"),
+        value: el("checked").map(|c| on_off_str(c.attribute((W14, "val")))),
+    }
+}
+
+/// The lock a `w:lock` value names; no lock for one this doesn't know.
+fn lock(v: &str) -> Lock {
+    match v {
+        "sdtLocked" => Lock::ControlLocked,
+        "contentLocked" => Lock::ContentLocked,
+        "sdtContentLocked" => Lock::Both,
+        _ => Lock::None,
+    }
+}
+
+/// The appearance a `w15:appearance` value names; `None` for one this doesn't know.
+pub(super) fn control_appearance(v: &str) -> Option<ControlAppearance> {
+    match v {
+        "boundingBox" => Some(ControlAppearance::BoundingBox),
+        "tags" => Some(ControlAppearance::Tags),
+        "hidden" => Some(ControlAppearance::Hidden),
+        _ => None,
+    }
+}
+
+/// The storage a `w:storeMappedDataAs` value names; `None` for one this doesn't know.
+fn date_storage(v: &str) -> Option<DateStorage> {
+    match v {
+        "text" => Some(DateStorage::Text),
+        "date" => Some(DateStorage::Date),
+        "dateTime" => Some(DateStorage::DateTime),
+        _ => None,
+    }
+}
+
 /// A `w:sdtPr` as [`ControlProps`]: what the editor reads and changes, typed; every
 /// other child kept as its XML.
 fn control_props(pr: Option<Node>, xml: &str) -> ControlProps {
@@ -3804,53 +4246,146 @@ fn control_props(pr: Option<Node>, xml: &str) -> ControlProps {
         return p;
     };
     let mut kind = None;
+    // The bindings the children kept as read use undeclared, each once
+    let mut bindings: Vec<(Rc<str>, Rc<str>)> = Vec::new();
     for c in pr.children().filter(|c| c.is_element()) {
         let raw = || xml[c.range()].to_string();
+        for b in super::foreign::read(xml[c.range()].into(), c.descendants(), false).bindings.iter() {
+            if !bindings.iter().any(|(p, _)| *p == b.0) {
+                bindings.push(b.clone());
+            }
+        }
         let name = c.tag_name().name();
+        // An extension's, kept by its expanded name
+        if let Some(ns) = c.tag_name().namespace().filter(|ns| ![W, W14, W15].contains(ns)) {
+            p.rest.push((format!("{{{ns}}}{name}"), raw()));
+            continue;
+        }
         match name {
             "tag" => p.tag = attr(c, "val").map(str::to_string),
             "alias" => p.alias = attr(c, "val").map(str::to_string),
-            "lock" => p.lock = attr(c, "val").map_or(Lock::None, Lock::parse),
-            "showingPlcHdr" => p.showing_placeholder = attr(c, "val").is_none_or(|v| v != "0" && v != "false"),
-            "placeholder" => p.placeholder = Some(raw()),
-            "dataBinding" => p.binding = Some(raw()),
+            "lock" => p.lock = attr(c, "val").map_or(Lock::None, lock),
+            "showingPlcHdr" => p.showing_placeholder = on_off(c),
+            // The last of each, typed and written as read.
+            "placeholder" => {
+                let part = c.children().find(|d| d.is_element() && d.tag_name().name() == "docPart");
+                p.placeholder = part.and_then(|d| d.attributes().find(|a| a.name() == "val")).map(|a| a.value().to_string());
+                p.rest.push((name.to_string(), raw()));
+            }
+            "dataBinding" => {
+                let a = |n: &str| c.attributes().find(|a| a.name() == n).map(|a| a.value().to_string());
+                p.binding = Some(ControlBinding { xpath: a("xpath"), prefix_mappings: a("prefixMappings"), store_item_id: a("storeItemID") });
+                p.rest.push((name.to_string(), raw()));
+            }
             "text" => {
                 let multi_line = attr(c, "multiLine").is_some_and(|v| v == "1" || v == "true");
                 kind = Some((ControlKind::PlainText { multi_line }, raw()));
             }
             "richText" => kind = Some((ControlKind::RichText, raw())),
             "picture" => kind = Some((ControlKind::Picture, raw())),
-            "checkbox" if c.tag_name().namespace() == Some(W14) => {
-                let state = |name: &str, d: char| {
-                    c.children()
-                        .find(|s| s.tag_name().name() == name)
-                        .and_then(|s| s.attribute((W14, "val")))
-                        .and_then(|v| u32::from_str_radix(v, 16).ok())
-                        .and_then(char::from_u32)
-                        .unwrap_or(d)
-                };
-                let (checked, unchecked) = (state("checkedState", '\u{2612}'), state("uncheckedState", '\u{2610}'));
-                kind = Some((ControlKind::Checkbox { checked, unchecked }, raw()))
-            }
+            "checkbox" if c.tag_name().namespace() == Some(W14) => kind = Some((checkbox_kind(c), raw())),
             "date" => {
-                let format = child(c, "dateFormat").and_then(|f| attr(f, "val")).unwrap_or("").to_string();
-                let lid = child(c, "lid").and_then(|l| attr(l, "val")).map(str::to_string);
-                kind = Some((ControlKind::Date { format, lid }, raw()));
+                let v = |n| child(c, n).and_then(|x| attr(x, "val"));
+                kind = Some((
+                    ControlKind::Date {
+                        format: v("dateFormat").unwrap_or("").to_string(),
+                        lid: v("lid").map(str::to_string),
+                        calendar: v("calendar").map(str::to_string),
+                        storage: v("storeMappedDataAs").and_then(date_storage),
+                        full_date: attr(c, "fullDate").map(str::to_string),
+                    },
+                    self::raw(c).to_string(),
+                ));
             }
-            "dropDownList" | "comboBox" => kind = Some((ControlKind::DropDown, raw())),
+            "dropDownList" | "comboBox" => {
+                p.combo = name == "comboBox";
+                p.items = c
+                    .children()
+                    .filter(|i| is_w(*i, "listItem"))
+                    .map(|i| ListEntry { text: attr(i, "displayText").map(str::to_string), value: attr(i, "value").map(str::to_string) })
+                    .collect();
+                kind = Some((ControlKind::DropDown, raw()));
+            }
             "group" => kind = Some((ControlKind::Group, raw())),
-            "repeatingSection" if c.tag_name().namespace() == Some(W15) => kind = Some((ControlKind::RepeatingSection, raw())),
+            "repeatingSection" if c.tag_name().namespace() == Some(W15) => {
+                let el = |name: &str| c.children().find(|x| is(*x, W15, name));
+                fn val<'a>(x: Node<'a, '_>) -> Option<&'a str> {
+                    x.attributes().find(|a| a.name() == "val").map(|a| a.value())
+                }
+                let title = el("sectionTitle").and_then(val).map(str::to_string);
+                let fixed = el("doNotAllowInsertDeleteSection").is_some_and(|x| on_off_str(val(x)));
+                kind = Some((ControlKind::RepeatingSection { title, fixed }, raw()));
+            }
             "repeatingSectionItem" if c.tag_name().namespace() == Some(W15) => kind = Some((ControlKind::RepeatingItem, raw())),
             // Kinds the editor doesn't know (bibliography, citation, equation, document part galleries, ...).
-            "docPartObj" | "docPartList" | "bibliography" | "citation" | "equation" => kind = Some((ControlKind::Other, raw())),
+            "docPartObj" | "docPartList" | "bibliography" | "citation" | "equation" => {
+                let part = |n| child(c, n).and_then(|x| attr(x, "val")).filter(|v| !v.is_empty()).map(str::to_string);
+                p.kept = Some(match name {
+                    "docPartList" => KeptKind::Gallery { gallery: part("docPartGallery"), category: part("docPartCategory") },
+                    "docPartObj" => KeptKind::BuildingBlock {
+                        gallery: part("docPartGallery"),
+                        category: part("docPartCategory"),
+                        unique: child(c, "docPartUnique").is_some_and(on_off),
+                    },
+                    "citation" => KeptKind::Citation,
+                    "bibliography" => KeptKind::Bibliography,
+                    _ => KeptKind::Equation,
+                });
+                kind = Some((ControlKind::Other, raw()));
+            }
+            "temporary" => {
+                p.temporary = on_off(c);
+                p.rest.push((name.to_string(), raw()));
+            }
+            // The first of each, typed; all kept as read.
+            "appearance" | "color" | "rPr" | "id" => {
+                if !p.rest.iter().any(|(n, _)| n == name) {
+                    let val = c.attributes().find(|a| a.name() == "val").map(|a| a.value());
+                    match name {
+                        "appearance" => p.appearance = val.and_then(control_appearance),
+                        "color" => p.color = Some(val.and_then(|v| u32::from_str_radix(v, 16).ok())),
+                        "rPr" => p.run = Some(ControlRun { props: Rc::new(char_props::parse(c).0), xml: raw().into() }),
+                        _ => p.id = attr(c, "val").and_then(|v| v.trim().parse().ok()),
+                    }
+                }
+                p.rest.push((name.to_string(), raw()));
+            }
             _ => p.rest.push((name.to_string(), raw())),
         }
     }
     // No kind element: a rich-text control (Word's default).
     let (k, x) = kind.unwrap_or((ControlKind::RichText, String::new()));
+    // The last kind element is the control's.
+    if k != ControlKind::Other {
+        p.kept = None;
+    }
+    if k != ControlKind::DropDown {
+        (p.items, p.combo) = (Vec::new(), false);
+    }
+    p.kind_xml = (!x.is_empty()).then(|| KindXml { xml: x, kind: k.clone() });
     p.kind = k;
-    p.kind_xml = (!x.is_empty()).then_some(x);
+    p.kept_bindings = bindings.into();
     p
+}
+
+/// A `w:customXml`'s element: its namespace and name, and its properties' placeholder and attributes.
+fn custom_xml(n: Node) -> CustomXml {
+    let pr = child(n, "customXmlPr");
+    let attrs = pr
+        .into_iter()
+        .flat_map(|p| children(p, "attr"))
+        .map(|a| CustomXmlAttr {
+            uri: attr(a, "uri").map(str::to_string),
+            name: attr(a, "name").unwrap_or_default().to_string(),
+            val: attr(a, "val").unwrap_or_default().to_string(),
+        })
+        .collect();
+    CustomXml {
+        uri: attr(n, "uri").map(str::to_string),
+        element: attr(n, "element").unwrap_or_default().to_string(),
+        placeholder: pr.and_then(|p| child(p, "placeholder")).and_then(val).map(str::to_string),
+        attrs,
+    }
 }
 
 /// The custom XML parts the main part relates to, in relationship order. A part that isn't well-formed
@@ -3886,8 +4421,8 @@ struct DrawingSource<'r, 'p> {
     pkg: &'p mut Package,
 }
 
-impl crate::drawing::read::Source for DrawingSource<'_, '_> {
-    fn image(&mut self, rid: &str) -> Option<usize> {
+impl crate::docx::drawing::read::Source for DrawingSource<'_, '_> {
+    fn image(&mut self, rid: &str) -> Option<crate::docx::ResourceId> {
         self.reader.image(rid, self.pkg)
     }
 
@@ -3900,16 +4435,16 @@ impl crate::drawing::read::Source for DrawingSource<'_, '_> {
         let xml = self.pkg.read_str(&drawing)?;
         // The drawing's pictures are relative to its own part: they are not looked up.
         struct NoImages;
-        impl crate::drawing::read::Source for NoImages {
-            fn image(&mut self, _: &str) -> Option<usize> {
+        impl crate::docx::drawing::read::Source for NoImages {
+            fn image(&mut self, _: &str) -> Option<crate::docx::ResourceId> {
                 None
             }
             fn diagram(&mut self, _: &str) -> Option<crate::drawing::Shape> {
                 None
             }
         }
-        let mut ctx = crate::drawing::read::Ctx { source: &mut NoImages, unknown_presets: Vec::new() };
-        crate::drawing::read::diagram_drawing(&xml, &mut ctx)
+        let mut ctx = crate::docx::drawing::read::Ctx { source: &mut NoImages, unknown_presets: Vec::new() };
+        crate::docx::drawing::read::diagram_drawing(&xml, &mut ctx)
     }
 }
 
@@ -3949,6 +4484,132 @@ fn cell_ids(tc: Node, tc_pr: Option<Node>) -> Option<Rc<crate::docx::CellIds>> {
 
 #[cfg(test)]
 mod tests {
+    /// Imported text and HTML as large as reading reads are written within that, each reading back as it was: ASCII
+    /// with no byte order mark, text read in Windows-1252 in it again, HTML read in UTF-16 in it again; text starting
+    /// with a byte order mark's character, and HTML declaring a Latin-1 charset, behind one; too much, nothing.
+    #[test]
+    fn imported_parts_are_written_within_what_reading_reads_of_one() {
+        use super::{MAX_ALT_CHUNK, alt_chunk_bytes, decode_html, decode_text};
+        let ascii = "a".repeat(MAX_ALT_CHUNK);
+        assert_eq!(alt_chunk_bytes(&ascii, false).map(|b| b.len()), Some(MAX_ALT_CHUNK), "no byte order mark");
+        let latin = decode_text(&vec![0xE9; MAX_ALT_CHUNK]);
+        let b = alt_chunk_bytes(&latin, false).expect("fits");
+        assert!(b.len() <= MAX_ALT_CHUNK && decode_text(&b) == latin, "Windows-1252");
+        let wide: Vec<u8> =
+            [0xFF, 0xFE].into_iter().chain("\u{4E2D}".repeat((MAX_ALT_CHUNK - 2) / 2).encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        let html = decode_html(&wide);
+        let b = alt_chunk_bytes(&html, true).expect("fits");
+        assert!(b.len() <= MAX_ALT_CHUNK && decode_html(&b) == html, "UTF-16");
+        for (text, html) in [("\u{FEFF}text", false), ("<meta charset=\"iso-8859-1\"><p>caf\u{e9} \u{4E2D}</p>", true)] {
+            let b = alt_chunk_bytes(text, html).expect("fits");
+            assert!(b.starts_with(&[0xEF, 0xBB, 0xBF]), "{text}: a byte order mark");
+            assert_eq!((if html { decode_html } else { decode_text })(&b), text);
+        }
+        assert_eq!(alt_chunk_bytes(&"\u{4E2D}\u{10000}".repeat(MAX_ALT_CHUNK / 4), false), None, "too much");
+    }
+
+    #[test]
+    fn an_extensions_control_settings_are_kept_not_read() {
+        use crate::docx::xml::{W, W15};
+        let xml = format!(
+            r#"<w:sdtPr xmlns:w="{W}" xmlns:w15="{W15}" xmlns:x="urn:x"><x:appearance x:val="hidden"/><w15:appearance w15:val="tags"/><w:tag w:val="yes"/><x:tag x:val="no"/></w:sdtPr>"#
+        );
+        let doc = roxmltree::Document::parse(&xml).expect("parses");
+        let p = super::control_props(Some(doc.root_element()), &xml);
+        assert_eq!((p.appearance, p.tag.as_deref()), (Some(crate::docx::ControlAppearance::Tags), Some("yes")));
+        let kept: Vec<&str> = p.rest.iter().filter(|(n, _)| n.starts_with("{urn:x}")).map(|(_, x)| x.as_str()).collect();
+        assert_eq!(kept, [r#"<x:appearance x:val="hidden"/>"#, r#"<x:tag x:val="no"/>"#]);
+    }
+
+    #[test]
+    fn stored_xml_declares_each_namespace_once() {
+        let xml = r#"<w:document xmlns:w="urn:w"><w:body xmlns:x="urn:x"><w:pPr xmlns = "urn:d" w:note="a>b" xmlns:y = 'urn:y'><x:jc/></w:pPr><w:p xmlns="urn:d"><w:r/></w:p></w:body></w:document>"#;
+        let doc = roxmltree::Document::parse(xml).expect("parses");
+        let named = |name: &str| doc.descendants().find(|n| n.tag_name().name() == name).expect("present");
+        let ppr = super::raw(named("pPr"));
+        assert_eq!(ppr.matches("xmlns =").count() + ppr.matches("xmlns=").count(), 1, "{ppr}");
+        assert_eq!(ppr.matches("xmlns:y").count(), 1, "{ppr}");
+        assert!(ppr.contains(r#"xmlns:x="urn:x""#), "{ppr}");
+        roxmltree::Document::parse(&format!(r#"<w:root xmlns:w="urn:w">{ppr}</w:root>"#)).expect("parses under the root's namespaces");
+        let r = super::raw(named("r"));
+        assert!(r.contains(r#"xmlns="urn:d""#) && r.contains(r#"xmlns:x="urn:x""#), "{r}");
+        roxmltree::Document::parse(&format!(r#"<w:root xmlns:w="urn:w">{r}</w:root>"#)).expect("parses under the root's namespaces");
+    }
+
+    /// Property XML written alike is read once only where its prefixes are bound alike: a paragraph that binds a prefix
+    /// again, and a header whose root binds it otherwise, read their own.
+    #[test]
+    fn properties_written_alike_are_shared_only_where_they_mean_the_same() {
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let ppr = r#"<w:pPr><x:jc w:val="right"/></w:pPr>"#;
+        let row = r#"<w:tbl><w:tblGrid><w:gridCol w:w="1000"/></w:tblGrid><w:tr><w:trPr><x:tblHeader/></w:trPr><w:tc><w:p/></w:tc></w:tr></w:tbl>"#;
+        let files = [
+            (
+                "[Content_Types].xml".to_string(),
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_string(),
+            ),
+            (
+                "_rels/.rels".to_string(),
+                format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="word/document.xml"/></Relationships>"#),
+            ),
+            (
+                "word/_rels/document.xml.rels".to_string(),
+                format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId3" Type="{rel}/header" Target="header1.xml"/></Relationships>"#),
+            ),
+            ("word/header1.xml".to_string(), format!(r#"<w:hdr xmlns:w="{w}" xmlns:x="{w}">{row}<w:p/></w:hdr>"#)),
+            (
+                "word/document.xml".to_string(),
+                format!(
+                    r#"<w:document xmlns:w="{w}" xmlns:r="{rel}" xmlns:x="urn:x"><w:body>{row}<w:p>{ppr}</w:p><w:p xmlns:x="{w}">{ppr}</w:p><w:sectPr><w:headerReference w:type="default" r:id="rId3"/></w:sectPr></w:body></w:document>"#
+                ),
+            ),
+        ];
+        let files: Vec<(&str, &str)> = files.iter().map(|(n, x)| (n.as_str(), x.as_str())).collect();
+        let bytes = crate::layout::tests::package_bytes(&files).expect("a package");
+        let (doc, _) = crate::docx::read_editable(&bytes).expect("reads for editing");
+        let header_row = |blocks: &[crate::docx::Block]| match blocks.first() {
+            Some(crate::docx::Block::Table(t)) => t.rows[0].header,
+            _ => panic!("a table"),
+        };
+        let jc = |k: usize| match &doc.sections[0].blocks[k] {
+            crate::docx::Block::Para(p) => p.style.jc,
+            crate::docx::Block::Table(_) => panic!("a paragraph"),
+        };
+        assert!(!header_row(&doc.sections[0].blocks), "x:tblHeader is foreign in the body");
+        assert!(header_row(doc.stories.values().next().expect("the header")), "x:tblHeader is a header row in the header");
+        assert_ne!(jc(1), crate::document::format::Jc::Right, "x:jc is foreign in the first paragraph");
+        assert_eq!(jc(2), crate::document::format::Jc::Right, "the second paragraph binds x to the main namespace");
+    }
+
+    #[test]
+    fn a_kept_run_keeps_its_whole_start_tag() {
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let files = [
+            (
+                "[Content_Types].xml".to_string(),
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_string(),
+            ),
+            (
+                "_rels/.rels".to_string(),
+                format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="word/document.xml"/></Relationships>"#),
+            ),
+            (
+                "word/document.xml".to_string(),
+                format!(r#"<w:document xmlns:w="{w}" xmlns:x="urn:x"><w:body><w:p><w:r x:note="a>b" x:more="1"><w:movie/></w:r></w:p><w:sectPr/></w:body></w:document>"#),
+            ),
+        ];
+        let files: Vec<(&str, &str)> = files.iter().map(|(n, x)| (n.as_str(), x.as_str())).collect();
+        let bytes = crate::layout::tests::package_bytes(&files).expect("a package");
+        let (doc, _) = crate::docx::read_editable(&bytes).expect("reads for editing");
+        let Some(crate::docx::Block::Para(p)) = doc.sections[0].blocks.first() else { panic!("a paragraph") };
+        let kept = p.inlines.iter().find_map(|i| if let crate::docx::Inline::Foreign(f) = i { Some(f.payload.clone()) } else { None });
+        let kept = kept.expect("the run is kept");
+        assert!(kept.starts_with(r#"<w:r x:note="a>b" x:more="1">"#), "{kept}");
+        roxmltree::Document::parse(&format!(r#"<w:root xmlns:w="{w}" xmlns:x="urn:x">{kept}</w:root>"#)).expect("the kept run parses");
+    }
+
     #[test]
     fn a_part_refused_as_too_large_still_spends_what_it_decompressed() {
         use std::io::Write;
@@ -4004,7 +4665,7 @@ mod tests {
         ];
         let files: Vec<(&str, &str)> = files.iter().map(|(n, x)| (n.as_str(), x.as_str())).collect();
         let bytes = crate::layout::tests::package_bytes(&files).expect("a package");
-        for doc in [crate::docx::read(&bytes).expect("reads"), crate::docx::read_editable(&bytes).expect("reads for editing")] {
+        for doc in [crate::docx::read(&bytes).expect("reads"), crate::docx::read_editable(&bytes).expect("reads for editing").0] {
             let header = doc.stories.values().next().expect("the header");
             for (part, blocks) in [("body", &doc.sections[0].blocks), ("header", header)] {
                 let Some(crate::docx::Block::Para(p)) = blocks.first() else { panic!("a paragraph") };
@@ -4063,5 +4724,68 @@ mod tests {
         let code = crate::docx::fields::parse(&crate::docx::fields::code_text(&p.inlines, span));
         assert_eq!(code.args, [target]);
         assert_eq!(code.switches.iter().find(|s| s.flag == 'l').and_then(|s| s.arg.as_deref()), Some("b\\\""));
+    }
+
+    /// An inline control naming two kinds is read as the last, as its properties have it: a checkbox only when that
+    /// is the checkbox.
+    #[test]
+    fn an_inline_control_of_two_kinds_is_read_as_the_last() {
+        use crate::docx::{Block, ControlKind, Inline};
+        let w14 = r#"xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml""#;
+        let (checkbox, list) = (
+            r#"<w14:checkbox><w14:checked w14:val="0"/></w14:checkbox>"#,
+            r#"<w:dropDownList><w:listItem w:displayText="A" w:value="A"/></w:dropDownList>"#,
+        );
+        let read = |kinds: String| {
+            let body = format!(r#"<w:p><w:sdt {w14}><w:sdtPr>{kinds}</w:sdtPr><w:sdtContent><w:r><w:t>A</w:t></w:r></w:sdtContent></w:sdt></w:p>"#);
+            let doc = crate::docx::read(&crate::layout::tests::shapes::bytes(&body).expect("a package")).expect("reads");
+            let Some(Block::Para(p)) = doc.sections[0].blocks.first() else { panic!("a paragraph") };
+            let kinds: Vec<_> = doc.controls.values().map(|c| std::mem::discriminant(&c.props.kind)).collect();
+            (kinds, p.inlines.iter().any(|i| matches!(i, Inline::Sym { control: Some(_), .. })))
+        };
+        let drop_down = std::mem::discriminant(&ControlKind::DropDown);
+        assert_eq!(read(format!("{checkbox}{list}")), (vec![drop_down], false), "a drop-down, its text kept");
+        let (kinds, sym) = read(format!("{list}{checkbox}"));
+        assert!(sym && kinds.len() == 1 && kinds[0] != drop_down, "a checkbox");
+    }
+
+    /// A control naming two checkboxes is the last, its face too.
+    #[test]
+    fn a_control_of_two_checkboxes_is_the_last() {
+        use crate::docx::{Block, ControlKind, Inline};
+        let w14 = r#"xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml""#;
+        let first = r#"<w14:checkbox><w14:checked w14:val="1"/><w14:checkedState w14:val="2612"/></w14:checkbox>"#;
+        let last = r#"<w14:checkbox><w14:checked w14:val="0"/><w14:uncheckedState w14:val="2717" w14:font="Segoe UI Symbol"/></w14:checkbox>"#;
+        let body = format!(r#"<w:p><w:sdt {w14}><w:sdtPr>{first}{last}</w:sdtPr><w:sdtContent><w:r/></w:sdtContent></w:sdt></w:p>"#);
+        let doc = crate::docx::read(&crate::layout::tests::shapes::bytes(&body).expect("a package")).expect("reads");
+        let kinds: Vec<_> = doc.controls.values().map(|c| c.props.kind.clone()).collect();
+        let want = ControlKind::Checkbox {
+            checked: '\u{2612}',
+            unchecked: '\u{2717}',
+            checked_font: None,
+            unchecked_font: Some("Segoe UI Symbol".into()),
+            value: Some(false),
+        };
+        assert_eq!(kinds, [want]);
+        let Some(Block::Para(p)) = doc.sections[0].blocks.first() else { panic!("a paragraph") };
+        let face = p.inlines.iter().find_map(|i| if let Inline::Sym { ch, control: Some(_), .. } = i { Some(*ch) } else { None });
+        assert_eq!(face, Some('\u{2717}'));
+    }
+
+    #[test]
+    fn a_controls_flags_read_as_on_off_values() {
+        let read = |val: &str| {
+            let flags = format!(r#"<w:showingPlcHdr{val}/><w:temporary{val}/>"#);
+            let body =
+                format!(r#"<w:p><w:sdt><w:sdtPr>{flags}<w:text/></w:sdtPr><w:sdtContent><w:r><w:t>A</w:t></w:r></w:sdtContent></w:sdt></w:p>"#);
+            let doc = crate::docx::read(&crate::layout::tests::shapes::bytes(&body).expect("a package")).expect("reads");
+            let c = doc.controls.values().next().expect("the control");
+            (c.props.showing_placeholder, c.props.temporary)
+        };
+        assert_eq!(read(""), (true, true));
+        assert_eq!(read(r#" w:val="on""#), (true, true));
+        for off in ["0", "false", "off"] {
+            assert_eq!(read(&format!(r#" w:val="{off}""#)), (false, false), "{off}");
+        }
     }
 }

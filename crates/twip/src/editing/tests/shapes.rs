@@ -140,7 +140,7 @@ fn drag(e: &mut Editor, from: [f64; 2], to: [f64; 2], mods: Mods) {
 fn same_as_full(e: &mut Editor) {
     e.complete(fonts());
     let ours = crate::layout::dump::page_text(&e.snapshot(), e.document());
-    let fresh = crate::layout::dump::page_text(&crate::layout::layout(e.document(), fonts()), e.document());
+    let fresh = crate::layout::dump::page_text(&crate::layout::tests::layout(e.document(), fonts()), e.document());
     assert!(ours == fresh, "incremental layout differs from a full layout");
 }
 
@@ -222,7 +222,7 @@ fn typing_into_a_shape_gives_it_a_story_and_a_line_takes_none() {
     assert!(matches!(e.selection().focus().map(|p| p.story), Some(super::super::position::StoryId::TextBox(_))), "the caret is in the shape");
     assert!(matches!(shape_of(&e).sp().map(|s| &s.text), Some(crate::drawing::ShapeText::Story)));
     same_as_full(&mut e);
-    let bytes = crate::docx::write::save(e.document()).expect("saves");
+    let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     let again = Editor::open(&bytes, fonts()).expect("reopens");
     assert_eq!(box_text(&again).as_deref(), Some("Hi"));
     let line = sp(0, 0, 200, 0, "line", "", "FF0000");
@@ -264,7 +264,7 @@ fn a_click_or_a_drag_inserts_a_shape_there() {
     assert_eq!(floats(&e).len(), 3);
     e.execute(Command::Undo(Default::default()), fonts());
     assert_eq!(floats(&e).len(), 2, "one undo step");
-    let bytes = crate::docx::write::save(e.document()).expect("saves");
+    let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     let again = Editor::open(&bytes, fonts()).expect("reopens");
     assert_eq!(floats(&again).len(), 2);
     let style = shape_of(&again).sp().and_then(|s| s.style.clone()).expect("style references");
@@ -337,7 +337,7 @@ fn format_operations_change_the_selected_shapes_in_one_step_each() {
     e.arrange_object(Arrange::BehindText, fonts());
     assert!(shape_by_id(&e, a).behind);
     same_as_full(&mut e);
-    let bytes = crate::docx::write::save(e.document()).expect("saves");
+    let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     let again = Editor::open(&bytes, fonts()).expect("reopens");
     let (s, t) = (shape_by_id(&again, floats(&again)[0]), shape_by_id(&e, a));
     assert_eq!((s.z, s.behind, s.shape.as_ref().map(|s| s.xfrm)), (t.z, t.behind, t.shape.as_ref().map(|s| s.xfrm)));
@@ -363,7 +363,7 @@ fn a_shape_goes_in_line_with_text_and_floats_again() {
     };
     assert_eq!((floats(&e).len(), inline_shapes(&e).len()), (0, 1));
     same_as_full(&mut e);
-    let bytes = crate::docx::write::save(e.document()).expect("saves");
+    let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     let mut again = Editor::open(&bytes, fonts()).expect("reopens");
     let back = inline_shapes(&again);
     assert_eq!(back.len(), 1);
@@ -408,7 +408,7 @@ fn group_and_ungroup_keep_every_shape_where_it_is() {
     assert_eq!(shape_of(&e).group().map(|g| g.children.len()), Some(2));
     assert_eq!(drawn_boxes(&mut e), was, "grouped, every shape where it was");
     same_as_full(&mut e);
-    let bytes = crate::docx::write::save(e.document()).expect("saves");
+    let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     let mut again = Editor::open(&bytes, fonts()).expect("reopens");
     assert_eq!(floats(&again).len(), 1);
     assert_eq!(drawn_boxes(&mut again), was);
@@ -467,7 +467,7 @@ fn dragging_a_group_child_moves_it_alone_and_grows_the_group() {
     let g = shape_of(&e);
     assert_eq!(g.xfrm.ext[1].0, 120 * crate::layout::tests::shapes::PT);
     same_as_full(&mut e);
-    let bytes = crate::docx::write::save(e.document()).expect("saves");
+    let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     let mut again = Editor::open(&bytes, fonts()).expect("reopens");
     assert_eq!(drawn_boxes(&mut again), drawn_boxes(&mut e));
     e.execute(Command::Undo(Default::default()), fonts());
@@ -498,7 +498,7 @@ fn with_tracking_a_shape_inserted_or_deleted_is_a_revision() {
     assert!(matches!(out, super::super::Outcome::Changed(_)), "{out:?}");
     let runs = float_runs(&e);
     assert!(matches!(runs[..], [(_, true, false)]), "an insertion: {runs:?}");
-    let bytes = crate::docx::write::save(e.document()).expect("saves");
+    let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     let again = Editor::open(&bytes, fonts()).expect("reopens");
     assert!(matches!(float_runs(&again)[..], [(_, true, false)]), "{:?}", float_runs(&again));
     e.execute(Command::RejectAllRevisions(Default::default()), fonts());
@@ -511,7 +511,7 @@ fn with_tracking_a_shape_inserted_or_deleted_is_a_revision() {
     click(&mut e, 150.0, 350.0);
     e.execute(Command::Delete(crate::api::command::DeleteOptions { direction: crate::api::value::Direction::Forward, unit: None }), fonts());
     assert!(matches!(float_runs(&e)[..], [(_, false, true)]), "{:?}", float_runs(&e));
-    let bytes = crate::docx::write::save(e.document()).expect("saves");
+    let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     let again = Editor::open(&bytes, fonts()).expect("reopens");
     assert!(matches!(float_runs(&again)[..], [(_, false, true)]), "saved as a deletion: {:?}", float_runs(&again));
     e.execute(Command::AcceptAllRevisions(Default::default()), fonts());
@@ -575,7 +575,7 @@ fn an_inline_shape_lays_out_its_text_and_takes_typing() {
     let text = inline_text(&e).expect("the story");
     assert!(text.contains('X') && text.len() == 7, "{text}");
     same_as_full(&mut e);
-    let bytes = crate::docx::write::save(e.document()).expect("saves");
+    let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     let again = Editor::open(&bytes, fonts()).expect("reopens");
     assert_eq!(inline_text(&again), Some(text));
 }
@@ -600,7 +600,7 @@ fn an_inline_shape_with_text_floats_and_goes_in_line_again_with_its_text() {
     assert!(matches!(out, super::super::Outcome::Changed(_)), "{out:?}");
     assert_eq!(inline_text(&e).as_deref(), Some("Inside"), "inline again with the text");
     same_as_full(&mut e);
-    let bytes = crate::docx::write::save(e.document()).expect("saves");
+    let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     let again = Editor::open(&bytes, fonts()).expect("reopens");
     assert_eq!(inline_text(&again).as_deref(), Some("Inside"));
 }
@@ -650,7 +650,7 @@ fn linked_boxes_show_their_story_in_turn_and_take_typing_in_any_box() {
     let text = box_text(&e).expect("the story");
     assert!(text.contains("XP2") || text.contains("PX2"), "{text}");
     same_as_full(&mut e);
-    let bytes = crate::docx::write::save(e.document()).expect("saves");
+    let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     let again = Editor::open(&bytes, fonts()).expect("reopens");
     assert_eq!(box_text(&again), Some(text));
     assert_eq!(page_lines(&again).iter().map(|l| l.0.clone()).collect::<Vec<_>>(), page_lines(&e).iter().map(|l| l.0.clone()).collect::<Vec<_>>());
@@ -750,7 +750,7 @@ fn a_relative_size_from_the_other_axis_is_refused() {
     use super::super::position::{Position, StoryId};
     use crate::api::command::{ObjectSize, RelativeSize, RelativeSizeReference};
     use crate::api::value::{NoneOr, ObjectWrap};
-    let data = super::open("FX-OBJ.docx").document().images.last().cloned().expect("an image");
+    let data = super::open("FX-OBJ.docx").document().images.last().map(|(_, d)| d.to_vec()).expect("an image");
     let mut e = Editor::open(&super::blank_body(r#"<w:p><w:r><w:t>text</w:t></w:r></w:p>"#), fonts()).expect("opens");
     let p = super::para_id(&e, 0);
     e.set_caret_for_benchmark(Selection::Caret(Position::text(StoryId::Body, p, crate::layout::Unit(0))));
@@ -829,7 +829,7 @@ fn break_link_leaves_the_boxes_after_it_a_chain_of_their_own_and_saves() {
     same_as_full(&mut e);
     let lines = page_lines(&e);
     assert!(!lines.iter().any(|l| l.0.starts_with('P') && l.1 > 250.0), "the story stops in the first box: {lines:?}");
-    let bytes = crate::docx::write::save(e.document()).expect("saves");
+    let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     let mut again = Editor::open(&bytes, fonts()).expect("reopens");
     again.set_selection(Selection::Object(ObjectRef::Floating(FloatId(floats(&again)[1]))));
     assert_eq!(again.text_box_link().map(|l| (l.index, l.count)), Some((0, 2)), "the rest are a chain");
@@ -865,7 +865,7 @@ fn create_link_takes_a_click_on_an_empty_text_box_and_the_text_flows_into_it() {
     same_as_full(&mut e);
     let lines = page_lines(&e);
     assert!(lines.iter().any(|l| l.0.starts_with("P2") && l.1 > 250.0), "the text goes on in the second box: {lines:?}");
-    let bytes = crate::docx::write::save(e.document()).expect("saves");
+    let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     let xml = crate::docx::package::read(&bytes, &[], "word/document.xml").expect("reads").expect("the main part");
     assert!(xml.contains(r#"<wps:txbx id="1">"#) && xml.contains(r#"<wps:linkedTxbx id="1" seq="1"/>"#), "{xml}");
     let mut again = Editor::open(&bytes, fonts()).expect("reopens");
@@ -930,6 +930,32 @@ fn boxes_editor(boxes: &[String]) -> Editor {
         .map(|(k, b)| anchor(72 + 160 * (k as i64 % 3), 300 + 80 * (k as i64 / 3), 150, 60, k as u32 + 1, false, k as u32 + 1, b))
         .collect();
     editor(&format!("<w:p><w:r><w:t>Text</w:t></w:r>{anchors}</w:p>"))
+}
+
+/// A copy of a paragraph anchoring a group renews the paragraphs of the group's text boxes, as it does a float's own.
+#[test]
+fn a_fresh_copy_renews_a_groups_text_boxes() {
+    use crate::docx::{Block, Inline, Paragraph};
+    use crate::layout::tests::shapes::PT;
+    let group = format!(
+        r#"<wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{w}" cy="{h}"/><a:chOff x="0" y="0"/><a:chExt cx="{w}" cy="{h}"/></a:xfrm></wpg:grpSpPr>{}{}</wpg:wgp>"#,
+        text_box(Some("<w:p><w:r><w:t>Inside</w:t></w:r></w:p>"), None, 0),
+        sp(160, 0, 40, 40, "rect", "", "00FF00"),
+        w = 200 * PT,
+        h = 100 * PT,
+    );
+    let e = editor(&format!("<w:p><w:r><w:t>Text</w:t></w:r>{}</w:p>", anchor(72, 300, 200, 100, 1, false, 1, &group)));
+    let inside = |p: &Paragraph| -> (u64, bool) {
+        let f = p.inlines.iter().find_map(|i| if let Inline::Float(f, _) = i { Some(f) } else { None }).expect("the group");
+        let tb = f.parts.iter().find_map(|g| g.text_box.as_ref()).expect("a grouped text box");
+        let Block::Para(q) = &tb.blocks[0] else { panic!("a paragraph") };
+        (q.id, q.origin.is_some())
+    };
+    let Block::Para(p) = &e.document().sections[0].blocks[0] else { panic!("a paragraph") };
+    let (id, read) = inside(p);
+    assert!(read, "read from the package");
+    let (renewed, kept) = inside(&p.fresh_identity());
+    assert!(renewed != id && !kept, "a new id and no origin: {renewed} for {id}");
 }
 
 #[test]
@@ -1083,4 +1109,161 @@ fn releasing_an_inline_drag_after_its_picture_changed_changes_nothing_more() {
     let before = e.document().sections[0].blocks.clone();
     e.pointer_input(PointerKind::Up, to.0, to.1, 0, Mods::default(), fonts());
     assert_eq!(e.document().sections[0].blocks, before, "the changed picture doesn't turn");
+}
+
+#[test]
+fn a_shapes_story_is_inset_by_its_outline_as_it_reopens() {
+    use super::super::commands::Command;
+    let outline = |e: &Editor| {
+        e.document().sections[0].blocks.iter().find_map(|b| match b {
+            crate::docx::Block::Para(p) => p.inlines.iter().find_map(|i| match i {
+                crate::docx::Inline::Float(f, _) => f.text_box.as_ref().map(|tb| tb.outline),
+                _ => None,
+            }),
+            _ => None,
+        })
+    };
+    let reopened = |e: &Editor| Editor::open(&crate::docx::write::save(e.document(), e.docx()).expect("saves"), fonts()).expect("reopens");
+    let mut e = editor("<w:p><w:r><w:t>Text</w:t></w:r></w:p>");
+    let shape = crate::api::drawing::ShapeInsert { preset: crate::api::drawing::ShapePreset::from_name("rect").unwrap(), width: None, height: None };
+    e.execute(Command::InsertShape(shape), fonts());
+    // Its style's line, then a line of its own
+    e.execute(Command::InsertText("Hi".into()), fonts());
+    assert!(outline(&e).is_some(), "a story");
+    assert_eq!(outline(&e), outline(&reopened(&e)));
+    let f = floats(&e)[0];
+    e.select_float(FloatId(f));
+    let line = crate::drawing::paint::Line { width: Some(crate::drawing::units::Emu(63500)), ..Default::default() };
+    assert!(matches!(e.set_shape_line(Some(line), fonts()), super::super::Outcome::Changed(_)));
+    assert_eq!(outline(&e), Some(5.0));
+    assert_eq!(outline(&e), outline(&reopened(&e)));
+}
+
+#[test]
+fn a_shapes_warp_and_effects_not_drawn_stay_as_its_text_and_effects_change() {
+    let warped = sp(0, 0, 144, 72, "rect", "", "FF0000")
+        .replace(
+            "<wps:bodyPr/>",
+            r#"<wps:bodyPr anchor="t"><a:prstTxWarp prst="textArchUp"><a:avLst/></a:prstTxWarp><a:noAutofit/><a:scene3d><a:camera prst="orthographicFront"/><a:lightRig rig="threePt" dir="t"/></a:scene3d></wps:bodyPr>"#,
+        )
+        .replace("</a:ln></wps:spPr>", r#"</a:ln><a:effectLst><a:blur rad="12700"/><a:fillOverlay blend="mult"><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:fillOverlay></a:effectLst></wps:spPr>"#);
+    let body = format!("<w:p><w:r><w:t>Text</w:t></w:r>{}</w:p>", anchor(100, 300, 144, 72, 1, false, 1, &warped));
+    let mut e = editor(&body);
+    let f = floats(&e)[0];
+    let kept = |e: &Editor| {
+        let s = shape_by_id(e, floats(e)[0]).shape.expect("a shape");
+        let sp = s.sp().expect("a shape").clone();
+        let names = |k: &[crate::docx::model::Foreign]| {
+            k.iter().map(|k| k.payload.split([' ', '>', '/']).next().unwrap_or("").to_string()).collect::<Vec<_>>()
+        };
+        (names(&sp.body.kept), sp.effects.as_ref().map(|x| names(&x.kept)).unwrap_or_default())
+    };
+    let held = (vec!["<a:prstTxWarp".to_string(), "<a:scene3d".to_string()], vec!["<a:fillOverlay".to_string()]);
+    assert_eq!(kept(&e), held);
+    e.select_float(FloatId(f));
+    let mut body = shape_by_id(&e, f).shape.and_then(|s| s.sp().map(|s| s.body.clone())).expect("a body");
+    body.anchor = crate::drawing::text::VAnchor::Bottom;
+    assert!(matches!(e.set_shape_body(body, fonts()), super::super::Outcome::Changed(_)));
+    let mut effects = shape_by_id(&e, f).shape.and_then(|s| s.sp().and_then(|s| s.effects.clone())).expect("effects");
+    effects.blur = Some(crate::drawing::units::Emu(25400));
+    assert!(matches!(e.set_shape_effects(Some(effects), fonts()), super::super::Outcome::Changed(_)));
+    let again = Editor::open(&crate::docx::write::save(e.document(), e.docx()).expect("saves"), fonts()).expect("reopens");
+    assert_eq!(kept(&again), held, "the warp, 3-D and overlay saved");
+    let sp = shape_by_id(&again, floats(&again)[0]).shape.and_then(|s| s.sp().cloned()).expect("a shape");
+    assert_eq!((sp.body.anchor, sp.effects.and_then(|x| x.blur)), (crate::drawing::text::VAnchor::Bottom, Some(crate::drawing::units::Emu(25400))));
+}
+
+#[test]
+fn a_chart_grouped_with_a_shape_saves_in_the_group() {
+    const C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+    let star = sp(0, 0, 100, 100, "star5", "", "FF0000");
+    let chart = anchor(260, 340, 100, 60, 2, false, 6, &format!(r#"<c:chart xmlns:c="{C}" r:id="rId9"/>"#))
+        .replace("http://schemas.microsoft.com/office/word/2010/wordprocessingShape", C);
+    let body = format!("<w:p><w:r><w:t>Text</w:t></w:r>{}{chart}</w:p>", anchor(100, 300, 100, 100, 1, false, 5, &star));
+    let mut e = editor(&body);
+    let [a, b] = floats(&e)[..] else { panic!("two floats") };
+    for (f, extend) in [(a, false), (b, true)] {
+        let select = serde_json::json!({ "type": "selectObject", "object": { "float": f.to_string() }, "extend": extend });
+        e.execute(serde_json::from_value(select).expect("a command"), fonts());
+    }
+    assert!(matches!(e.group_objects(fonts()), super::super::Outcome::Changed(_)));
+    let data = |e: &Editor| {
+        let s = shape_of(e);
+        let g = s.group().expect("a group");
+        g.children
+            .iter()
+            .filter_map(|c| match &c.kind {
+                crate::drawing::ShapeKind::Raw(r) => {
+                    r.data.as_ref().map(|d| (d.uri.to_string(), d.content.iter().map(|k| k.payload.to_string()).collect::<Vec<_>>()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let held = data(&e);
+    assert_eq!(
+        held,
+        [(C.to_string(), vec![r#"<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId9"/>"#.to_string()])]
+    );
+    let again = Editor::open(&crate::docx::write::save(e.document(), e.docx()).expect("saves"), fonts()).expect("reopens");
+    assert_eq!(data(&again), held, "the chart in the group");
+}
+
+#[test]
+fn a_decorative_shape_grouped_stays_decorative_on_save() {
+    let star = sp(0, 0, 100, 100, "star5", "", "FF0000");
+    let ellipse = sp(0, 0, 100, 60, "ellipse", "", "00FF00");
+    let mark = r#"<wp:docPr id="1" name="S1"><a:extLst><a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}"><adec:decorative xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/></a:ext></a:extLst></wp:docPr>"#;
+    let decorative = anchor(100, 300, 100, 100, 1, false, 5, &star).replace(r#"<wp:docPr id="1" name="S1"/>"#, mark);
+    let body = format!("<w:p><w:r><w:t>Text</w:t></w:r>{decorative}{}</w:p>", anchor(260, 340, 100, 60, 2, false, 6, &ellipse));
+    let mut e = editor(&body);
+    let [a, b] = floats(&e)[..] else { panic!("two floats") };
+    for (f, extend) in [(a, false), (b, true)] {
+        let select = serde_json::json!({ "type": "selectObject", "object": { "float": f.to_string() }, "extend": extend });
+        e.execute(serde_json::from_value(select).expect("a command"), fonts());
+    }
+    assert!(matches!(e.group_objects(fonts()), super::super::Outcome::Changed(_)));
+    let marks = |e: &Editor| shape_of(e).group().map(|g| g.children.iter().map(|c| c.nv.decorative).collect::<Vec<_>>());
+    assert_eq!(marks(&e), Some(vec![true, false]));
+    let again = Editor::open(&crate::docx::write::save(e.document(), e.docx()).expect("saves"), fonts()).expect("reopens");
+    assert_eq!(marks(&again), Some(vec![true, false]), "the star still decorative");
+}
+
+#[test]
+fn a_group_in_a_drawing_canvas_reads_and_saves_as_one() {
+    const WPC: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas";
+    let group = format!(
+        r#"<wpg:wgp><wpg:cNvPr id="7" name="Inner"/><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2540000" cy="1270000"/><a:chOff x="0" y="0"/><a:chExt cx="2540000" cy="1270000"/></a:xfrm></wpg:grpSpPr>{}{}</wpg:wgp>"#,
+        sp(0, 0, 80, 80, "rect", "", "0000FF"),
+        sp(120, 0, 80, 80, "ellipse", "", "00FF00"),
+    );
+    let canvas = format!(r#"<wpc:wpc xmlns:wpc="{WPC}"><wpc:bg><a:noFill/></wpc:bg>{}{group}</wpc:wpc>"#, sp(0, 120, 60, 30, "rect", "", "FF0000"));
+    let drawing = anchor(100, 300, 300, 200, 1, false, 5, &canvas).replace("http://schemas.microsoft.com/office/word/2010/wordprocessingShape", WPC);
+    let mut e = editor(&format!("<w:p><w:r><w:t>Text</w:t></w:r>{drawing}</w:p>"));
+    let kinds = |s: &crate::drawing::Shape| {
+        let g = s.group().expect("a canvas");
+        (g.canvas, g.children.iter().map(|c| c.group().map_or(0, |g| g.children.len())).collect::<Vec<_>>())
+    };
+    assert_eq!(kinds(&shape_of(&e)), (true, vec![0, 2]), "the shape, then the group of two");
+    // As a new drawing: its group written as a canvas holds one
+    let mut doc = e.document().clone();
+    let crate::docx::Block::Para(p) = &mut doc.sections[0].blocks[0] else { panic!("a paragraph") };
+    let (f, run) = p
+        .inlines
+        .iter()
+        .find_map(|i| if let crate::docx::Inline::Float(f, r) = i { Some(((**f).clone(), r.clone())) } else { None })
+        .expect("a float");
+    let made = crate::docx::Float { id: crate::docx::next_para_id(), origin: crate::docx::Origin::NONE, ..f };
+    p.inlines.push(crate::docx::Inline::Float(Box::new(made), run));
+    let bytes = crate::docx::write::save(&doc, e.docx()).expect("saves");
+    let mut xml = String::new();
+    std::io::Read::read_to_string(
+        &mut zip::ZipArchive::new(std::io::Cursor::new(&bytes)).expect("a package").by_name("word/document.xml").expect("the body"),
+        &mut xml,
+    )
+    .expect("text");
+    assert_eq!(xml.matches("<wpg:wgp>").count(), 2, "the group in each canvas: {xml}");
+    e = Editor::open(&bytes, fonts()).expect("reopens");
+    let canvases: Vec<_> = floats(&e).into_iter().filter_map(|f| shape_by_id(&e, f).shape).map(|s| kinds(&s)).collect();
+    assert_eq!(canvases, [(true, vec![0, 2]), (true, vec![0, 2])]);
 }

@@ -59,7 +59,7 @@ fn a_default_tab_stop_set_in_a_sub_template_relays_the_document_on_close() {
     assert_eq!(e.editing_sub_template(), None);
     let live = line_ends(&mut e);
     assert_ne!(live, before, "the tab stop moves the tab");
-    let saved = crate::docx::write::save(e.document()).expect("saves");
+    let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     let mut fresh = Editor::open(&saved, fonts()).expect("reopens");
     fresh.complete(fonts());
     assert_eq!(live, line_ends(&mut fresh));
@@ -81,6 +81,20 @@ fn new_hyphenation_patterns_relay_the_shown_expansions() {
     e.set_hyphenation(Some(crate::layout::hyphenate::Hyphenation::default()));
     e.complete(fonts());
     laid_out_again(&before, &expansion_layouts(&e));
+}
+
+#[test]
+fn hyphenation_patterns_set_in_a_sub_template_survive_a_switch_and_the_close() {
+    let mut e = with_rules();
+    e.execute(violation(), fonts());
+    let patterns = crate::layout::hyphenate::Hyphenation::default();
+    e.set_hyphenation(Some(patterns.clone()));
+    e.execute(Command::EditSubTemplate(SubTemplateName { name: "Appeals notice".into(), category: None }), fonts());
+    assert_eq!(e.editing_sub_template(), Some(2));
+    assert_eq!(e.hyphenation(), Some(&patterns), "the other sub-template lays out with the new patterns");
+    e.execute(Command::CloseSubTemplate, fonts());
+    assert_eq!(e.editing_sub_template(), None);
+    assert_eq!(e.hyphenation(), Some(&patterns), "the document lays out with the new patterns");
 }
 
 #[test]

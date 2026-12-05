@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 
 use divan::Bencher;
+use twip::internal::docx::review::ReviewView;
 use twip::internal::docx::{Block, Document, Inline};
 use twip::internal::layout::ids::Revision;
 use twip::internal::layout::{Budget, Change, DocumentLayout, Step, Target, layout};
@@ -63,7 +64,8 @@ fn sections(n: usize) -> Document {
 #[divan::bench(sample_count = 10)]
 fn spaces(bencher: Bencher) {
     let (fonts, doc) = (crate::fonts(), docx(&format!(r#"<w:p><w:r><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#, " ".repeat(40_000)), "", &[]));
-    bencher.bench_local(|| layout(&doc, &fonts));
+    let view = ReviewView::opening(&doc.settings);
+    bencher.bench_local(|| layout(&doc, &view, &fonts));
 }
 
 /// 10 000 sections: laid out whole; page by page, as an editor opens a document; and a paragraph halfway edited,
@@ -71,16 +73,17 @@ fn spaces(bencher: Bencher) {
 #[divan::bench(args = ["full", "through", "edit"], sample_count = 10, sample_size = 1)]
 fn many_sections(bencher: Bencher, how: &str) {
     let (fonts, doc) = (crate::fonts(), RefCell::new(sections(SECTIONS)));
+    let view = ReviewView::opening(&doc.borrow().settings);
     match how {
-        "full" => bencher.bench_local(|| layout(&doc.borrow(), &fonts)),
+        "full" => bencher.bench_local(|| layout(&doc.borrow(), &view, &fonts)),
         "through" => bencher.bench_local(|| {
-            let mut dl = DocumentLayout::new();
+            let mut dl = DocumentLayout::new(view.clone());
             dl.edit(Revision(1), None);
             dl.through(&doc.borrow(), &fonts, Target::Page(usize::MAX));
             dl
         }),
         _ => {
-            let mut dl = DocumentLayout::new();
+            let mut dl = DocumentLayout::new(view.clone());
             let mut rev = 1;
             dl.edit(Revision(rev), None);
             dl.complete(&doc.borrow(), &fonts);
@@ -132,7 +135,8 @@ fn chapter_headers(bencher: Bencher) {
         ],
     );
     let fonts = crate::fonts();
-    bencher.bench_local(|| layout(&doc, &fonts));
+    let view = ReviewView::opening(&doc.settings);
+    bencher.bench_local(|| layout(&doc, &view, &fonts));
 }
 
 /// 8 000 pages with a footnote each, numbered from each page, in compat 12 and 15.
@@ -153,7 +157,8 @@ fn page_numbered_notes(bencher: Bencher, compat: u32) {
         ],
     );
     let fonts = crate::fonts();
-    bencher.bench_local(|| layout(&doc, &fonts));
+    let view = ReviewView::opening(&doc.settings);
+    bencher.bench_local(|| layout(&doc, &view, &fonts));
 }
 
 /// 8 000 pages laid out a page a run, each run composing and publishing what it laid out, as an editor's idle time
@@ -162,9 +167,97 @@ fn page_numbered_notes(bencher: Bencher, compat: u32) {
 fn idle_composing(bencher: Bencher) {
     let (fonts, doc) = (crate::fonts(), docx(&pages(8_000, |k| format!("<w:p><w:r><w:t>Page {k}</w:t></w:r></w:p>")), "", &[]));
     bencher.bench_local(|| {
-        let mut dl = DocumentLayout::new();
+        let mut dl = DocumentLayout::new(ReviewView::opening(&doc.settings));
         dl.edit(Revision(1), None);
         while dl.run(&doc, &fonts, Budget::Pages(1)) != Step::Done {}
         dl
+    });
+}
+
+/// An editor on a package made from `base` with `parts` replaced, laid out whole.
+fn editor(base: &[u8], parts: Vec<(String, Vec<u8>)>, fonts: &twip::internal::font::Fonts) -> twip::internal::editing::Editor {
+    let bytes = twip::internal::docx::write::repackage(base, &parts, zip::CompressionMethod::Deflated).expect("repackages");
+    let mut e = twip::internal::editing::Editor::open(&bytes, fonts).expect("opens");
+    e.complete(fonts);
+    e
+}
+
+/// The document defaults set, alternately 14 and 15 pt, over `n` paragraph styles and `n` paragraphs in the last:
+/// finding a style's users once a style, not once a paragraph. Twice the styles should cost about twice the time.
+#[divan::bench(args = [15_000, 30_000], sample_count = 10, sample_size = 1)]
+fn styles_users(bencher: Bencher, n: usize) {
+    use twip::api::command::{Command, DocumentDefaults};
+    use twip::api::value::Points;
+    let mut styles = String::from(r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>"#);
+    for i in 0..n {
+        styles += &format!(r#"<w:style w:type="paragraph" w:styleId="Z{i:06}"><w:name w:val="Z{i:06}"/></w:style>"#);
+    }
+    let last = n - 1;
+    let body = pages(1, |_| (0..n).map(|_| format!(r#"<w:p><w:pPr><w:pStyle w:val="Z{last:06}"/></w:pPr></w:p>"#)).collect());
+    let parts = vec![
+        ("word/document.xml".to_string(), format!("<w:document {W}><w:body>{body}<w:sectPr>{PAGE}</w:sectPr></w:body></w:document>").into_bytes()),
+        ("word/styles.xml".to_string(), format!("<w:styles {W}>{styles}</w:styles>").into_bytes()),
+    ];
+    let fonts = crate::fonts();
+    let e = RefCell::new(editor(&twip::internal::docx::blank::blank_docx(), parts, &fonts));
+    let mut size = 14.0;
+    bencher
+        .with_inputs(|| {
+            size = if size == 14.0 { 15.0 } else { 14.0 };
+            Command::SetDocumentDefaults(DocumentDefaults { size: Some(Points(size)), ..Default::default() })
+        })
+        .bench_local_values(|c| e.borrow_mut().execute(c, &fonts));
+}
+
+/// Sub-template rules set on `FX-SUBTEMPLATES.docx` with 400 body references to a one-line part, and a part no
+/// reference shows holding `idle` references of its own, until layout settles (opening untimed): expanding what
+/// shows, with a pass over what is held that grows with it, not with it squared.
+#[divan::bench(args = [0, 20_000], sample_count = 10, sample_size = 1)]
+fn idle_sub_template_references(bencher: Bencher, idle: usize) {
+    use std::io::Read;
+    use twip::api::command::{Command, ReferenceRule, SubTemplateRules};
+    let src = crate::fixture("editor/FX-SUBTEMPLATES.docx");
+    let reference = |name: &str| {
+        format!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> SUBTEMPLATE {name} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
+        )
+    };
+    let part = |name: &str, body: &str| {
+        format!(
+            r#"<w:docPart><w:docPartPr><w:name w:val="{name}"/><w:category><w:name w:val="Sub-templates"/><w:gallery w:val="custom1"/></w:category><w:behaviors><w:behavior w:val="content"/></w:behaviors></w:docPartPr><w:docPartBody>{body}</w:docPartBody></w:docPart>"#
+        )
+    };
+    let mut main = String::new();
+    zip::ZipArchive::new(std::io::Cursor::new(&src))
+        .expect("a package")
+        .by_name("word/document.xml")
+        .expect("a main part")
+        .read_to_string(&mut main)
+        .expect("text");
+    let sect = &main[main.rfind("<w:sectPr").expect("a section")..main.find("</w:body>").expect("a body")];
+    let body: String = (0..400).map(|_| reference("Leaf")).collect();
+    let unused: String = (0..idle).map(|_| reference("Nothing")).collect();
+    let parts = vec![
+        ("word/document.xml".to_string(), format!("<w:document {W}><w:body>{body}{sect}</w:body></w:document>").into_bytes()),
+        (
+            "word/glossary/document.xml".to_string(),
+            format!(
+                "<w:glossaryDocument {W}><w:docParts>{}{}</w:docParts></w:glossaryDocument>",
+                part("Leaf", "<w:p><w:r><w:t>leaf</w:t></w:r></w:p>"),
+                part("Unused", &format!("<w:p/>{unused}"))
+            )
+            .into_bytes(),
+        ),
+    ];
+    let fonts = crate::fonts();
+    let rules = || {
+        Command::SetSubTemplateRules(SubTemplateRules {
+            rules: vec![ReferenceRule { field_type: "SUBTEMPLATE".into(), argument: None, category: "Sub-templates".into(), gallery: None }],
+        })
+    };
+    bencher.with_inputs(|| editor(&src, parts.clone(), &fonts)).bench_local_values(|mut e| {
+        e.execute(rules(), &fonts);
+        e.complete(&fonts);
+        e
     });
 }

@@ -114,9 +114,6 @@ pub const TCPR: &[&str] = &[
     "tcPrChange",
 ];
 
-/// CT_TcBorders' children in schema order.
-pub const TC_BORDERS: &[&str] = &["top", "start", "left", "bottom", "end", "right", "insideH", "insideV", "tl2br", "tr2bl"];
-
 /// CT_TblPr's children in schema order.
 pub const TBLPR: &[&str] = &[
     "tblStyle",
@@ -220,7 +217,7 @@ impl Cx {
         for (name, value, _) in crate::docx::binding::tag_attrs(tag.trim_end_matches('/')) {
             let Some(prefix) = name.strip_prefix("xmlns").filter(|p| p.is_empty() || p.starts_with(':')) else { continue };
             let is_w = if value.contains('&') { crate::docx::binding::unescape(value) == W_NS } else { value == W_NS };
-            if is_w && w.is_none() {
+            if is_w && w.as_ref().is_none_or(String::is_empty) {
                 w = Some(prefix.strip_prefix(':').map_or(String::new(), |p| format!("{p}:")));
             }
             let q = if value.contains('"') { '\'' } else { '"' };
@@ -239,6 +236,16 @@ impl Cx {
             .find(|a| a.ends_with(&format!("\"{uri}\"")))
             .and_then(|a| a.strip_prefix("xmlns:"))
             .map(|a| format!("{}:", &a[..a.find('=').unwrap_or(0)]))
+    }
+
+    /// Whether the part's root declares `prefix` (empty: the default namespace), to whatever namespace.
+    pub fn declares(&self, prefix: &str) -> bool {
+        self.prefixes().any(|p| p == prefix)
+    }
+
+    /// The prefixes the part's root declares (empty: the default namespace).
+    pub fn prefixes(&self) -> impl Iterator<Item = &str> {
+        self.ns.split_whitespace().filter_map(|a| crate::docx::binding::declared_prefix(a.split_once('=')?.0))
     }
 
     /// An element of the Word 2010 namespace: in the part's prefix for it, else declaring its own.
@@ -273,13 +280,13 @@ impl Cx {
 }
 
 /// A child's key in [`Props`]: its local name in WordprocessingML, `w14:` and its name in Word 2010's namespace, else its
-/// expanded name (so `w14:shadow` is not `w:shadow`).
+/// expanded name (so `w14:shadow` is not `w:shadow`, nor one in no namespace).
 fn key(c: roxmltree::Node) -> String {
     match c.tag_name().namespace() {
-        Some(W_NS) | None => c.tag_name().name().to_string(),
+        Some(W_NS) => c.tag_name().name().to_string(),
         Some("http://schemas.microsoft.com/office/word/2010/wordml") => format!("w14:{}", c.tag_name().name()),
         Some("http://schemas.microsoft.com/office/word/2012/wordml") => format!("w15:{}", c.tag_name().name()),
-        Some(ns) => format!("{{{ns}}}{}", c.tag_name().name()),
+        ns => format!("{{{}}}{}", ns.unwrap_or_default(), c.tag_name().name()),
     }
 }
 
@@ -309,7 +316,13 @@ impl Props {
             })
         });
         if let Some((open, kids)) = parsed {
-            p.open = open.unwrap_or(p.open);
+            if let Some(open) = open {
+                // The element as written may name the namespace its own way (bound on it, or the default one): it
+                // ends as it starts.
+                let name: String = open.trim_start_matches('<').chars().take_while(|c| !c.is_whitespace() && *c != '>' && *c != '/').collect();
+                p.close = format!("</{name}>");
+                p.open = open;
+            }
             p.kids = kids;
         }
         p
@@ -338,6 +351,19 @@ impl Props {
         self.kids.insert(at, (local.to_string(), xml));
     }
 
+    /// The last child named `local`.
+    pub fn get_last(&self, local: &str) -> Option<&str> {
+        self.kids.iter().rev().find(|(n, _)| n == local).map(|(_, x)| x.as_str())
+    }
+
+    /// As [`Props::set`], replacing the last child named `local`.
+    pub fn set_last(&mut self, local: &str, xml: String) {
+        match self.kids.iter_mut().rev().find(|(n, _)| n == local) {
+            Some(k) => k.1 = xml,
+            None => self.set(local, xml),
+        }
+    }
+
     /// Adds a child in schema order after any of the same name (a section's several `w:headerReference`).
     pub fn add(&mut self, local: &str, xml: String) {
         let r = self.rank(local);
@@ -349,11 +375,12 @@ impl Props {
         self.kids.retain(|(n, _)| n != local);
     }
 
-    /// Sets attributes of the child `local` (creating it), keeping its others; `None` removes one.
-    pub fn attrs(&mut self, local: &str, set: &[(&str, Option<String>)], cx: &Cx) {
+    /// Sets attributes of the child `local` (creating it), keeping its others; `None` removes one. Whether it is left
+    /// with any.
+    pub fn attrs(&mut self, local: &str, set: &[(&str, Option<String>)], cx: &Cx) -> bool {
         let w = &cx.w;
         let mut attrs: Vec<(String, String)> = self
-            .get(local)
+            .get_last(local)
             .and_then(|x| cx.parse(x, |text, el| attr_list(&text[el.range().start..el.first_child().map_or(el.range().end, |c| c.range().start)])))
             .unwrap_or_default();
         for (name, value) in set {
@@ -377,7 +404,8 @@ impl Props {
             }
         }
         let a: String = attrs.iter().map(|(q, v)| format!(" {q}={v}")).collect();
-        self.set(local, format!("<{w}{local}{a}/>"));
+        self.set_last(local, format!("<{w}{local}{a}/>"));
+        !attrs.is_empty()
     }
 
     /// Sets WordprocessingML attribute `local` of the element itself (in whatever prefix the part gives it), its other
@@ -444,12 +472,13 @@ fn attr_list(tag: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// `s` as an attribute value (or text): `& < > "` escaped, characters XML can't hold left out.
+/// `s` as an attribute value: `& < > "` escaped, tab, line feed and carriage return as character references (a
+/// reader normalises them to spaces otherwise), characters XML can't hold left out.
 pub fn esc(s: &str) -> String {
     escape(s, true)
 }
 
-/// `s` as element text: `& < >` escaped, characters XML can't hold left out.
+/// `s` as element text: `& < >` and a carriage return escaped, characters XML can't hold left out.
 pub fn esc_text(s: &str) -> String {
     escape(s, false)
 }
@@ -462,6 +491,9 @@ fn escape(s: &str, quote: bool) -> String {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' if quote => out.push_str("&quot;"),
+            '\t' if quote => out.push_str("&#9;"),
+            '\n' if quote => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
             c if crate::docx::xml::is_char(c) => out.push(c),
             _ => {}
         }
@@ -478,6 +510,16 @@ mod tests {
         assert_eq!(super::attr_of(r#"<q:shd xmlns:x="urn:x" x:val="no" q:val="diagStripe"/>"#, "val").as_deref(), Some("diagStripe"));
         assert_eq!(super::attr_of(r#"<w:shd w:val="a&amp;b"/>"#, "val").as_deref(), Some("a&b"));
         assert_eq!(super::attr_of(r#"<w:shd w:fill="FF0000"/>"#, "val"), None);
+    }
+
+    #[test]
+    fn an_attribute_and_text_read_back_with_their_white_space() {
+        let (s, t) = ("a\tb\nc\rd e \"&<>\u{1}", "a\tb\nc\rd\r\ne \"&<>\u{1}");
+        let x = format!("<x a=\"{}\">{}</x>", super::esc(s), super::esc_text(t));
+        let doc = roxmltree::Document::parse(&x).expect("parses");
+        let el = doc.root_element();
+        assert_eq!(el.attribute("a"), Some("a\tb\nc\rd e \"&<>"), "{x}");
+        assert_eq!(el.text(), Some("a\tb\nc\rd\r\ne \"&<>"), "{x}");
     }
 
     #[test]

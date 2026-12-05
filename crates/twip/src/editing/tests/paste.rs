@@ -56,7 +56,7 @@ fn base64(data: &[u8]) -> String {
     crate::api::value::base64(data)
 }
 
-fn pictures(e: &Editor) -> Vec<(f64, f64, Option<usize>)> {
+fn pictures(e: &Editor) -> Vec<(f64, f64, Option<crate::docx::ResourceId>)> {
     let mut out = Vec::new();
     for b in &e.document().sections[0].blocks {
         if let Block::Para(p) = b {
@@ -84,7 +84,8 @@ fn a_picture_on_the_clipboard_pastes_in_line_over_the_selection_as_one_step() {
     select(&mut e, (0, 4), (0, 7));
     let out = e.paste_clip(image_clip(png(96, 48)), None, fonts());
     assert!(changed(&out), "{out:?}");
-    assert_eq!(pictures(&e), [(72.0, 36.0, Some(0))], "its own size, 96 px a 72 pt inch");
+    let only = e.document().images.iter().next().map(|(k, _)| k).expect("the pasted image");
+    assert_eq!(pictures(&e), [(72.0, 36.0, Some(only))], "its own size, 96 px a 72 pt inch");
     assert_eq!(texts(&e)[0].chars().filter(|c| *c != crate::editing::text::OBJECT).collect::<String>(), "abc ", "the selection is replaced");
     assert_eq!(e.history().next_undo(), Some("Paste"));
     e.execute(Command::Undo(Default::default()), fonts());
@@ -203,13 +204,14 @@ fn html_pictures_come_in_line_and_remote_ones_as_their_text() {
         base64(&png(8, 8))
     );
     assert!(changed(&e.paste_html(&html, fonts())));
-    assert_eq!(pictures(&e), [(30.0, 15.0, Some(0))], "its given size, CSS px");
+    let only = e.document().images.iter().next().map(|(k, _)| k);
+    assert_eq!(pictures(&e), [(30.0, 15.0, only)], "its given size, CSS px");
     assert_eq!(e.document().images.len(), 1, "its bytes are the document's");
     let text: String = texts(&e)[0].chars().filter(|c| *c != crate::editing::text::OBJECT).collect();
     assert_eq!(text, "x abfar", "a remote picture is never fetched: its alternative text stands in");
     let alt = paras(&e)[0].inlines.iter().find_map(|i| if let Inline::Picture(p, _) = i { Some(p.alt.to_string()) } else { None });
     assert_eq!(alt.as_deref(), Some("dot"));
-    let saved = crate::docx::write::save(e.document()).expect("saves");
+    let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     let again = Editor::open(&saved, fonts()).expect("reopens");
     assert_eq!(again.document().images.len(), 1, "the picture saves");
 }
@@ -580,7 +582,7 @@ fn quote_paste(choice: Option<PasteChoice>) -> crate::docx::ParaStyle {
         assert_eq!(b.default_paste(&clip), Some(PasteChoice::DestinationStyles), "the styles conflict");
     }
     assert!(changed(&b.paste_clip(clip, choice, fonts())));
-    let b = Editor::open(&crate::docx::write::save(b.document()).expect("saves"), fonts()).expect("reopens");
+    let b = Editor::open(&crate::docx::write::save(b.document(), b.docx()).expect("saves"), fonts()).expect("reopens");
     let p = paras(&b).into_iter().find(|p| crate::editing::text::UnitText::of(p).text == "quoted").expect("the pasted paragraph");
     (*p.style).clone()
 }
@@ -602,7 +604,7 @@ fn text_from_file_inserts_another_document_s_body_with_its_styles() {
     let out = e.insert_file(&other, fonts());
     assert!(changed(&out), "{out:?}");
     assert_eq!(texts(&e), ["afirst", "secondb"]);
-    assert!(e.document().resolver.as_ref().is_some_and(|r| r.styles.get("Quote").is_some()), "its style comes");
+    assert!(e.document().definitions.as_ref().is_some_and(|r| r.has_style("Quote")), "its style comes");
     assert_eq!(e.history().next_undo(), Some("Insert File"));
     e.execute(Command::Undo(Default::default()), fonts());
     assert_eq!(texts(&e), ["ab"]);
@@ -698,7 +700,7 @@ fn text_from_file_brings_its_section_breaks_and_their_page_setup() {
     let v = crate::editing::integrity::check(e.document(), e.index(), &e.selection());
     assert!(v.is_empty(), "{:?}", v.iter().map(|v| v.detail.clone()).collect::<Vec<_>>());
     assert_eq!(e.history().next_undo(), Some("Insert File"));
-    let again = Editor::open(&crate::docx::write::save(e.document()).expect("saves"), fonts()).expect("reopens");
+    let again = Editor::open(&crate::docx::write::save(e.document(), e.docx()).expect("saves"), fonts()).expect("reopens");
     assert_eq!(section_texts(&again), section_texts(&e), "saved with its section break");
     assert!(again.document().sections[0].headers.iter().flatten().next().is_some(), "and its header");
     e.execute(Command::Undo(Default::default()), fonts());
@@ -749,7 +751,7 @@ fn many_file_sections_sharing_a_header_bring_it_in_once() {
 fn a_file_ending_in_a_section_break_keeps_it() {
     let landscape = r#"<w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/></w:sectPr>"#;
     let other = blank_body(&format!("<w:p>{}</w:p><w:p><w:pPr>{landscape}</w:pPr>{}</w:p>", t("one"), t("land")));
-    let r = crate::docx::read_editable(&other).expect("reads");
+    let (r, _) = crate::docx::read_editable(&other).expect("reads");
     assert_eq!(r.sections.iter().map(|s| s.blocks.len()).collect::<Vec<_>>(), [2, 1], "the reader closes the last section");
     let mut e = ed(&format!("<w:p>{}</w:p>", t("ab")));
     let page = e.document().sections[0].page_w;
@@ -971,6 +973,61 @@ fn a_copied_child_of_an_aligned_group_is_placed_where_it_is_drawn() {
     assert!((pasted.v_offset - 300.0).abs() < 0.5, "{}", pasted.v_offset);
 }
 
+/// A group whose second shape is a text box holding content that refers to its package (a `w:subDoc`).
+fn group_with_a_bound_text_box() -> Vec<u8> {
+    use crate::layout::tests::shapes::{PT, anchor, bytes, sp};
+    let boxed = format!(
+        r#"<wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="{x}" y="0"/><a:ext cx="{s}" cy="{s}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent><w:p><w:r><w:t>Boxed</w:t></w:r><w:subDoc r:id="rId99"/></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp>"#,
+        x = 120 * PT,
+        s = 80 * PT,
+    );
+    let group = format!(
+        r#"<wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{w}" cy="{h}"/><a:chOff x="0" y="0"/><a:chExt cx="{w}" cy="{h}"/></a:xfrm></wpg:grpSpPr>{}{boxed}</wpg:wgp>"#,
+        sp(0, 0, 80, 80, "rect", "", "0000FF"),
+        w = 200 * PT,
+        h = 100 * PT,
+    );
+    bytes(&format!("<w:p><w:r><w:t>Text</w:t></w:r>{}</w:p>", anchor(72, 300, 200, 100, 1, false, 1, &group))).expect("a package")
+}
+
+/// How many inlines referring to their package the text boxes of the groups in `e`'s body hold.
+fn bound_in_groups(e: &Editor) -> usize {
+    let floats = e.document().sections[0].blocks.iter().filter_map(|b| if let Block::Para(p) = b { Some(p) } else { None }).flat_map(|p| &p.inlines);
+    let boxes = floats
+        .filter_map(|i| if let Inline::Float(f, _) = i { Some(f) } else { None })
+        .flat_map(|f| f.parts.iter().filter_map(|g| g.text_box.as_ref()));
+    let paras = boxes.flat_map(|tb| &tb.blocks).filter_map(|b| if let Block::Para(p) = b { Some(p) } else { None });
+    paras.flat_map(|p| &p.inlines).filter(|i| matches!(i, Inline::Foreign(f) if f.package_bound)).count()
+}
+
+/// A group pasted into another document leaves out what its shapes' text boxes hold that refers to the package it was
+/// read from, as it does elsewhere.
+#[test]
+fn a_group_pasted_into_another_document_leaves_out_its_text_boxes_package_references() {
+    let mut a = Editor::open(&group_with_a_bound_text_box(), fonts()).expect("opens");
+    a.complete(fonts());
+    assert_eq!(bound_in_groups(&a), 1, "read as package-bound foreign content in the group's text box");
+    let g = floats(&a)[0];
+    a.set_selection(Selection::Object(crate::editing::selection::ObjectRef::Floating(g)));
+    let frag = a.copy().expect("a fragment");
+    let mut b = Editor::open(&super::blank_with("Target"), fonts()).expect("opens");
+    let q = para_id(&b, 0);
+    b.select_range(q, Unit(6), Unit(6), fonts());
+    assert!(changed(&b.paste_fragment(&frag, fonts())), "pastes");
+    assert_eq!(floats(&b).len(), 1, "the group comes");
+    assert_eq!(bound_in_groups(&b), 0, "the reference doesn't");
+}
+
+/// What a group's shapes' text boxes hold that refers to the package it was read from is reported when generating
+/// leaves it out.
+#[test]
+fn a_groups_text_box_package_reference_is_reported_when_generated() {
+    let e = Editor::open(&group_with_a_bound_text_box(), fonts()).expect("opens");
+    assert_eq!(bound_in_groups(&e), 1, "read as package-bound foreign content in the group's text box");
+    let (_, dropped) = crate::docx::write::generate_reporting(e.document()).expect("generates");
+    assert!(dropped.iter().any(|(_, m)| m == "w:subDoc refers to the package it was read from: left out"), "{dropped:?}");
+}
+
 /// A document with `body`, whose `w:altChunk r:id="rIdChunk"` imports `part` (under `word/`) holding `data`.
 fn with_chunk(body: &str, part: &str, data: &[u8]) -> Vec<u8> {
     use std::io::{Read, Write};
@@ -1016,7 +1073,7 @@ fn an_alt_chunk_s_html_is_content_once_opened_and_saves_as_it() {
     assert!(paras(&e)[2].style.num.is_some(), "a list item");
     assert_eq!(e.history().next_undo(), None, "opening isn't an edit");
     assert!(e.document().alt_chunks.is_empty());
-    let saved = crate::docx::write::save(e.document()).expect("saves");
+    let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     let xml = main_part(&saved);
     assert!(!xml.contains("altChunk") && xml.contains("bold"), "{xml}");
     let again = Editor::open(&saved, fonts()).expect("reopens");
@@ -1024,7 +1081,7 @@ fn an_alt_chunk_s_html_is_content_once_opened_and_saves_as_it() {
     // Edited next to it, it is written once
     caret(&mut e, (3, 0));
     e.execute(Command::InsertText("x".into()), fonts());
-    let again = Editor::open(&crate::docx::write::save(e.document()).expect("saves"), fonts()).expect("reopens");
+    let again = Editor::open(&crate::docx::write::save(e.document(), e.docx()).expect("saves"), fonts()).expect("reopens");
     assert_eq!(texts(&again), ["before", "one bold", "item", "xafter"]);
 }
 
@@ -1032,9 +1089,9 @@ fn an_alt_chunk_s_html_is_content_once_opened_and_saves_as_it() {
 fn an_alt_chunk_comes_in_untracked_and_its_pictures_with_it() {
     let body = format!("<w:p>{}</w:p>{CHUNK}<w:p/>", t("x"));
     let html = format!(r#"<p>pic <img src="data:image/png;base64,{}" width="16" height="16"></p>"#, base64(&png(4, 4)));
-    let mut doc = crate::docx::read_editable(&with_chunk(&body, "chunk.htm", html.as_bytes())).expect("reads");
+    let (mut doc, docx) = crate::docx::read_editable(&with_chunk(&body, "chunk.htm", html.as_bytes())).expect("reads");
     doc.settings.track_revisions = true;
-    let e = Editor::with_document(doc, fonts());
+    let e = Editor::with_session(doc, docx, fonts());
     assert!(e.document().settings.track_revisions);
     assert_eq!(pictures(&e).len(), 1);
     assert!(paras(&e).iter().all(|p| p.inlines.iter().all(|i| i.run().is_none_or(|r| r.rev.ins.is_none()))), "not a tracked insertion");
@@ -1043,10 +1100,10 @@ fn an_alt_chunk_comes_in_untracked_and_its_pictures_with_it() {
 #[test]
 fn a_document_without_a_resolver_keeps_its_alt_chunks_and_tracking() {
     let body = format!("<w:p>{}</w:p>{CHUNK}<w:p/>", t("x"));
-    let mut doc = crate::docx::read_editable(&with_chunk(&body, "chunk.html", b"<p>from html</p>")).expect("reads");
+    let (mut doc, docx) = crate::docx::read_editable(&with_chunk(&body, "chunk.html", b"<p>from html</p>")).expect("reads");
     doc.settings.track_revisions = true;
-    doc.resolver = None;
-    let e = Editor::with_document(doc, fonts());
+    doc.definitions = None;
+    let e = Editor::with_session(doc, docx, fonts());
     assert_eq!(e.document().alt_chunks.len(), 1);
     assert!(e.document().settings.track_revisions);
     assert_eq!(e.history().next_undo(), None);
@@ -1085,7 +1142,7 @@ fn an_alt_chunk_of_another_format_or_too_much_html_is_kept_as_read() {
     let rtf = with_chunk(&body, "chunk.rtf", br"{\rtf1 hello}");
     let e = Editor::open(&rtf, fonts()).expect("opens");
     assert_eq!(texts(&e), ["a", "b"], "not drawn");
-    assert!(main_part(&crate::docx::write::save(e.document()).expect("saves")).contains("altChunk"), "kept");
+    assert!(main_part(&crate::docx::write::save(e.document(), e.docx()).expect("saves")).contains("altChunk"), "kept");
     let big = format!("<p>{}</p>", "x".repeat(9 << 20));
     let e = Editor::open(&with_chunk(&body, "big.html", big.as_bytes()), fonts()).expect("opens");
     assert_eq!(texts(&e), ["a", "b"]);
@@ -1098,7 +1155,7 @@ fn an_alt_chunk_s_text_is_a_paragraph_a_line() {
     assert_eq!(texts(&e).len(), 5, "{:?}", texts(&e));
     assert!(paras(&e)[2].inlines.iter().any(|i| matches!(i, Inline::Tab(_))), "a tab");
     assert_eq!(e.history().next_undo(), None, "opening isn't an edit");
-    let saved = crate::docx::write::save(e.document()).expect("saves");
+    let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     assert!(!main_part(&saved).contains("altChunk"));
     let e = Editor::open(&with_chunk(&body, "chunk.txt", b"caf\xe9"), fonts()).expect("opens");
     assert_eq!(texts(&e), ["a", "caf\u{e9}", "b"], "Windows-1252 when not UTF-8");
@@ -1116,14 +1173,14 @@ fn an_alt_chunk_s_document_is_its_body_once_opened_and_saves_as_it() {
     let e = Editor::open(&with_chunk(&body, "chunk.docx", &inner), fonts()).expect("opens");
     assert_eq!(texts(&e), ["a", "inner one", "inner two", "b"]);
     assert_eq!(e.history().next_undo(), None, "opening isn't an edit");
-    let saved = crate::docx::write::save(e.document()).expect("saves");
+    let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
     assert!(!main_part(&saved).contains("altChunk"));
     assert_eq!(texts(&Editor::open(&saved, fonts()).expect("reopens")), ["a", "inner one", "inner two", "b"]);
     let v = crate::editing::integrity::check(e.document(), e.index(), &e.selection());
     assert!(v.is_empty(), "{:?}", v.iter().map(|v| v.detail.clone()).collect::<Vec<_>>());
     let e = Editor::open(&with_chunk(&body, "chunk.docx", b"not a zip"), fonts()).expect("opens");
     assert_eq!(texts(&e), ["a", "b"], "an unreadable document is not drawn");
-    assert!(main_part(&crate::docx::write::save(e.document()).expect("saves")).contains("altChunk"), "kept as read");
+    assert!(main_part(&crate::docx::write::save(e.document(), e.docx()).expect("saves")).contains("altChunk"), "kept as read");
 }
 
 #[test]
@@ -1276,7 +1333,7 @@ fn html_with_a_picture_offers_no_picture_on_the_button() {
 
 #[test]
 fn pasted_list_items_landing_in_a_list_continue_it_unless_told_not_to() {
-    let numbering = |e: &Editor| -> Vec<Option<i64>> { paras(e).iter().map(|p| p.style.num.map(|n| n.0)).collect() };
+    let numbering = |e: &Editor| -> Vec<Option<i64>> { paras(e).iter().map(|p| p.style.num.map(|n| n.list.0)).collect() };
     let html = "<ul><li>new</li><li>mid</li><li>end</li></ul>";
     let mut e = ed(&format!("<w:p>{}</w:p>", t("x")));
     caret(&mut e, (0, 1));
@@ -1284,7 +1341,7 @@ fn pasted_list_items_landing_in_a_list_continue_it_unless_told_not_to() {
     let list = numbering(&e).into_iter().flatten().next().expect("a list");
     let n = texts(&e).iter().position(|t| t == "two").expect("two");
     for merge in [true, false] {
-        let mut e2 = Editor::open(&crate::docx::write::save(e.document()).expect("saves"), fonts()).expect("reopens");
+        let mut e2 = Editor::open(&crate::docx::write::save(e.document(), e.docx()).expect("saves"), fonts()).expect("reopens");
         e2.set_paste_defaults(PasteDefaults { merge_lists: merge, ..PasteDefaults::default() });
         caret(&mut e2, (n, 3));
         assert!(changed(&e2.paste_clip(Clip { html: Some(html.into()), text: "new\nmid\nend".into(), ..Clip::default() }, None, fonts())));
@@ -1339,12 +1396,12 @@ fn a_paragraph_whose_mark_is_hidden_stays_before_an_alt_chunk() {
 fn a_refused_document_alt_chunk_after_a_table_leaves_the_body_ending_in_a_paragraph() {
     let body = format!("{}{CHUNK}", table(&[&["a"]]));
     let docx = with_chunk(&body, "x.docx", b"not a package");
-    for doc in [crate::docx::read(&docx).expect("reads"), crate::docx::read_editable(&docx).expect("reads")] {
+    for doc in [crate::docx::read(&docx).expect("reads"), crate::docx::read_editable(&docx).expect("reads").0] {
         assert!(matches!(doc.sections[0].blocks.last(), Some(Block::Para(_))), "{:?}", doc.sections[0].blocks.len());
     }
     let mut e = Editor::open(&docx, fonts()).expect("opens");
     e.execute(Command::InsertText("x".into()), fonts());
-    let again = Editor::open(&crate::docx::write::save(e.document()).expect("saves"), fonts()).expect("reopens");
+    let again = Editor::open(&crate::docx::write::save(e.document(), e.docx()).expect("saves"), fonts()).expect("reopens");
     assert!(matches!(again.document().sections[0].blocks.last(), Some(Block::Para(_))));
 }
 
@@ -1413,7 +1470,7 @@ fn copying_text_with_pictures_draws_nothing_until_its_html_is_asked_for() {
 fn an_alt_chunk_not_brought_in_saves_as_read() {
     let body = format!("<w:p>{}</w:p>{CHUNK}<w:p>{}</w:p>", t("a"), t("b"));
     let html = "<html><body><p>one</p></body></html>";
-    let doc = crate::docx::read_editable(&with_chunk(&body, "chunk.html", html.as_bytes())).expect("reads");
-    let xml = main_part(&crate::docx::write::save(&doc).expect("saves"));
+    let (doc, docx) = crate::docx::read_editable(&with_chunk(&body, "chunk.html", html.as_bytes())).expect("reads");
+    let xml = main_part(&crate::docx::write::save(&doc, &docx).expect("saves"));
     assert!(xml.contains("altChunk") && !xml.contains("<w:p></w:p>"), "{xml}");
 }
