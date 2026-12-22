@@ -135,6 +135,20 @@ fn shape_live(bencher: Bencher) {
     prof.borrow_mut().print("shape_live");
 }
 
+/// A click in a cell's text: the press and the release, which hit-test the page. Budget: p95 at most 0.5 ms each.
+#[divan::bench(ignore = cfg!(codspeed_build), args = DOCS, sample_size = 1)]
+fn click(bencher: Bencher, name: &str) {
+    let mut pixels = vec![0u8; (W * H * 4) as usize];
+    let (mut engine, id, at) = session(name, Border::Column, &mut pixels);
+    let at = along(at, Border::Column, 20.0);
+    let s = RefCell::new(engine.session(id).expect("the session"));
+    bencher.bench_local(|| {
+        let mut s = s.borrow_mut();
+        s.pointer(PointerKind::Down, at, PointerButton::Primary, 1, NONE);
+        s.pointer(PointerKind::Up, at, PointerButton::Primary, 1, NONE);
+    });
+}
+
 /// A column border's pointer move with its frame, between two places.
 #[divan::bench(args = DOCS, sample_size = 1)]
 fn column_border(bencher: Bencher, name: &str) {

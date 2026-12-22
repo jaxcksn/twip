@@ -24,7 +24,7 @@ fn replay(fixture: &str, cmds: &[Value]) -> Editor {
         while e.idle(fonts()) {}
         let st = super::super::inspect::inspect(&mut e, "integrity", true);
         assert_eq!(st["integrity"], json!([]), "integrity after #{k} {c}");
-        let saved = crate::docx::write::save(e.document()).expect("saves");
+        let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
         Editor::open(&saved, fonts()).unwrap_or_else(|err| panic!("reopens after #{k} {c}: {err}"));
     }
     while e.history().undo_depth() > 0 {
@@ -299,7 +299,7 @@ fn accepting_the_shown_changes_leaves_hidden_moves_alone() {
     let marks = |e: &Editor| {
         let s = String::from_utf8({
             use std::io::Read;
-            let mut z = zip::ZipArchive::new(std::io::Cursor::new(crate::docx::write::save(e.document()).expect("saves"))).unwrap();
+            let mut z = zip::ZipArchive::new(std::io::Cursor::new(crate::docx::write::save(e.document(), e.docx()).expect("saves"))).unwrap();
             let mut v = Vec::new();
             z.by_name("word/document.xml").unwrap().read_to_end(&mut v).unwrap();
             v
@@ -309,7 +309,7 @@ fn accepting_the_shown_changes_leaves_hidden_moves_alone() {
     };
     assert_eq!(marks(&e), (true, true));
     e.set_show_markup(false, true, true);
-    assert!(!e.document().review.markup.show.insertions_deletions, "insertions and deletions hidden");
+    assert!(!e.review().markup.show.insertions_deletions, "insertions and deletions hidden");
     assert!(matches!(e.resolve_shown(true, fonts()), Outcome::Changed(_)));
     assert_eq!(marks(&e), (true, false), "the shown formatting change is accepted, the hidden move stays");
 }
@@ -379,4 +379,35 @@ fn a_revision_over_many_paragraphs_ends_in_its_last() {
     let end = marks.end_of(e.document(), e.index(), &s);
     assert_eq!(end.para_offset().map(|p| p.0), Some(super::para_id(&e, n - 1)), "the last paragraph's");
     assert_eq!(end, list[0].end);
+}
+
+#[test]
+fn rejecting_a_section_change_restores_its_earlier_line_grid_and_settings() {
+    let earlier = concat!(
+        r#"<w:sectPr><w:paperSrc w:first="7"/><w:pgSz w:w="12240" w:h="15840"/>"#,
+        r#"<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>"#,
+        r#"<w:docGrid w:type="lines" w:linePitch="400"/></w:sectPr>"#
+    );
+    let body = format!(
+        r#"<w:p><w:r><w:t>Text</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840" w:orient="portrait"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:sectPrChange w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z">{earlier}</w:sectPrChange></w:sectPr>"#
+    );
+    let mut e = Editor::open(&super::blank_body(&body), fonts()).expect("opens");
+    e.complete(fonts());
+    let held = |e: &Editor| {
+        let s = &e.document().sections[0];
+        (s.line_grid, s.rtl_gutter, s.kept.iter().map(|k| k.payload.to_string()).collect::<Vec<_>>())
+    };
+    let before = held(&e);
+    let change = e.document().sections[0].change.clone().expect("a tracked section change");
+    assert_ne!((change.previous_grid.0, change.previous_kept.len()), (before.0, before.2.len()), "the earlier section differs");
+    assert!(matches!(e.execute(Command::RejectAllRevisions(Default::default()), fonts()), Outcome::Changed(_)));
+    let after = held(&e);
+    assert_eq!((after.0, after.1), change.previous_grid, "the earlier line grid and gutter");
+    assert_eq!(after.2, change.previous_kept.iter().map(|k| k.payload.to_string()).collect::<Vec<_>>(), "the earlier settings");
+    assert!(e.document().sections[0].change.is_none());
+    let saved = crate::docx::write::save(e.document(), e.docx()).expect("saves");
+    let back = Editor::open(&saved, fonts()).expect("reopens");
+    assert_eq!(held(&back), after, "saved as rejected");
+    e.execute(Command::Undo(Default::default()), fonts());
+    assert_eq!(held(&e), before, "undone");
 }

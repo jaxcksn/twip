@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use roxmltree::Node;
 
-use super::model::Raw;
+use super::model::Foreign;
 use super::review::{Comment, CommentId, Comments, Identity, Timestamp};
 
 /// An attribute by local name, whatever its namespace prefix (these parts use `w15:`, `w16cid:` and `w16cex:`).
@@ -47,8 +47,8 @@ pub(super) fn link(read: Vec<Comment>, extended: Option<&str>, ids: Option<&str>
             .collect();
     let durable: HashMap<u32, u32> =
         entries(ids, "commentId", |n| Some((hex(local(n, "paraId"))?, hex(local(n, "durableId"))?))).into_iter().collect();
-    let mut cex: HashMap<u32, (Option<Timestamp>, Raw)> = entries(extensible, "commentExtensible", |n| {
-        let raw = Raw(Some(n.document().input_text()[n.range()].into()));
+    let mut cex: HashMap<u32, (Option<Timestamp>, Option<Foreign>)> = entries(extensible, "commentExtensible", |n| {
+        let raw = Some(super::foreign::read(n.document().input_text()[n.range()].into(), n.descendants(), false));
         Some((hex(local(n, "durableId"))?, (local(n, "dateUtc").map(Timestamp::parse), raw)))
     })
     .into_iter()
@@ -93,7 +93,7 @@ mod tests {
             durable_id: None,
             parent: None,
             done: false,
-            extensible: Raw::default(),
+            extensible: None,
         }
     }
 
@@ -107,7 +107,7 @@ mod tests {
         assert!(a.done && a.parent.is_none() && a.durable_id.is_none());
         assert_eq!((b.parent, b.done, b.durable_id), (Some(CommentId(1)), false, Some(0x1A00_0002)));
         assert_eq!(b.date_utc.as_ref().map(|d| d.raw.as_ref()), Some("2026-02-02T09:00:00Z"));
-        assert!(b.extensible.0.as_deref().is_some_and(|x| x.starts_with("<e:commentExtensible")));
+        assert!(b.extensible.as_ref().is_some_and(|x| x.payload.starts_with("<e:commentExtensible")));
         // Broken parts give nothing, not an error.
         assert_eq!(link(vec![comment(1, 0xA)], Some("<oops"), None, None).by_id[&CommentId(1)].parent, None);
     }

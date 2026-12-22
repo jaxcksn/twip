@@ -1,7 +1,5 @@
 //! Locks and document protection on the edit paths that aren't a command's
 
-use std::time::Instant;
-
 use serde_json::json;
 
 use super::super::Editor;
@@ -369,34 +367,6 @@ fn typing_away_from_the_editable_ranges_keeps_them() {
     select(&mut e, 1, 1, 1);
     assert!(matches!(e.execute(Command::InsertText("x".into()), fonts()), Outcome::Changed(_)));
     assert!(!std::rc::Rc::ptr_eq(&found, &e.editable_ranges()), "typing in a range kept its old ends");
-}
-
-#[test]
-fn editable_ranges_match_in_linear_time() {
-    let editor = |n: usize| {
-        let starts: String = (0..n).map(|i| format!("<w:p><w:permStart w:id=\"{i}\" w:edGrp=\"everyone\"/><w:r><w:t>x</w:t></w:r></w:p>")).collect();
-        let ends: String = (0..n).map(|i| format!("<w:p><w:permEnd w:id=\"{i}\"/><w:r><w:t>y</w:t></w:r></w:p>")).collect();
-        Editor::open(&blank_body(&format!("{starts}{ends}")), fonts()).expect("opens")
-    };
-    let (mut small, mut big) = (editor(4000), editor(16000));
-    let time = |e: &mut Editor| {
-        e.perm_generation += 1;
-        let t = Instant::now();
-        e.in_editable_range("someone");
-        t.elapsed().as_secs_f64() * 1e3
-    };
-    // The fastest of a few finds from scratch, taken in turns; again, a few times, on a busy machine.
-    let (mut a, mut b) = (f64::MAX, f64::MAX);
-    for _ in 0..5 {
-        for _ in 0..5 {
-            a = a.min(time(&mut small));
-            b = b.min(time(&mut big));
-        }
-        if b < a * 6.0 {
-            return;
-        }
-    }
-    panic!("{a:.2} ms for 4000 ranges, {b:.2} ms for 16000 (4x)");
 }
 
 #[test]

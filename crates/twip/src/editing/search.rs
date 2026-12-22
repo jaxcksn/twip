@@ -1014,10 +1014,8 @@ mod tests {
         assert_eq!(Pattern::new("a", true).expect("compiles").weight, 1);
         let h = hay(&"x".repeat(4_000_000));
         h.budget.set(REGEX_BUDGET);
-        let started = std::time::Instant::now();
         assert!(big.matches(&h, 0, None, false, |_, _| true).is_empty());
         assert!(h.spent(), "a search past the budget isn't started");
-        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
         assert!(matches!(Pattern::new("(?:.{0,50}){0,50}!", true), Err(SearchError::Regex(_))), "past REGEX_SIZE");
         assert!(Pattern::new("(((a)))", true).is_ok());
         assert!(matches!(

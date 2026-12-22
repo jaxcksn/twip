@@ -3,7 +3,7 @@
 //! Word's text and picture watermarks: a VML shape in a header, behind the text and centred on the margins, that
 //! Word's Watermark dialog finds by its id's prefix.
 
-use super::model::Float;
+use super::model::{Float, Origin};
 
 /// A text watermark's shape id prefix.
 pub const TEXT_ID: &str = "PowerPlusWaterMarkObject";
@@ -39,7 +39,7 @@ pub struct TextMark {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PictureMark {
-    pub image: Option<usize>,
+    pub image: Option<crate::docx::ResourceId>,
     pub washout: bool,
 }
 
@@ -155,8 +155,12 @@ const PICTURE_TYPE: &str = concat!(
     r#"o:connecttype="rect"/><o:lock v:ext="edit" aspectratio="t"/></v:shapetype>"#
 );
 
-/// Where Word's placement puts a watermark: centred on the margins, behind the text.
-const PLACE: &str = "z-index:-251658752;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin";
+/// Where Word's placement puts a watermark: centred on the margins (after its place in the drawing order).
+const PLACE: &str =
+    "mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin";
+
+/// Word's place in the drawing order for a watermark, behind the text.
+const Z: i64 = -251_658_752;
 
 /// Points as VML writes them: at most two decimals.
 fn pt(v: f64) -> String {
@@ -169,7 +173,15 @@ fn pt(v: f64) -> String {
 /// `w:rPr` and the `w:pict` with its shapetype and shape, `spid` its shape number and `image` the picture's
 /// relationship id, `lang` the text's language (none when empty). The VML namespaces are declared on the `w:pict`.
 pub fn vml(m: &Watermark, w: &str, size: [f64; 2], spid: u32, image: &str, lang: &str) -> String {
+    vml_as(m, w, size, spid, image, lang, None, Z)
+}
+
+/// [`vml`]'s run content for a watermark shape named `name` (its id, when it has its kind's prefix and more, as Word's
+/// number or another writer's suffix; else the one its shape number gives it) at `z` in the drawing order (negative: behind the text).
+#[allow(clippy::too_many_arguments)]
+pub fn vml_as(m: &Watermark, w: &str, size: [f64; 2], spid: u32, image: &str, lang: &str, name: Option<&str>, z: i64) -> String {
     let esc = super::write::props::esc;
+    let place = format!("z-index:{z};{PLACE}");
     let (width, height) = (pt(size[0]), pt(size[1]));
     let (id, ty, body) = match m {
         Watermark::Text(t) => {
@@ -191,7 +203,7 @@ pub fn vml(m: &Watermark, w: &str, size: [f64; 2], spid: u32, image: &str, lang:
                 width = width,
                 height = height,
                 rot = rot,
-                place = PLACE,
+                place = place,
                 fill = fill,
                 opacity = opacity,
                 family = esc(&family),
@@ -205,19 +217,19 @@ pub fn vml(m: &Watermark, w: &str, size: [f64; 2], spid: u32, image: &str, lang:
         Watermark::Picture(p) => {
             let wash = if p.washout { r#" gain="19661f" blacklevel="22938f""# } else { "" };
             let body = format!(
-                r#"style="position:absolute;margin-left:0;margin-top:0;width:{width};height:{height};{PLACE}" o:allowincell="f"><v:imagedata r:id="{}" o:title=""{wash}/>"#,
+                r#"style="position:absolute;margin-left:0;margin-top:0;width:{width};height:{height};{place}" o:allowincell="f"><v:imagedata r:id="{}" o:title=""{wash}/>"#,
                 esc(image)
             );
             (PICTURE_ID, PICTURE_TYPE, (body, "_x0000_t75"))
         }
     };
     let (body, kind) = body;
-    let number = 357_476_640 + u64::from(spid);
+    let suffix = name.and_then(|n| n.strip_prefix(id)).filter(|n| !n.is_empty()).map_or_else(|| (357_476_640 + u64::from(spid)).to_string(), esc);
     let lang = if lang.is_empty() { String::new() } else { format!(r#"<{w}lang {w}val="{}"/>"#, esc(lang)) };
     format!(
         concat!(
             r#"<{w}rPr><{w}noProof/>{lang}</{w}rPr><{w}pict xmlns:v="{V}" xmlns:o="{O}" xmlns:w10="{W10}" xmlns:r="{R}">{ty}"#,
-            r##"<v:shape id="{id}{number}" o:spid="_x0000_s{spid}" type="#{kind}" alt="" {body}<w10:wrap anchorx="margin" anchory="margin"/>"##,
+            r##"<v:shape id="{id}{suffix}" o:spid="_x0000_s{spid}" type="#{kind}" alt="" {body}<w10:wrap anchorx="margin" anchory="margin"/>"##,
             r#"</v:shape></{w}pict>"#
         ),
         w = w,
@@ -228,7 +240,7 @@ pub fn vml(m: &Watermark, w: &str, size: [f64; 2], spid: u32, image: &str, lang:
         R = R,
         ty = ty,
         id = id,
-        number = number,
+        suffix = suffix,
         spid = spid,
         kind = kind,
         body = body,
@@ -237,15 +249,15 @@ pub fn vml(m: &Watermark, w: &str, size: [f64; 2], spid: u32, image: &str, lang:
 
 /// A watermark's shape as a float, as the reader makes it of [`vml`]'s markup (`image` the picture, which `vml` names
 /// by `rid`): centred on the margins, behind the text, wrapping nothing.
-pub fn float(m: &Watermark, size: [f64; 2], spid: u32, image: Option<usize>) -> Option<Float> {
+pub fn float(m: &Watermark, size: [f64; 2], spid: u32, image: Option<crate::docx::ResourceId>) -> Option<Float> {
     const WML: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     let rid = "rIdWatermark";
     let xml = format!(r#"<w:r xmlns:w="{WML}">{}</w:r>"#, vml(m, "w:", size, spid, rid, ""));
     let dom = roxmltree::Document::parse(&xml).ok()?;
     let pict = dom.root_element().children().find(|c| c.tag_name().name() == "pict")?;
-    struct One(&'static str, Option<usize>);
-    impl crate::drawing::read::Source for One {
-        fn image(&mut self, rid: &str) -> Option<usize> {
+    struct One(&'static str, Option<crate::docx::ResourceId>);
+    impl crate::docx::drawing::read::Source for One {
+        fn image(&mut self, rid: &str) -> Option<crate::docx::ResourceId> {
             if rid == self.0 { self.1 } else { None }
         }
         fn diagram(&mut self, _: &str) -> Option<crate::drawing::Shape> {
@@ -253,14 +265,15 @@ pub fn float(m: &Watermark, size: [f64; 2], spid: u32, image: Option<usize>) -> 
         }
     }
     let mut src = One(rid, image);
-    let mut ctx = crate::drawing::read::Ctx { source: &mut src, unknown_presets: Vec::new() };
-    let v = crate::drawing::vml::read(pict, &mut ctx)?;
+    let mut ctx = crate::docx::drawing::read::Ctx { source: &mut src, unknown_presets: Vec::new() };
+    let v = crate::docx::drawing::vml::read(pict, &mut ctx)?;
     let mut shape = v.shape;
     let emu = |p: f64| crate::drawing::units::Emu((p * 12700.0).round() as i64);
     shape.xfrm.ext = [emu(v.style.w), emu(v.style.h)];
     shape.nv.id = spid;
     let twips = |p: f64| (p * 20.0 + 0.5 + 1e-7).floor() / 20.0;
     Some(Float {
+        markup: None,
         id: super::next_para_id(),
         w: twips(v.style.w),
         auto_w: false,
@@ -269,14 +282,14 @@ pub fn float(m: &Watermark, size: [f64; 2], spid: u32, image: Option<usize>) -> 
         alt: "".into(),
         lock_aspect: false,
         text_box: None,
-        h_relative: "margin".into(),
-        h_align: Some("center".into()),
+        h_relative: crate::docx::HorizontalRelation::Margin,
+        h_align: Some(crate::docx::HorizontalAlign::Center),
         h_offset: 0.0,
-        v_relative: "margin".into(),
-        v_align: Some("center".into()),
+        v_relative: crate::docx::VerticalRelation::Margin,
+        v_align: Some(crate::docx::VerticalAlign::Center),
         v_offset: 0.0,
-        wrap: "none".into(),
-        wrap_text: "bothSides".into(),
+        wrap: crate::docx::FloatWrap::None,
+        wrap_text: crate::docx::WrapText::BothSides,
         dist: [0.0, 0.0, 9.0, 9.0],
         effect: [0.0; 4],
         poly: None,
@@ -289,9 +302,8 @@ pub fn float(m: &Watermark, size: [f64; 2], spid: u32, image: Option<usize>) -> 
         rot_swap: false,
         vml: true,
         relative: Default::default(),
-        src: None,
+        origin: Origin::NONE,
         locked: false,
-        frame_src: None,
         in_note: false,
         parts: Vec::new(),
         shape: Some(Box::new(shape)),

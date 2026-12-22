@@ -26,7 +26,8 @@ pub(super) enum Span {
 
 pub(super) fn span_of(i: &Inline) -> Option<Span> {
     match i {
-        Inline::Bookmark(name) => Some(Span::Bookmark(name.trim_start_matches('/').to_string())),
+        Inline::Range(r) if let Some((name, _)) = r.bookmark() => Some(Span::Bookmark(name.to_string())),
+        Inline::Range(r) if r.permission().is_some() => None,
         Inline::Range(r) if matches!(r.kind, RangeKind::CommentStart | RangeKind::CommentEnd) => Some(Span::Comment(r.id)),
         Inline::Range(r) => Some(Span::Move(r.id)),
         Inline::FieldBegin { id, .. } | Inline::FieldEnd { id, .. } => Some(Span::Field(id.0)),
@@ -340,7 +341,7 @@ impl Editor {
         // The story's last mark
         let mut tx = self.begin("Move Paragraphs");
         let step = match (with_final, past_final, passed_para) {
-            (true, _, Some(x)) => Some(Step::Join { first: x, second: last }),
+            (true, _, Some(x)) => Some(Step::Join { first: x, second: last, rejoined: None }),
             (_, true, _) => {
                 Some(Step::Para { para: copy_last, style: src_last.style.clone(), mark: src_last.mark.clone(), list: src_last.list.clone() })
             }
@@ -380,7 +381,7 @@ impl Editor {
         let second = self.split_template(c)?;
         let tail = ParaId(second.id);
         let mut tx = self.begin("Move Paragraphs");
-        if self.step(&mut tx, Step::Split { para: c, at: len, second, kept: Vec::new() }).is_err() {
+        if self.step(&mut tx, Step::Split { para: c, at: len, second, kept: Vec::new(), rejoined: None }).is_err() {
             self.abort(tx);
             return None;
         }

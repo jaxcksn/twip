@@ -14,8 +14,8 @@ pub(super) fn write(doc: &Document, src: &Source, parts: &mut Vec<(String, Vec<u
     let Some(g) = &doc.glossary else { return Ok(()) };
     match &src.glossary {
         Some(gs) => {
-            if let Some(xml) = patched(doc, g, gs)? {
-                parts.push((gs.part.clone(), g.map.to_glossary_xml(&xml).into_owned().into_bytes()));
+            if let Some(xml) = patched(doc, src, g, gs)? {
+                parts.push((gs.part.clone(), super::super::glossary::to_glossary_xml(&g.map, &xml).into_owned().into_bytes()));
             }
         }
         None => {
@@ -28,8 +28,10 @@ pub(super) fn write(doc: &Document, src: &Source, parts: &mut Vec<(String, Vec<u
 <w:glossaryDocument xmlns:w="{W}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:docParts></w:docParts></w:glossaryDocument>"#
             );
             let mut text = String::new();
+            let dom = roxmltree::Document::parse(&shell).map_err(|e| e.to_string())?;
             for (n, b) in made.iter().enumerate() {
-                text.push_str(&part_xml_of("w:", b, n, &new_blocks_xml(&shell, &b.body, &doc.controls, &doc.people)?));
+                let body = new_blocks_xml(&shell, &b.body, &doc.controls, &doc.people, &super::colours_of(doc))?;
+                text.push_str(&part_xml_of("w:", b, n, &with_section(body, b, dom.root_element())));
             }
             let xml = shell.replace("<w:docParts></w:docParts>", &format!("<w:docParts>{text}</w:docParts>"));
             // Beside the main part.
@@ -38,10 +40,109 @@ pub(super) fn write(doc: &Document, src: &Source, parts: &mut Vec<(String, Vec<u
                 None => "glossary/document.xml".to_string(),
             };
             let name = package::free_name(&src.package, parts, &name)?;
-            package::set(parts, &name, g.map.to_glossary_xml(&xml).into_owned().into_bytes());
+            package::set(parts, &name, super::super::glossary::to_glossary_xml(&g.map, &xml).into_owned().into_bytes());
             package::add_part(&src.package, parts, &src.main, &name, GLOSSARY_TYPE, GLOSSARY_REL)?;
+            definitions(doc, &g.map, &src.package, parts, &name)?;
         }
     }
+    Ok(())
+}
+
+/// The glossary part's main namespaces, as a new part declares them.
+const GLOSSARY_NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+
+/// A new glossary part `glossary`'s styles and numbering parts, when the document's definitions hold the glossary's own
+/// (its styles, list definitions and lists, and styles it names as the document's under ids of its own): each style
+/// under the id the glossary's parts write it with, the document's own too (those of the glossary's ids aside), so the
+/// glossary's bodies resolve with them; the glossary's list definitions and lists, under its ids.
+fn definitions(
+    doc: &Document,
+    map: &super::super::glossary::GlossaryMap,
+    package: &[u8],
+    parts: &mut Vec<(String, Vec<u8>)>,
+    glossary: &str,
+) -> Result<(), String> {
+    use crate::docx::list_xml::ListXml;
+    use crate::docx::style_xml::StyleXml;
+    use crate::format::{DefinedIn, ListChoice, ListDefDirect, ListDefId, ListDirect, StyleDef};
+    let Some(res) = doc.definitions.as_deref() else { return Ok(()) };
+    let c = res.cascade();
+    let own = |o: DefinedIn| o == DefinedIn::Glossary;
+    let mapped = map.styles.pairs().next().is_some() || map.nums.pairs().next().is_some() || map.abstracts.pairs().next().is_some();
+    let held = c.styles.styles.values().any(|e| own(e.origin))
+        || c.lists.defs.values().any(|d| own(d.origin))
+        || c.lists.lists.values().any(|l| own(l.origin));
+    if !held && !mapped {
+        return Ok(());
+    }
+    let style = |v: &Rc<str>| -> Rc<str> { map.styles.glossary(&v.to_string()).into() };
+    let num = |v: i64| map.nums.glossary(&v);
+    let def = |v: ListDefId| ListDefId(map.abstracts.glossary(&v.0));
+    let root = format!("<w:styles {GLOSSARY_NS}>");
+    let cx = Cx::of_xml(&root);
+    let colours = c.colours;
+    // The glossary's own styles first: a document style the glossary writes under the same id gives way
+    let mut entries: Vec<&crate::format::StyleEntry> = c.styles.styles.values().collect();
+    entries.sort_by(|a, b| (!own(a.origin), &a.style.id).cmp(&(!own(b.origin), &b.style.id)));
+    let mut ids: std::collections::HashSet<Rc<str>> = std::collections::HashSet::new();
+    let mut styles: Vec<(Rc<str>, String)> = Vec::new();
+    for e in entries {
+        let mut s = (*e.style).clone();
+        s.id = style(&s.id);
+        if !ids.insert(s.id.clone()) {
+            continue;
+        }
+        s.based_on = s.based_on.as_ref().map(style);
+        s.next = s.next.as_ref().map(style);
+        s.link = s.link.as_ref().map(style);
+        s.format.para.style = s.format.para.style.as_ref().map(style);
+        if let Some(ListChoice::In(n)) = &mut s.format.para.list {
+            n.0 = num(n.0);
+        }
+        s.format.char.style = s.format.char.style.as_ref().map(style);
+        styles.push((s.id.clone(), StyleDef::typed(Rc::new(s)).xml(&colours, &cx).into_owned()));
+    }
+    styles.sort_by(|a, b| a.0.cmp(&b.0));
+    let body: String = styles.into_iter().map(|(_, x)| x).collect();
+    let xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n{root}{body}</w:styles>");
+    let dir = glossary.rsplit_once('/').map_or(String::new(), |(d, _)| format!("{d}/"));
+    let name = package::free_name(package, parts, &format!("{dir}styles.xml"))?;
+    package::set(parts, &name, xml.into_bytes());
+    package::add_part(package, parts, glossary, &name, super::styles::STYLES_TYPE, super::styles::STYLES_REL)?;
+    // The glossary's list definitions, then its lists
+    let root = format!("<w:numbering {GLOSSARY_NS}>");
+    let cx = Cx::of_xml(&root);
+    let mut defs: Vec<_> = c.lists.defs.values().filter(|d| own(d.origin)).collect();
+    defs.sort_by_key(|d| def(d.id).0);
+    let mut lists: Vec<_> = c.lists.lists.values().filter(|l| own(l.origin)).collect();
+    lists.sort_by_key(|l| num(l.id.0));
+    if defs.is_empty() && lists.is_empty() {
+        return Ok(());
+    }
+    let mut body = String::new();
+    for d in defs {
+        let mut d = (**d).clone();
+        d.id = def(d.id);
+        for l in d.levels.iter_mut().flatten() {
+            if l.style.is_some() {
+                let l = Rc::make_mut(l);
+                l.style = l.style.as_ref().map(style);
+            }
+        }
+        d.num_style_link = d.num_style_link.as_ref().map(style);
+        d.style_link = d.style_link.as_ref().map(style);
+        body.push_str(&ListDefDirect::typed(Rc::new(d)).xml(&colours, &cx));
+    }
+    for l in lists {
+        let mut l = (**l).clone();
+        l.id = crate::document::paragraph::ListId(num(l.id.0));
+        l.def = l.def.map(def);
+        body.push_str(&ListDirect::typed(Rc::new(l)).xml(&colours, &cx));
+    }
+    let xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n{root}{body}</w:numbering>");
+    let name = package::free_name(package, parts, &format!("{dir}numbering.xml"))?;
+    package::set(parts, &name, xml.into_bytes());
+    package::add_part(package, parts, glossary, &name, super::numbering::NUMBERING_TYPE, super::numbering::NUMBERING_REL)?;
     Ok(())
 }
 
@@ -68,13 +169,28 @@ fn part_xml_of(w: &str, b: &BuildingBlock, n: usize, body: &str) -> String {
          <{w}behaviors><{w}behavior {w}val=\"content\"/></{w}behaviors><{w}guid {w}val=\"{}\"/></{w}docPartPr><{w}docPartBody>{body}</{w}docPartBody></{w}docPart>",
         esc(&b.name),
         esc(&b.category),
-        esc(&b.gallery.xml()),
+        esc(&crate::docx::glossary::gallery_xml(&b.gallery)),
         esc(&guid)
     )
 }
 
+/// `body`, a new building block `b`'s body XML, ending with the section settings it holds, declaring the bindings
+/// they use that the part's root `root` doesn't bind alike.
+fn with_section(mut body: String, b: &BuildingBlock, root: roxmltree::Node) -> String {
+    if let Some(s) = &b.section {
+        let decls: Vec<(String, String)> = s
+            .bindings
+            .iter()
+            .filter(|(p, u)| root.lookup_namespace_uri((!p.is_empty()).then_some(&**p)) != Some(&**u))
+            .map(|(p, u)| (p.to_string(), u.to_string()))
+            .collect();
+        body.push_str(&crate::docx::foreign::declaring(s, &decls).map_or_else(|| s.payload.to_string(), |d| d.payload.to_string()));
+    }
+    body
+}
+
 /// The glossary part as read with the edits made since, or `None` when nothing changed.
-fn patched(doc: &Document, g: &Glossary, gs: &GlossarySource) -> Result<Option<String>, String> {
+fn patched(doc: &Document, src: &Source, g: &Glossary, gs: &GlossarySource) -> Result<Option<String>, String> {
     let dom = roxmltree::Document::parse(&gs.xml).map_err(|e| e.to_string())?;
     let w = match dom.root_element().lookup_prefix(W) {
         Some(p) if !p.is_empty() => format!("{p}:"),
@@ -101,7 +217,8 @@ fn patched(doc: &Document, g: &Glossary, gs: &GlossarySource) -> Result<Option<S
     }
     let mut text = String::new();
     for (n, b) in g.parts.iter().enumerate().skip(gs.parts.len()).filter(|(_, b)| b.state == PartState::Added) {
-        text.push_str(&part_xml_of(&w, b, n, &new_blocks_xml(&gs.xml, &b.body, &doc.controls, &doc.people)?));
+        let body = new_blocks_xml(&gs.xml, &b.body, &doc.controls, &doc.people, &super::colours_of(doc))?;
+        text.push_str(&part_xml_of(&w, b, n, &with_section(body, b, dom.root_element())));
     }
     if !text.is_empty() {
         let list = dom.descendants().find(|n| is_w(*n, "docParts")).ok_or("a glossary without its parts list")?;
@@ -110,7 +227,17 @@ fn patched(doc: &Document, g: &Glossary, gs: &GlossarySource) -> Result<Option<S
         splices.push((close..close, text));
     }
     let (orig, now): (Vec<&[Block]>, Vec<&[Block]>) = lists.iter().copied().unzip();
-    part_xml_with(&gs.xml, &boxes(&orig, &now), &lists, &splices, &super::SectionEdits::default(), &doc.controls, &gone_controls(doc), &doc.people)
+    part_xml_with(
+        &gs.xml,
+        &boxes(&orig, &now),
+        &lists,
+        &splices,
+        &super::SectionEdits::default(),
+        &doc.controls,
+        &gone_controls(doc, src),
+        &doc.people,
+        &super::colours_of(doc),
+    )
 }
 
 #[cfg(test)]
@@ -147,7 +274,7 @@ mod tests {
         let held = b"<x/>".to_vec();
         let bytes =
             write::repackage(&blank::blank_docx(), &[("word/glossary/document.xml".into(), held.clone())], zip::CompressionMethod::Deflated).unwrap();
-        let mut doc = read_editable(&bytes).unwrap();
+        let (mut doc, docx) = read_editable(&bytes).unwrap();
         let block = BuildingBlock {
             name: "Note".into(),
             category: "General".into(),
@@ -156,32 +283,33 @@ mod tests {
             body: Vec::new(),
             state: PartState::Added,
             editable: true,
+            section: None,
         };
-        doc.glossary = Some(Glossary { parts: vec![block], map: Default::default() });
-        let saved = write::save(&doc).unwrap();
+        doc.glossary = Some(Glossary { parts: vec![block], ..Default::default() });
+        let saved = write::save(&doc, &docx).unwrap();
         let files = entries(&saved);
         assert_eq!(files.iter().find(|(n, _)| n == "word/glossary/document.xml").map(|(_, d)| d), Some(&held), "the other part is kept");
         assert!(files.iter().any(|(n, _)| n == "word/glossary/document2.xml"));
-        let again = read_editable(&saved).unwrap();
+        let (again, _) = read_editable(&saved).unwrap();
         assert_eq!(again.glossary.as_ref().map(|g| g.parts.len()), Some(1));
     }
 
     #[test]
     fn an_unedited_glossary_saves_as_read() {
         let bytes = fixture();
-        let doc = read_editable(&bytes).unwrap();
-        assert_eq!(write::save(&doc).unwrap(), bytes);
+        let (doc, docx) = read_editable(&bytes).unwrap();
+        assert_eq!(write::save(&doc, &docx).unwrap(), bytes);
     }
 
     #[test]
     fn an_edited_body_changes_only_its_building_block() {
         let bytes = fixture();
-        let mut doc = read_editable(&bytes).unwrap();
+        let (mut doc, docx) = read_editable(&bytes).unwrap();
         let g = doc.glossary.as_mut().unwrap();
         let Block::Para(p) = &mut g.parts[0].body[0] else { panic!("a paragraph") };
         let Some(Inline::Text(t, _)) = p.inlines.iter_mut().find(|i| matches!(i, Inline::Text(..))) else { panic!("text") };
         *t = "Violation record".into();
-        let saved = write::save(&doc).unwrap();
+        let saved = write::save(&doc, &docx).unwrap();
         let (before, after) = (entries(&bytes), entries(&saved));
         assert_eq!(before.len(), after.len());
         for ((n1, d1), (n2, d2)) in before.iter().zip(&after) {
@@ -200,7 +328,7 @@ mod tests {
         assert!(!new.contains("~g~"));
         assert_eq!(doc_part(&new, "Greeting"), doc_part(&old, "Greeting"));
         // It reads back with the edit.
-        let again = read_editable(&saved).unwrap();
+        let (again, _) = read_editable(&saved).unwrap();
         let Block::Para(p) = &again.glossary.as_ref().unwrap().parts[0].body[0] else { panic!("a paragraph") };
         assert!(p.inlines.iter().any(|i| matches!(i, Inline::Text(s, _) if s == "Violation record")));
     }
@@ -234,7 +362,7 @@ mod editing_tests {
     #[test]
     fn edits_on_a_sub_template_save_into_its_building_block() {
         let mut e = open("FX-SUBTEMPLATES.docx");
-        let before = crate::docx::write::save(e.document()).unwrap();
+        let before = crate::docx::write::save(e.document(), e.docx()).unwrap();
         edit(&mut e, "Violation");
         // A new paragraph at the end of the second paragraph (its comment is in the first).
         let Block::Para(p) = &e.document().glossary.as_ref().unwrap().parts[0].body[2] else { panic!("a paragraph") };
@@ -243,13 +371,13 @@ mod editing_tests {
         e.execute(Command::InsertParagraph, fonts());
         e.execute(Command::InsertText("Added line".into()), fonts());
         e.execute(Command::CloseSubTemplate, fonts());
-        let saved = crate::docx::write::save(e.document()).unwrap();
+        let saved = crate::docx::write::save(e.document(), e.docx()).unwrap();
         let (old, new) = (glossary_xml(&before), glossary_xml(&saved));
         assert!(violation(&new).contains("Added line"));
         // The other building blocks are as read, and Violation's comment markers stay.
         assert_eq!(new.replace(violation(&new), ""), old.replace(violation(&old), ""));
         assert!(violation(&new).contains("commentReference"));
-        let again = crate::docx::read_editable(&saved).unwrap();
+        let (again, _) = crate::docx::read_editable(&saved).unwrap();
         let body = &again.glossary.as_ref().unwrap().parts[0].body;
         assert!(body.iter().any(|b| matches!(b, Block::Para(p) if p.inlines.iter().any(|i| matches!(i, Inline::Text(s, _) if s == "Added line")))));
     }
@@ -260,7 +388,7 @@ mod editing_tests {
         edit(&mut e, "Appeals notice");
         e.execute(Command::SetTrackChanges(true), fonts());
         e.execute(Command::InsertText("Note: ".into()), fonts());
-        let saved = crate::docx::write::save(e.document()).unwrap();
+        let saved = crate::docx::write::save(e.document(), e.docx()).unwrap();
         let xml = glossary_xml(&saved);
         let at = xml.find(r#"w:val="Appeals notice""#).unwrap();
         let part = &xml[at..at + xml[at..].find("</w:docPart>").unwrap()];
@@ -280,8 +408,8 @@ mod review_tests {
         e.execute(Command::EditSubTemplate(SubTemplateName { name: "Violation".into(), category: None }), fonts());
         e.execute(Command::AcceptAllRevisions(Default::default()), fonts());
         e.execute(Command::CloseSubTemplate, fonts());
-        let saved = crate::docx::write::save(e.document()).unwrap();
-        let again = crate::docx::read_editable(&saved).unwrap();
+        let saved = crate::docx::write::save(e.document(), e.docx()).unwrap();
+        let (again, _) = crate::docx::read_editable(&saved).unwrap();
         let body = &again.glossary.as_ref().unwrap().parts[0].body;
         let tracked =
             body.iter().any(|b| matches!(b, crate::docx::Block::Para(p) if p.inlines.iter().any(|i| i.run().is_some_and(|r| r.rev.ins.is_some()))));

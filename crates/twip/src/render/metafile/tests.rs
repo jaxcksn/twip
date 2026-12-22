@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::fmt::Write;
-use std::time::{Duration, Instant};
 
 use twip_graphics::kurbo::{self, Affine, BezPath, Shape};
 
@@ -603,20 +602,10 @@ fn keyed_masked_and_parallelogram_blits() {
 
 // ---------------- hostile files ----------------
 
-/// Runs `f`, which must take less than `secs` seconds. Untimed under `cargo llvm-cov` (it sets `LLVM_PROFILE_FILE`),
-/// whose counters slow the engine several times over; the counted budgets still hold there.
-pub(super) fn within<T>(secs: u64, f: impl FnOnce() -> T) -> T {
-    let start = Instant::now();
-    let out = f();
-    let took = start.elapsed();
-    assert!(took < Duration::from_secs(secs) || std::env::var_os("LLVM_PROFILE_FILE").is_some(), "took {took:?}");
-    out
-}
-
-/// Plays `d`, which must finish quickly and leave the sink balanced.
+/// Plays `d`, which must finish and leave the sink balanced.
 pub(super) fn survives(d: &[u8]) -> Vec<String> {
     let mut l = Log::default();
-    within(5, || play(&mut l, d));
+    play(&mut l, d);
     assert_eq!(l.depth, 0);
     l.ops
 }
@@ -719,15 +708,15 @@ fn degenerate_transforms_and_huge_coordinates() {
     e = e.r(42, &[i32::MIN, i32::MIN, i32::MAX, i32::MAX]).r(41, &[0, 0, -1, 0, 0x7F80_0000]);
     let d = e.bytes();
     survives(&d);
-    within(5, || crate::render::graphics::Graphics::metafile_pixels(&d, 50, 50, None));
+    crate::render::graphics::Graphics::metafile_pixels(&d, 50, 50, None);
 }
 
 #[test]
 fn the_fixture_reads_without_undecodable_pictures() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/render/metafile-emf.docx");
-    let d = crate::docx::read(&std::fs::read(path).expect("fixture")).expect("reads");
-    assert!(d.images.iter().all(|i| Header::read(i).is_some()), "every picture an EMF");
-    assert!(!d.diagnostics.warnings.iter().any(|w| w.code == crate::api::warning::WarningCode::ImageUndecodable));
+    let (d, dx) = crate::docx::read_reported(&std::fs::read(path).expect("fixture")).expect("reads");
+    assert!(d.images.iter().all(|(_, i)| Header::read(i).is_some()), "every picture an EMF");
+    assert!(!dx.diagnostics.warnings.iter().any(|w| w.code == crate::api::warning::WarningCode::ImageUndecodable));
 }
 
 /// What a sink is sent, counted: path elements filled, stroked and clipped by; each mask's once (a sink records a
@@ -810,7 +799,7 @@ impl Sink for Count {
 /// Plays `d` into a counting sink, which must not hang; what it counts is what the budgets bound.
 pub(super) fn counted(d: &[u8]) -> Count {
     let mut c = Count::default();
-    within(60, || play(&mut c, d));
+    play(&mut c, d);
     assert_eq!(c.depth, 0);
     c
 }

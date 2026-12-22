@@ -9,6 +9,7 @@ use super::{blank_body, fonts, para_id, texts};
 use crate::api::command::{DeleteOptions, DocumentProtection, ProtectionKind};
 use crate::api::session::Session;
 use crate::api::value::Direction;
+use crate::docx::review::PasswordHash;
 use crate::docx::{Block, Inline};
 use crate::layout::Unit;
 
@@ -51,7 +52,7 @@ fn undo_cannot_lift_enforced_protection_or_its_edits() {
 #[test]
 fn typing_at_an_editable_ranges_end_stays_in_it() {
     let read_only = DocumentProtection { kind: Some(ProtectionKind::ReadOnly), enforce: Some(true), ..Default::default() };
-    let perm_end_last = |e: &Editor| matches!(inlines(e).last(), Some(Inline::Opaque(o)) if o.permission() == Some((false, 1)));
+    let perm_end_last = |e: &Editor| inlines(e).last().and_then(Inline::permission) == Some((false, 1));
     let range = r#"<w:p><w:permStart w:id="1" w:edGrp="everyone"/><w:r><w:t>abc</w:t></w:r><w:permEnd w:id="1"/></w:p>"#;
     with_session(Some(blank_body(range)), |s| {
         s.run(Command::SetDocumentProtection(read_only.clone())).expect("protects");
@@ -87,7 +88,7 @@ fn typing_between_two_editable_ranges_goes_in_the_one_the_author_may_edit() {
         s.run(Command::InsertText("Z".into())).expect("types at the second range's start");
         s.with_editor(|e| {
             let inl = inlines(e);
-            let start2 = inl.iter().position(|i| matches!(i, Inline::Opaque(o) if o.permission() == Some((true, 2)))).expect("range 2");
+            let start2 = inl.iter().position(|i| i.permission() == Some((true, 2))).expect("range 2");
             let z = inl.iter().position(|i| matches!(i, Inline::Text(t, _) if t.contains('Z'))).expect("typed");
             assert!(z > start2, "the text is in range 2, not range 1: {inl:?}");
             assert_eq!(texts(e), vec!["abcZdef".to_string()]);
@@ -106,6 +107,58 @@ fn typing_where_an_empty_range_follows_a_ranges_end_stays_in_a_range() {
         s.run(Command::InsertText("y".into())).expect("types again");
         s.with_editor(|e| assert_eq!(texts(e), vec!["abxy".to_string()]));
     });
+}
+
+/// Permission markers between paragraphs are kept as read: no exception to protection, saved once each.
+#[test]
+fn permission_markers_between_paragraphs_are_kept_as_read() {
+    let read_only = DocumentProtection { kind: Some(ProtectionKind::ReadOnly), enforce: Some(true), ..Default::default() };
+    let body =
+        r#"<w:permStart w:id="1" w:edGrp="everyone"/><w:p><w:r><w:t>abc</w:t></w:r></w:p><w:permEnd w:id="1"/><w:p><w:r><w:t>out</w:t></w:r></w:p>"#;
+    with_session(Some(blank_body(body)), |s| {
+        s.run(Command::SetDocumentProtection(read_only)).expect("protects");
+        s.with_editor(|e| {
+            let paras = e.document().sections[0].blocks.iter().filter_map(|b| if let Block::Para(p) = b { Some(p) } else { None });
+            assert_eq!(paras.flat_map(|p| p.inlines.iter().filter_map(Inline::permission)).count(), 0);
+            e.selection = Selection::Caret(at(e, 0, 1));
+        });
+        assert!(s.run(Command::InsertText("x".into())).is_err(), "protected");
+    });
+    for para in [0, 1] {
+        with_session(Some(blank_body(body)), |s| {
+            s.with_editor(|e| e.selection = Selection::Caret(at(e, para, 0)));
+            s.run(Command::InsertText("y".into())).expect("types");
+            s.with_editor(|e| {
+                let xml = main_part(&crate::docx::write::save(e.document(), e.docx()).expect("saves"));
+                assert_eq!((xml.matches("<w:permStart").count(), xml.matches("<w:permEnd").count()), (1, 1), "{xml}");
+            });
+        });
+    }
+}
+
+/// A paragraph's permission markers are found by name and id however they are written: a removed range takes only
+/// its markers out.
+#[test]
+fn permission_markers_in_a_rebinding_paragraph_are_found_by_name_and_id() {
+    let v = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let para = |marks: bool| {
+        let (start, end) = if marks { (r#"<v:permStart w:id="1" w:edGrp="everyone"/>"#, "<w:permEnd w:id='&#49;'/>") } else { ("", "") };
+        format!(r#"<w:p xmlns:x="urn:x" xmlns:v="{v}">{start}<w:r><w:t>abc</w:t></w:r>{end}<w:r><x:keep/><w:t>d</w:t></w:r></w:p>"#)
+    };
+    let mut e = Editor::open(&blank_body(&para(true)), fonts()).expect("opens");
+    assert_eq!(inlines(&e).iter().filter_map(Inline::permission).collect::<Vec<_>>(), [(true, 1), (false, 1)]);
+    e.selection = Selection::Caret(at(&e, 0, 1));
+    assert!(matches!(e.execute(Command::RemoveEditableRanges, fonts()), super::super::commands::Outcome::Changed(_)));
+    let xml = main_part(&crate::docx::write::save(e.document(), e.docx()).expect("saves"));
+    assert!(xml.contains(&para(false)), "{xml}");
+}
+
+fn main_part(docx: &[u8]) -> String {
+    use std::io::Read;
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(docx)).expect("a zip");
+    let mut s = String::new();
+    z.by_name("word/document.xml").expect("the main part").read_to_string(&mut s).expect("reads");
+    s
 }
 
 fn protected(body: &str) -> Editor {
@@ -140,7 +193,7 @@ fn delete_before_a_hidden_deletion_cant_take_the_protected_text_after_it() {
     let body =
         format!(r#"<w:p><w:permStart w:id="1" w:edGrp="everyone"/><w:r><w:t>ab</w:t></w:r>{del}<w:permEnd w:id="1"/><w:r><w:t>d</w:t></w:r></w:p>"#);
     let mut e = protected(&body);
-    e.doc.review.view = crate::docx::review::MarkupView::NoMarkup;
+    e.set_markup_view(crate::docx::review::MarkupView::NoMarkup);
     e.selection = Selection::Caret(at(&e, 0, 2));
     e.execute(forward(), fonts());
     assert!(texts(&e)[0].ends_with('d'), "{:?}", texts(&e));
@@ -166,7 +219,7 @@ fn deleting_a_bookmarks_end_shrinks_it() {
     assert_eq!((b.start.unit, b.end.map(|x| x.unit)), (Unit(4), Some(Unit(9))), "its end moves to the deletion point");
     delete(&mut e, 2, 12);
     assert!(e.bookmark("B").is_none(), "deleted whole, it goes");
-    assert!(!inlines(&e).iter().any(|i| matches!(i, Inline::Bookmark(_))), "no marker left");
+    assert!(!inlines(&e).iter().any(|i| i.bookmark().is_some()), "no marker left");
 }
 
 #[test]
@@ -182,10 +235,35 @@ fn deleting_an_editable_ranges_end_shrinks_it() {
     let p = r#"<w:p><w:r><w:t xml:space="preserve">aaa </w:t></w:r><w:permStart w:id="1" w:edGrp="everyone"/><w:r><w:t>bbbb</w:t></w:r><w:permEnd w:id="1"/><w:r><w:t xml:space="preserve"> cccc</w:t></w:r></w:p>"#;
     let mut e = Editor::open(&blank_body(p), fonts()).expect("opens");
     delete(&mut e, 6, 11);
-    let ends = inlines(&e).iter().filter(|i| matches!(i, Inline::Opaque(o) if o.permission().is_some_and(|(s, _)| !s))).count();
+    let ends = inlines(&e).iter().filter(|i| matches!(i.permission(), Some((false, _)))).count();
     assert_eq!(ends, 1, "the permission end survives");
     e.selection = Selection::Caret(at(&e, 0, 5));
     assert!(e.in_editable_range("someone"), "what is left of the range is editable");
+}
+
+#[test]
+fn markers_after_a_final_table_are_saved_once() {
+    let cell = r#"<w:tc><w:tcPr><w:tcW w:w="1440" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>in</w:t></w:r></w:p></w:tc>"#;
+    let table = format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="1440"/></w:tblGrid><w:tr>{cell}</w:tr></w:tbl>"#
+    );
+    let body = format!(
+        r#"<w:p><w:r><w:t>out</w:t></w:r></w:p><w:bookmarkStart w:id="7" w:name="b"/><w:permStart w:id="1" w:edGrp="everyone"/>{table}<w:permEnd w:id="1"/><w:bookmarkEnd w:id="7"/>"#
+    );
+    let counts = |xml: &str| ["<w:bookmarkStart", "<w:bookmarkEnd", "<w:permStart", "<w:permEnd"].map(|t| xml.matches(t).count());
+    for typed in [None, Some(0), Some(2)] {
+        let mut e = Editor::open(&blank_body(&body), fonts()).expect("opens");
+        if let Some(para) = typed {
+            e.selection = Selection::Caret(at(&e, para, 0));
+            e.execute(Command::InsertText("x".into()), fonts());
+        }
+        let bytes = crate::docx::write::save(e.document(), e.docx()).expect("saves");
+        let xml = main_part(&bytes);
+        assert_eq!(counts(&xml), [1; 4], "{typed:?}: {xml}");
+        let again = Editor::open(&bytes, fonts()).expect("reopens");
+        let x = if typed == Some(2) { "x" } else { "" };
+        assert_eq!(texts(&again).last().map(String::as_str), Some(x), "{xml}");
+    }
 }
 
 fn perm(id: u32, text: &str) -> String {
@@ -281,7 +359,7 @@ fn grant_doc() -> Editor {
 }
 
 fn markers(e: &Editor) -> usize {
-    inlines(e).iter().filter(|i| matches!(i, Inline::Opaque(_))).count()
+    inlines(e).iter().filter(|i| i.permission().is_some()).count()
 }
 
 #[test]
@@ -306,10 +384,11 @@ fn a_group_grant_writes_a_canonical_group_and_refuses_others() {
     use crate::editing::protection::RangeEditor;
     let mut e = grant_doc();
     assert!(matches!(e.set_range_editor(RangeEditor::Group("Editors".into()), true, fonts()), Outcome::Changed(_)));
-    let xml = inlines(&e)
-        .iter()
-        .find_map(|i| if let Inline::Opaque(o) = i { o.xml.0.as_deref().filter(|x| x.contains("permStart")).map(str::to_string) } else { None });
-    assert!(xml.is_some_and(|x| x.contains(r#"edGrp="editors""#)));
+    let who = inlines(&e).iter().find_map(|i| match i {
+        Inline::Range(r) if matches!(r.permission(), Some((true, _))) => r.permission.as_ref().and_then(|p| p.editor.clone()),
+        _ => None,
+    });
+    assert_eq!(who, Some(RangeEditor::Group("editors".into())));
     let before = markers(&e);
     assert!(!matches!(e.set_range_editor(RangeEditor::Group("Marketing".into()), true, fonts()), Outcome::Changed(_)));
     assert_eq!(markers(&e), before, "no markers for a group the format doesn't have");
@@ -359,7 +438,7 @@ fn a_new_permission_takes_an_id_word_reads() {
     e.complete(fonts());
     e.select_ranges(&[(at(&e, 0, 3), at(&e, 0, 6)), (at(&e, 0, 7), at(&e, 0, 10))]);
     assert!(matches!(e.set_range_editor(RangeEditor::User("Ada".into()), true, fonts()), Outcome::Changed(_)));
-    let mut ids: Vec<i64> = inlines(&e).iter().filter_map(|i| if let Inline::Opaque(o) = i { o.permission() } else { None }).map(|p| p.1).collect();
+    let mut ids: Vec<i64> = inlines(&e).iter().filter_map(|i| i.permission()).map(|p| p.1).collect();
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids, [1, 2, i64::from(i32::MAX), i64::MAX], "the free ids from the first, past none Word reads");
