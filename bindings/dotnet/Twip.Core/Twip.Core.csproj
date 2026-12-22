@@ -21,7 +21,7 @@
     <NoWarn>$(NoWarn);RS0026;RS0027</NoWarn>
   </PropertyGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
-    <PackageReference Include="System.Text.Json" Version="10.0.1" />
+    <PackageReference Include="System.Text.Json" Version="10.0.16" />
     <Reference Include="System.Net.Http" />
     <Using Include="System.Net.Http" />
     <!-- Compile-time polyfills for the newer C# features (records, init, nullable attributes); nothing at run time. -->
