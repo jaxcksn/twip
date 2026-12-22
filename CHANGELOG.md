@@ -3,6 +3,12 @@
 ## [0.3.0](https://github.com/jaxcksn/twip/compare/v0.2.1...v0.3.0) (2026-12-22)
 
 
+### Layout changes
+
+* rendering fidelity ([#35](https://github.com/jaxcksn/twip/pull/35))
+* new document model ([#77](https://github.com/jaxcksn/twip/pull/77))
+
+
 ### ⚠ BREAKING CHANGES
 
 * new document model ([#77](https://github.com/jaxcksn/twip/issues/77))
